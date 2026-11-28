@@ -204,7 +204,7 @@ func (c *Coordinator) prepareTranscodes(ctx context.Context, al music.Album, pla
 		}
 		scratch = append(scratch, dst)
 		np := p
-		np.f = music.AudioFile{Path: dst, Track: p.f.Track, Disc: p.f.Disc}
+		np.f = music.AudioFile{Path: dst, SizeBytes: 0, Disc: p.f.Disc}
 		np.from = p.source()
 		np.scratch = true
 		if probe, perr := mediainfo.ProbeAudio(ctx, dst); perr == nil {

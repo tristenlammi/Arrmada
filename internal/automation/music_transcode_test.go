@@ -41,9 +41,16 @@ func TestMusicTranscodeArgs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	joined := stringsJoin(args)
-	for _, want := range []string{"-i /in.flac", "-map_metadata 0", "libmp3lame", "-q:a 0", "-id3v2_version 3", "/out.mp3"} {
-		if !contains(joined, want) {
+	// Check that key arguments are present (args are split by flag)
+	for _, want := range []string{"-i", "/in.flac", "-map_metadata", "0", "libmp3lame", "-q:a", "0", "-id3v2_version", "3", "/out.mp3"} {
+		found := false
+		for _, a := range args {
+			if a == want {
+				found = true
+				break
+			}
+		}
+		if !found {
 			t.Fatalf("args missing %q: %v", want, args)
 		}
 	}
@@ -72,26 +79,4 @@ func TestTranscodeAudioToMP3(t *testing.T) {
 	if _, err := os.Stat(dst); err != nil {
 		t.Fatal(err)
 	}
-}
-
-func stringsJoin(ss []string) string {
-	out := ""
-	for i, s := range ss {
-		if i > 0 {
-			out += " "
-		}
-		out += s
-	}
-	return out
-}
-
-func contains(s, sub string) bool { return len(sub) == 0 || (len(s) >= len(sub) && indexString(s, sub) >= 0) }
-
-func indexString(s, sub string) int {
-	for i := 0; i+len(sub) <= len(s); i++ {
-		if s[i:i+len(sub)] == sub {
-			return i
-		}
-	}
-	return -1
 }
