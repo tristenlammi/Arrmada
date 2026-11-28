@@ -42,7 +42,7 @@ func TestRealConversions(t *testing.T) {
 	log := testLogger()
 	cfg := settings.NewService(db)
 	mv := movies.NewService(db, nil, nil, lib, recycle, eventbus.New(log), log)
-	s := NewService(db, mv, nil, cfg, "ffmpeg", "ffprobe", scratch, recycle, log)
+	s := NewService(db, mv, nil, nil, cfg, "ffmpeg", "ffprobe", scratch, recycle, log)
 	s.SetHoldRoots(func() []libroots.Root { return []libroots.Root{{Name: "movies", Path: lib}} }, filepath.Join(dir, "db"))
 	var watching atomic.Bool
 	s.SetWatching(watching.Load, func() bool { return true })

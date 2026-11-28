@@ -1203,7 +1203,8 @@ func main() {
 			convertScratch = filepath.Join(cfg.DataDir, "convert")
 		}
 	}
-	convertSvc := convert.NewService(st.DB(), movieSvc, seriesSvc, settingsSvc, "ffmpeg", "ffprobe", convertScratch, "", modLog(log, "convert"))
+	convertSvc := convert.NewService(st.DB(), movieSvc, seriesSvc, musicSvc, settingsSvc, "ffmpeg", "ffprobe", convertScratch, "", modLog(log, "convert"))
+	convertSvc.SetMusic(musicSvc) // the music library files, for the queue below
 	// Converted originals wait in a hidden hold on their own library folder (same drive, a
 	// rename) for the undo window — never in the recycle bin, whose cap would purge them.
 	convertSvc.SetHoldRoots(func() []libroots.Root { return roots.Libraries(context.Background()) }, cfg.DataDir)

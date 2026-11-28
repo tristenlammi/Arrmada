@@ -257,6 +257,66 @@ func (s *Service) IndexSeries(ctx context.Context, seriesID int64) error {
 	return nil
 }
 
+// IndexMusic indexes every music album track file into the Convert library index, so the
+// same queue that converts movies and episodes can also transcode lossless music to MP3.
+// One row per track file; rows for paths no longer held are pruned like the others.
+// Safe to re-run: a file whose size still matches is skipped without re-probing.
+func (s *Service) IndexMusic(ctx context.Context) error {
+	if s.music == nil || s.index == nil {
+		return nil
+	}
+	albumIDs, err := s.music.AlbumsWithFiles(ctx)
+	if err != nil {
+		return err
+	}
+	keep := map[string]bool{}
+	for _, id := range albumIDs {
+		tracks, err := s.music.Tracks(ctx, id)
+		if err != nil {
+			s.log.Warn("convert: index music tracks failed", "album", id, "err", err)
+			continue
+		}
+		for _, t := range tracks {
+			if !t.HasFile || t.FilePath == "" || t.SizeBytes <= 0 {
+				continue
+			}
+			row := indexRow{
+				MediaType: "music",
+				SeriesID:  id,
+				Episode:   int(t.ID), // the track id, in place of an episode number
+				Title:     t.Title,
+				SizeBytes: t.SizeBytes,
+				Codec:     t.Codec,
+				Info: &MediaInfo{
+					Container:   containerFromCodec(t.Codec),
+					BitrateKbps: t.BitrateKbps,
+					DurationSec: float64(t.DurationSec),
+					Audio: []AudioStream{
+						{Codec: t.Codec, Channels: t.Channels, Lossless: t.Lossless},
+					},
+				},
+			}
+			if err := s.index.upsert(ctx, row); err != nil {
+				s.log.Warn("convert: index music track failed", "path", t.FilePath, "err", err)
+			}
+			keep[t.FilePath] = true
+		}
+	}
+	s.index.prune(ctx, "music", 0, keep)
+	return nil
+}
+
+// containerFromCodec maps an audio codec to a container name for the index.
+func containerFromCodec(codec string) string {
+	switch strings.ToLower(codec) {
+	case "flac", "wav", "alac", "aiff":
+		return strings.ToLower(codec)
+	case "mp3", "aac", "ogg", "opus":
+		return strings.ToLower(codec)
+	}
+	return "audio"
+}
+
 // IndexMovie reindexes one movie from its current record: one row per track that holds a
 // file — the default file and every extra version — each replacing any row for a path the
 // movie no longer has. A movie with no files, or no longer in the library, is forgotten.
@@ -383,6 +443,10 @@ func (s *Service) IndexAll(ctx context.Context) {
 				}
 			}
 		}
+	}
+	// Music library files (albums with track files).
+	if err := s.IndexMusic(ctx); err != nil {
+		s.log.Warn("convert: index music failed", "err", err)
 	}
 	// Staged copies a crash left behind before swaps were journalled first (swaps.go).
 	if n := s.sweepOrphanParts(ctx); n > 0 {
