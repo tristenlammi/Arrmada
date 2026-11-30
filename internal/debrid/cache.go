@@ -38,7 +38,8 @@ import (
 // hand since the grab, no longer matches, so it reads none rather than claiming TorBox
 // would serve the same file.
 //
-// Equivalents (a different cached release that meets the profile) aren't checked yet.
+// Equivalents (a different cached release that meets the profile) are found only on
+// demand, by a title's check (equivalent.go); the daily sweep never searches indexers.
 
 // Cache states.
 const (
@@ -243,8 +244,17 @@ func (s *Service) write(ctx context.Context, sc Scope, files []libFile, states [
 			if states[i] == CacheUnchecked {
 				checked = 0
 			}
-			if _, err := tx.ExecContext(ctx, `UPDATE `+f.kind.table()+` SET cache_state = ?, cache_checked_at = ?
-				WHERE id = ? AND (cache_state != ? OR cache_checked_at != ?)`, states[i], checked, f.id, states[i], checked); err != nil {
+			q := `UPDATE ` + f.kind.table() + ` SET cache_state = ?, cache_checked_at = ?
+				WHERE id = ? AND (cache_state != ? OR cache_checked_at != ?)`
+			args := []any{states[i], checked, f.id, states[i], checked}
+			if sc.all() && states[i] != CacheExact {
+				// The daily sweep checks exact hashes only. An equivalent found on demand
+				// (a title's Check TorBox, Phase 3) stands for a week; a title's own check
+				// looks for equivalents again, so it starts afresh.
+				q += ` AND NOT (cache_state = ? AND cache_checked_at > ?)`
+				args = append(args, CacheEquivalent, at-equivalentKeep)
+			}
+			if _, err := tx.ExecContext(ctx, q, args...); err != nil {
 				return err
 			}
 		}

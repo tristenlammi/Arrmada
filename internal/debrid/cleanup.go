@@ -5,8 +5,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/tristenlammi/arrmada/internal/safego"
@@ -53,21 +55,29 @@ type CleanupFailure struct {
 	Dropped bool `json:"dropped,omitempty"`
 }
 
-// onUnlinked hears that the debrid link at libPath was deleted for good.
-func (s *Service) onUnlinked(libPath, _ string) {
+// onUnlinked hears that the debrid link at libPath (pointing at target) was deleted for good.
+func (s *Service) onUnlinked(libPath, target string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	if err := s.forgetLink(ctx, libPath); err != nil {
+	if err := s.forgetLink(ctx, libPath, target); err != nil {
 		s.log().Warn("debrid: couldn't tidy up after a deleted link", "path", libPath, "err", err)
 	}
 	s.bumpDAV()
 }
 
-func (s *Service) forgetLink(ctx context.Context, libPath string) error {
+// forgetLink makes the rows recorded at libPath local again and forgets the TorBox file
+// the removed link pointed at. When the link's target names a TorBox file Arrmada
+// recorded, only rows served by that file are changed: an upgrade that linked a new file
+// for the row before the old link at the old path went (Phase 3) keeps its new record.
+func (s *Service) forgetLink(ctx context.Context, libPath, target string) error {
 	s.cleanupMu.Lock()
 	defer s.cleanupMu.Unlock()
 	refs := []struct{ table, col string }{{"movies", "movie_file_path"}, {"movie_versions", "file_path"}, {"episodes", "file_path"}}
 	fileIDs := map[int64]bool{}
+	removed, known := s.fileForTarget(ctx, target)
+	if known {
+		fileIDs[removed] = true
+	}
 	for _, r := range refs {
 		rows, err := s.DB.QueryContext(ctx, `SELECT debrid_file_id FROM `+r.table+` WHERE source = 'debrid' AND `+r.col+` = ?`, libPath)
 		if err != nil {
@@ -75,12 +85,18 @@ func (s *Service) forgetLink(ctx context.Context, libPath string) error {
 		}
 		for rows.Next() {
 			var id int64
-			if rows.Scan(&id) == nil && id > 0 {
+			if rows.Scan(&id) == nil && id > 0 && (!known || id == removed) {
 				fileIDs[id] = true
 			}
 		}
 		rows.Close()
-		if _, err := s.DB.ExecContext(ctx, `UPDATE `+r.table+` SET source = 'local', debrid_file_id = 0 WHERE source = 'debrid' AND `+r.col+` = ?`, libPath); err != nil {
+		q := `UPDATE ` + r.table + ` SET source = 'local', debrid_file_id = 0 WHERE source = 'debrid' AND ` + r.col + ` = ?`
+		args := []any{libPath}
+		if known {
+			q += ` AND debrid_file_id = ?`
+			args = append(args, removed)
+		}
+		if _, err := s.DB.ExecContext(ctx, q, args...); err != nil {
 			return err
 		}
 	}
@@ -90,6 +106,54 @@ func (s *Service) forgetLink(ctx context.Context, libPath string) error {
 		}
 	}
 	return nil
+}
+
+// fileForTarget is the debrid_files row a link's target names: <Arrmada's mount>/<torrent
+// id>/<path>, or under TorBox's mount <path> or <item name>/<path>. ok is false when the
+// target names none (or isn't known).
+func (s *Service) fileForTarget(ctx context.Context, target string) (int64, bool) {
+	if target == "" {
+		return 0, false
+	}
+	roots := s.Roots(ctx)
+	rel := func(root string) (string, bool) {
+		if root == "" {
+			return "", false
+		}
+		r, err := filepath.Rel(filepath.Clean(root), filepath.Clean(target))
+		if err != nil || r == "." || strings.HasPrefix(r, "..") {
+			return "", false
+		}
+		return filepath.ToSlash(r), true
+	}
+	var id int64
+	if r, ok := rel(roots.Arrmada); ok {
+		remote, path, cut := strings.Cut(r, "/")
+		if !cut {
+			return 0, false
+		}
+		err := s.DB.QueryRowContext(ctx, `SELECT f.id FROM debrid_files f JOIN debrid_items i ON i.id = f.item_id
+			WHERE i.provider = 'torbox' AND i.remote_id = ? AND f.path = ?`, remote, path).Scan(&id)
+		return id, err == nil
+	}
+	if r, ok := rel(roots.TorBox); ok {
+		// TorBox's mount is by name: two recorded files at one name can't be told apart,
+		// and then it's not known which one went.
+		rows, err := s.DB.QueryContext(ctx, `SELECT f.id FROM debrid_files f JOIN debrid_items i ON i.id = f.item_id
+			WHERE f.path = ? OR (i.name || '/' || f.path) = ? LIMIT 2`, r, r)
+		if err != nil {
+			return 0, false
+		}
+		defer rows.Close()
+		n := 0
+		for rows.Next() {
+			if rows.Scan(&id) == nil {
+				n++
+			}
+		}
+		return id, n == 1
+	}
+	return 0, false
 }
 
 // fileInUse reports whether any film or episode still uses debrid file id.

@@ -1629,6 +1629,23 @@ func (s *Service) ImportNaming(ctx context.Context, id, versionID int64, replace
 	return library.MovieImportName{MovieID: id, VersionID: target.ID, Track: t}, nil
 }
 
+// ImportTarget is where an import of a file named fileName for movie id's track versionID
+// (0 = the default track) would be placed, decided and named exactly as the import names
+// it (ImportNaming, MovieTrackTarget), without a file on disk to read: a TorBox file a
+// request links in its place (Phase 3 of docs/roadmap/DEBRID.md). It places nothing.
+func (s *Service) ImportTarget(ctx context.Context, id, versionID int64, fileName string) (library.MovieImportName, string, error) {
+	n, err := s.ImportNaming(ctx, id, versionID, "", fileName)
+	if err != nil {
+		return n, "", err
+	}
+	base := filepath.Base(fileName)
+	target := s.imp.MovieTrackTarget(n.Track, base, filepath.Ext(base))
+	if library.OwnedByOther(target, n.Track.Protected) {
+		return n, "", fmt.Errorf("%w: %s", library.ErrProtectedTarget, target)
+	}
+	return n, target, nil
+}
+
 // existingFolder is the library folder a movie's files already live in, so an import
 // keeps the movie there after a naming change ("Existing folders only change when you
 // rename them"): the default track's file's folder, else any track's. "" when no track

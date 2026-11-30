@@ -101,11 +101,15 @@ type FileCache struct {
 	State     string `json:"state"`
 	CheckedAt int64  `json:"checked_at,omitempty"` // unix seconds
 	SizeBytes int64  `json:"size_bytes,omitempty"`
+	// Served: the file is a link to TorBox (source = 'debrid'), not on local disk.
+	Served bool `json:"served,omitempty"`
 }
 
 // TitleFiles is a title page's indicator.
 type TitleFiles struct {
 	Files []FileCache `json:"files"`
+	// KeepLocal: the title never goes to TorBox (Phase 3).
+	KeepLocal bool `json:"keep_local"`
 }
 
 // MovieFiles is one film's tracks with files.
@@ -117,8 +121,8 @@ func (s *Service) MovieFiles(ctx context.Context, movieID int64) (TitleFiles, er
 	var hasFile int
 	var f FileCache
 	err := s.DB.QueryRowContext(ctx, `SELECT has_file = 1 AND movie_file_path != '', cache_state, cache_checked_at,
-		COALESCE(CASE WHEN json_valid(media_json) THEN json_extract(media_json, '$.size_bytes') END, 0)
-		FROM movies WHERE id = ?`, movieID).Scan(&hasFile, &f.State, &f.CheckedAt, &f.SizeBytes)
+		COALESCE(CASE WHEN json_valid(media_json) THEN json_extract(media_json, '$.size_bytes') END, 0), source = 'debrid'
+		FROM movies WHERE id = ?`, movieID).Scan(&hasFile, &f.State, &f.CheckedAt, &f.SizeBytes, &f.Served)
 	if errors.Is(err, sql.ErrNoRows) {
 		return out, ErrNotFound
 	}
@@ -128,7 +132,8 @@ func (s *Service) MovieFiles(ctx context.Context, movieID int64) (TitleFiles, er
 	if hasFile == 1 {
 		out.Files = append(out.Files, f)
 	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT id, label, cache_state, cache_checked_at, size_bytes
+	out.KeepLocal = s.KeepLocal(ctx, MediaMovie, movieID)
+	rows, err := s.DB.QueryContext(ctx, `SELECT id, label, cache_state, cache_checked_at, size_bytes, source = 'debrid'
 		FROM movie_versions WHERE movie_id = ? AND has_file = 1 AND file_path != '' ORDER BY id`, movieID)
 	if err != nil {
 		return out, err
@@ -136,7 +141,7 @@ func (s *Service) MovieFiles(ctx context.Context, movieID int64) (TitleFiles, er
 	defer rows.Close()
 	for rows.Next() {
 		var v FileCache
-		if err := rows.Scan(&v.VersionID, &v.Label, &v.State, &v.CheckedAt, &v.SizeBytes); err != nil {
+		if err := rows.Scan(&v.VersionID, &v.Label, &v.State, &v.CheckedAt, &v.SizeBytes, &v.Served); err != nil {
 			return out, err
 		}
 		out.Files = append(out.Files, v)
@@ -156,7 +161,8 @@ func (s *Service) SeriesFiles(ctx context.Context, seriesID int64) (TitleFiles, 
 	} else if err != nil {
 		return out, err
 	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT season_number, episode_number, cache_state, cache_checked_at, size_bytes
+	out.KeepLocal = s.KeepLocal(ctx, MediaSeries, seriesID)
+	rows, err := s.DB.QueryContext(ctx, `SELECT season_number, episode_number, cache_state, cache_checked_at, size_bytes, source = 'debrid'
 		FROM episodes WHERE series_id = ? AND has_file = 1 AND file_path != '' ORDER BY season_number, episode_number`, seriesID)
 	if err != nil {
 		return out, err
@@ -164,7 +170,7 @@ func (s *Service) SeriesFiles(ctx context.Context, seriesID int64) (TitleFiles, 
 	defer rows.Close()
 	for rows.Next() {
 		var e FileCache
-		if err := rows.Scan(&e.Season, &e.Episode, &e.State, &e.CheckedAt, &e.SizeBytes); err != nil {
+		if err := rows.Scan(&e.Season, &e.Episode, &e.State, &e.CheckedAt, &e.SizeBytes, &e.Served); err != nil {
 			return out, err
 		}
 		out.Files = append(out.Files, e)
@@ -172,7 +178,8 @@ func (s *Service) SeriesFiles(ctx context.Context, seriesID int64) (TitleFiles, 
 	return out, rows.Err()
 }
 
-// CheckMovie checks one film now (exact hashes only) and returns its files' states.
+// CheckMovie checks one film now (exact hashes, then equivalents) and returns its files'
+// states.
 func (s *Service) CheckMovie(ctx context.Context, movieID int64) (TitleFiles, error) {
 	if _, err := s.MovieFiles(ctx, movieID); err != nil {
 		return TitleFiles{}, err
@@ -180,10 +187,12 @@ func (s *Service) CheckMovie(ctx context.Context, movieID int64) (TitleFiles, er
 	if _, err := s.Sweep(ctx, Scope{MovieID: movieID}); err != nil {
 		return TitleFiles{}, err
 	}
+	s.findEquivalents(ctx, MediaMovie, movieID)
 	return s.MovieFiles(ctx, movieID)
 }
 
-// CheckSeries checks one series now (exact hashes only) and returns its episodes' states.
+// CheckSeries checks one series now (exact hashes, then equivalents) and returns its
+// episodes' states.
 func (s *Service) CheckSeries(ctx context.Context, seriesID int64) (TitleFiles, error) {
 	if _, err := s.SeriesFiles(ctx, seriesID); err != nil {
 		return TitleFiles{}, err
@@ -191,5 +200,6 @@ func (s *Service) CheckSeries(ctx context.Context, seriesID int64) (TitleFiles, 
 	if _, err := s.Sweep(ctx, Scope{SeriesID: seriesID}); err != nil {
 		return TitleFiles{}, err
 	}
+	s.findEquivalents(ctx, MediaSeries, seriesID)
 	return s.SeriesFiles(ctx, seriesID)
 }

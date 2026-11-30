@@ -1,6 +1,6 @@
 # Debrid (TorBox) as an optional second source
 
-Status: Phases 0, 1 and 2 built on `feat/debrid` (2026-11-30); the rest is design. Based on `main` (highest migration 0356). Feasibility was tested in a separate spike (`C:\Projects\PlexStremio`: README "Live TorBox results" and "TorBox slot test", `analysis/tv-cache.csv`).
+Status: Phases 0 to 3 built on `feat/debrid` (Phase 3: 2026-12-01); the rest is design. Based on `main` (highest migration 0356). Feasibility was tested in a separate spike (`C:\Projects\PlexStremio`: README "Live TorBox results" and "TorBox slot test", `analysis/tv-cache.csv`).
 
 **Optional, off by default.** With the switch off Arrmada behaves exactly as today: no TorBox calls, no extra UI, no extra columns read. Turning it on adds a second place a file can come from; turning it off again never touches a local file.
 
@@ -135,9 +135,9 @@ Phase 2: serving
 - [x] Unraid docs: rclone mounts, shared paths, media-server settings.
 
 Phase 3: requests
-- [ ] Per-profile policy (Prefer cached / Best only / Never) and per-title `keep_local`.
-- [ ] Equivalent cache state (🟡): on demand per title, a cached release that meets the profile (moved here from Phase 1).
-- [ ] Cached branch before `AddDownload`; import through the normal path; request status.
+- [x] Per-profile policy (Prefer cached / Best only / Never) and per-title `keep_local`.
+- [x] Equivalent cache state (🟡): on demand per title, a cached release that meets the profile (moved here from Phase 1).
+- [x] Cached branch before `AddDownload`; import through the normal path; request status.
 
 Phase 4: Delete (Locally) and bring back
 - [ ] Delete (Locally) on exact titles (re-check, add, link, ffprobe, atomic swap, then the normal delete; stop on any failure with the local file untouched). Confirmation text; per-file summary.
@@ -197,6 +197,53 @@ Verification
 - **Routes added:** `GET/PUT /api/v1/debrid/mount` and `DELETE /api/v1/debrid/cleanup/{torrent}` (admin; 404 while Off) and `PROPFIND|GET|OPTIONS /dav/debrid/` (public to the router, LAN only, its own Basic auth).
 - **Docs:** [docs/debrid.md](../debrid.md): the rclone plugin, both remotes, a User Scripts mount with the measured flags and a bounded cache, `/mnt/debrid` into every container at the same path. Containers that only read the mounts use **Read Only - Slave** (rslave); only an rclone *container* needs Shared (rshared). Plex and Jellyfin settings to turn off.
 - **Tests:** unit and integration tests with fake providers and temp dirs (linking never overwrites, the atomic swap, a dangling link isn't a deletion in movies and series, never copied, a delete removes the link and the unused item, Convert and Subtitles skip, Off as before); the WebDAV end to end against a fake CDN serving byte ranges with expiring links; opt-in tests against a real rclone and an rclone mount + ffprobe (`ARRMADA_RCLONE_TEST=1`, image `internal/debrid/dav/testdata/rclone.Dockerfile`); a live one against the account (`ARRMADA_TORBOX_LIVE=1`, `TestLiveServeBigBuckBunny`), which adds and deletes nothing.
+
+## As built (Phase 3: requests)
+- **Only with the switch On.** `debrid.Service.RequestsOn` is On (not Paused, not Off) with a key saved. Every request path asks it first, so Paused and Off grab exactly as `main` and make no TorBox call (tested both ways).
+- **Policy and keep_local** live in two tables added to the unshipped migration **0357** (extended; no 0358): `debrid_policies (profile, policy)`, keyed by the profile reference (`custom:12` or a preset's key), where no row means `prefer`; and `debrid_keep_local (media, title_id)`. They are separate tables rather than columns on `quality_profiles`, `movies` or `series`, so with the switch Off no query of an existing table reads anything new. Anyone who ran an earlier `feat/debrid` build with 0357 applied needs a fresh database: 0357 is recorded as applied and won't run again. Routes: `GET/PUT /api/v1/debrid/policies` (admin) and `PUT /api/v1/debrid/movies|series/{id}/keep-local` (staff); all 404 while Off. The title panel's answer carries `keep_local` and, per file, `served`.
+- **Where it hooks in** (`internal/automation/debrid.go`): right before a grab would go to the download client, after the existing ranking and the pending and in-flight guards, and before the free-space check.
+  - Films: `grabMissingTitlesExcept` (search, RSS, requests, stall fail-over) and the grab in `upgradeMovie`.
+  - Shows: `seriesGrabber.try` (search, RSS, requests, the absolute-number follow-up, stall fail-over) and the season-pack upgrades in `upgradeSeries`.
+  - Never: a grab on the user's say-so (`manual`), an interactive pick, a re-grab, an uploaded torrent.
+  - The branch isn't inside `download.Service.AddDownload`: the policy, the profile's ranking and the episode mapping belong to the coordinator, and AddDownload never sees them.
+- **Candidates.**
+  - Prefer cached: the winner, then the decision's other eligible releases, best first (at most 10).
+  - Best only: the winner alone.
+  - Shows: only a season-level release the plan chose (`Seasons` or `Complete`, no episode numbers), plus, under Prefer, eligible releases covering exactly the same seasons. The plan's per-episode picks never go to TorBox.
+  - **Hashes**: the magnet's btih, else the indexer's `infohash` field, else the `.torrent` fetched through the indexer (at most 3 fetches a pick, 10 s each, 10 MB at most) and hashed with the existing bencode reader (`download.InfoHashFromFile`). Usenet releases have none and are skipped.
+- **The pick** (`debrid.Service.PickCached`, 20 s in all): `user/me` first. An unpaid account, or `cooldown_until` in the future, is "not available now": today's flow. Then one `checkcached`. A release over the plan's per-download limit is skipped, by the indexer's size or the cache's, whichever is bigger. The limit is read from the plan (`Account.MaxDownloadBytes`: 200 GB on Essential and Standard, 1 TB on Pro). Up to two cached picks are tried, in rank order.
+- **Adding** (`Acquire`, 45 s in all):
+  - `mylist` first: an item already in the account with that hash is used as it is. It is then Arrmada's: deleting the title later removes it from the account.
+  - Otherwise `createtorrent` with a bare `magnet:?xt=urn:btih:<hash>`, then `mylist?id=` once a second until it lists its files in a ready state (`cached`, `completed`, …), 30 s at most.
+  - Not ready in time, or a failed state: the item is removed through the cleanup queue (`Discard`: a `deleting` row, the normal retries, the Debrid card's failure list) and the request downloads as before. Only an item Arrmada added is ever discarded.
+- **Importing: the normal bookkeeping, not a parallel one.** There is no in-flight "debrid download" record: the pick completes in the same call, so nothing would ever watch one. The pick goes through what a finished download's import writes instead.
+  - Films: the video (the largest that isn't a sample) is named by `movies.Service.ImportTarget` (the import's own `ImportNaming` and `MovieTrackTarget`), linked (`LinkFile`) and recorded by `MarkImportedToAllowing` with the import's replace judge. That writes the outbox row that tells requests, alerts, Convert and Subtitles (which skip it) and the Plex/Jellyfin partial scan, and announces `movie.downloaded`.
+  - Shows: each file is mapped as the import maps it (alias numbering, `ResolveEpisodes`, title correction, only episodes the metadata has, the per-episode quality gate). A release whose files' titles disagree, or that splits episodes into parts, is refused as a whole. Each file is named by the importer's new `EpisodeImportTarget` (the import's naming without a source file on disk), linked, and recorded by `SupersedeEpisodeFileEscaping`; then the `series.imported` outbox row and bus event go out as a pack import sends them.
+  - Both: a grab row (`recordGrab*`, so the title's in-flight guards, decided-by and history work) closed at once as `seeded` with no seed goal, so nothing stall-checks, reconciles or cleans it up; an `imports` row (`source_path` "TorBox: <id>/<file>", so the exact check and Files imported see it); and the history line "From TorBox: <release> · <indexer>".
+  - Extras: samples, nfo and subtitle files aren't linked (a link is recorded per film track or episode only; subtitles come from providers).
+- **Never over a local file.**
+  - A track or episode whose recorded file is local is never sent to TorBox. A film's upgrade checks `RowServed` (source `debrid` and the path a debrid link). A season is refused as a whole when the gate wants any episode that has a local file: that upgrade downloads locally.
+  - It's checked again right before each record.
+  - `LinkFile` refuses anything but nothing or a debrid link at the path, and an untracked local file at the target is found before anything is added.
+- **Failures undo.** A link whose record fails is taken back (`Unlink`: only that link, only while it still points where it was made; the row back to local; the file forgotten; the item removed once unused). An item added but never linked is discarded. `ErrItemRemoved` from `LinkFile` adds the hash again (a new torrent id) and links once more.
+- **Upgrades.** A film served from TorBox takes a cached upgrade from TorBox (the upgrade's own pick only). A rename removes the old link through the normal recycle path, which for a link only unlinks. A season-pack upgrade works the same way when none of its wanted episodes is local. Uncached upgrades download locally as before: every policy allows a local download.
+- **Fix to Phase 2's unlink hook.** Removing a link now forgets the TorBox file that *link* pointed at, read from its target (`<Arrmada mount>/<torrent id>/<path>`, or a unique match under TorBox's mount), and resets only rows served by that file. Before, an upgrade that linked a new file for a film and then recycled the old link at the old path reset the row's new record and queued the new item's removal.
+- **Equivalents (🟡).** A title's **Check TorBox** (never the daily sweep) runs the exact check, then `Coordinator.DebridEquivalents` (wired with `SetEquivalentFinder`):
+  - one indexer search for the title;
+  - the profile's eligible releases (films: per track; shows: season-level releases only, as requests would take them), hashed as above;
+  - one cache check (`CachedAmong`, On or Paused).
+  Files that aren't exact and that a cached release covers become `equivalent`. The daily sweep leaves an equivalent younger than 7 days as it is; the title's next check looks again.
+- **UI** (all hidden while Off):
+  - a **TorBox** policy select on each video profile's card and in the profile editor (saved at once; admins);
+  - **Keep local**, "From TorBox: N files" and "N files have a similar release cached" on the title panel;
+  - a **From TorBox** chip on staff request rows (`from_torbox`, filled only while On or Paused) and on Activity → History lines that start "From TorBox".
+- **Secrets:** nothing on this path asks for a link (`requestdl`); errors are the client's redacted ones; the tests check that the key and `token=` never reach the log.
+- **Tests:** a fake account against the real movie, series, quality and import code.
+  - Films: Prefer, Best and Never; keep_local; Paused and Off (no TorBox call, the same grab as before); each failure (cache check, add, files never listed, over the limit, cooling down, no video) ends in the usual download with no link, row or live item left and the added item removed; a local file at the target is left byte for byte; `.torrent` hashing; the `ErrItemRemoved` re-add; upgrades (a TorBox-served film swaps; a local one never goes to TorBox).
+  - Shows: a season pack (each episode linked and recorded; subtitles not linked); an episode release is never offered; a local file's upgrade sends the whole pack local; a better local episode is kept while the rest are linked; over the limit.
+  - `internal/debrid`: the policies, `Acquire`/`Discard`, `Unlink`, the unlink hook fix, equivalents.
+  - Opt-in live test `TestLiveRequestFromTorBox` (`ARRMADA_TORBOX_LIVE=1`): Sintel through the branch on a temp database and library, read through Arrmada's WebDAV, the link deleted and the cleanup checked to have removed the item (it can't delete Big Buck Bunny). With `ARRMADA_TORBOX_WEBDAV_WAIT` it also logs how TorBox's WebDAV lists a multi-file item next to `files[].name`.
+- **Not confirmed live yet** (the owner's run): `createtorrent` → `mylist?id=` timing and states for a fresh cached add, and the multi-file `files[].name` ↔ WebDAV path mapping (open since Phase 2).
 
 ## Decisions (2026-11-30)
 - **Arrmada never deletes local files because of debrid.** Freeing disk is the admin's choice, title by title, via **Delete (Locally)**, offered only on `exact` matches. No bulk offload job and no offload retention setting.

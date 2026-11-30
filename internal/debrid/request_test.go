@@ -1,0 +1,355 @@
+package debrid
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/tristenlammi/arrmada/internal/debrid/debridpath"
+)
+
+// reqProvider is the serving fake plus an account that can add.
+type reqProvider struct {
+	*serveProvider
+	mu      sync.Mutex
+	account map[string]Item // in the account, by id
+	next    int
+	adds    int
+	noFiles bool
+}
+
+func newReqFixture(t *testing.T) (serveFixture, *reqProvider) {
+	t.Helper()
+	f := newServeFixture(t)
+	p := &reqProvider{serveProvider: f.p, account: map[string]Item{}, next: 900}
+	f.s.Provider = p
+	return f, p
+}
+
+func (p *reqProvider) Add(_ context.Context, magnet string) (Added, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.adds++
+	h := strings.TrimPrefix(magnet, "magnet:?xt=urn:btih:")
+	p.next++
+	id := fmt.Sprint(p.next)
+	p.account[id] = Item{ID: id, Hash: h, Name: "Sintel", State: "cached",
+		Files: []File{{ID: "1", Name: "Sintel/Sintel.mkv", Size: 4096}, {ID: "2", Name: "Sintel/Sintel.srt", Size: 10}}}
+	return Added{ID: id, Hash: h, Cached: true}, nil
+}
+
+func (p *reqProvider) List(context.Context) ([]Item, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var out []Item
+	for _, it := range p.account {
+		out = append(out, it)
+	}
+	return out, nil
+}
+
+func (p *reqProvider) Item(_ context.Context, id string) (Item, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	it, ok := p.account[id]
+	if !ok {
+		return Item{}, errors.New("gone")
+	}
+	if p.noFiles {
+		it.Files = nil
+	}
+	return it, nil
+}
+
+func (p *reqProvider) Delete(ctx context.Context, id string) error {
+	p.mu.Lock()
+	delete(p.account, id)
+	p.mu.Unlock()
+	return p.serveProvider.Delete(ctx, id)
+}
+
+const sintelHash = "08ada5a7a6183aae1e09d831df6748d566095a10"
+
+// The policies: Prefer cached answers every cached release in rank order, Best only the
+// first release and only when it's cached, Never nothing. A release with no hash, or over
+// the plan's limit, is never offered; a cooling-down account takes nothing.
+func TestPickCachedPolicies(t *testing.T) {
+	ctx := context.Background()
+	s, p, _, _ := newService(t)
+	turnOn(t, s)
+	a, b, c := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40)
+	p.cached[b] = Cached{Hash: b, Size: 10}
+	p.cached[c] = Cached{Hash: c, Size: 10}
+	rels := []Release{{Key: "A", Hash: strings.ToUpper(a)}, {Key: "none"}, {Key: "B", Hash: b}, {Key: "C", Hash: c}}
+
+	got, err := s.PickCached(ctx, PolicyPrefer, rels)
+	if err != nil || len(got) != 2 || got[0].Key != "B" || got[1].Key != "C" {
+		t.Fatalf("prefer: %+v %v", got, err)
+	}
+	if got, err := s.PickCached(ctx, PolicyBest, rels); err != nil || len(got) != 0 {
+		t.Fatalf("best with the top release uncached: %+v %v", got, err)
+	}
+	if got, err := s.PickCached(ctx, PolicyBest, rels[2:]); err != nil || len(got) != 1 || got[0].Key != "B" {
+		t.Fatalf("best with the top release cached: %+v %v", got, err)
+	}
+	before := p.callCount()
+	if got, err := s.PickCached(ctx, PolicyNever, rels); err != nil || got != nil || p.callCount() != before {
+		t.Fatalf("never: %+v %v, %d calls", got, err, p.callCount()-before)
+	}
+
+	// The plan's per-download limit: the cache's own size counts too.
+	p.account.MaxDownloadBytes = 200 << 30
+	p.cached[b] = Cached{Hash: b, Size: 250 << 30}
+	if got, _ := s.PickCached(ctx, PolicyPrefer, rels); len(got) != 1 || got[0].Key != "C" {
+		t.Fatalf("over the limit: %+v", got)
+	}
+	if got, _ := s.PickCached(ctx, PolicyPrefer, []Release{{Key: "big", Hash: c, Size: 300 << 30}}); len(got) != 0 {
+		t.Fatalf("a listing over the limit was offered: %+v", got)
+	}
+
+	p.account.CooldownUntil = s.now().Add(time.Hour).UTC().Format(time.RFC3339)
+	if _, err := s.PickCached(ctx, PolicyPrefer, rels); !errors.Is(err, ErrNotAvailable) {
+		t.Fatalf("cooling down: %v", err)
+	}
+	p.account.CooldownUntil = s.now().Add(-time.Hour).UTC().Format(time.RFC3339)
+	if _, err := s.PickCached(ctx, PolicyPrefer, rels); err != nil {
+		t.Fatalf("a cooldown in the past: %v", err)
+	}
+
+	p.cacheErr = errors.New("TorBox answered 502")
+	if _, err := s.PickCached(ctx, PolicyPrefer, rels); err == nil {
+		t.Fatal("a failed cache check picked something")
+	}
+}
+
+// Paused and Off: nothing new goes to TorBox, and nothing is asked.
+func TestPickCachedOnlyWhenOn(t *testing.T) {
+	ctx := context.Background()
+	s, p, _, set := newService(t)
+	rel := []Release{{Key: "x", Hash: strings.Repeat("a", 40)}}
+	if _, err := s.PickCached(ctx, PolicyPrefer, rel); !errors.Is(err, ErrOff) {
+		t.Fatalf("off: %v", err)
+	}
+	if _, err := s.Acquire(ctx, rel[0].Hash); !errors.Is(err, ErrOff) {
+		t.Fatalf("off acquire: %v", err)
+	}
+	if s.Policy(ctx, "any") != PolicyNever || !s.KeepLocal(ctx, MediaMovie, 1) || s.TitleServed(ctx, MediaMovie, 1) {
+		t.Fatal("off must read as never / keep local / not served")
+	}
+	if err := s.SetPolicy(ctx, "any", "best"); !errors.Is(err, ErrOff) {
+		t.Fatalf("set policy while off: %v", err)
+	}
+	turnOn(t, s)
+	set.m[KeyState] = string(StatePaused)
+	before := p.callCount()
+	if _, err := s.PickCached(ctx, PolicyPrefer, rel); !errors.Is(err, ErrOff) || p.callCount() != before {
+		t.Fatalf("paused: %v, %d calls", err, p.callCount()-before)
+	}
+	if s.RequestsOn(ctx) {
+		t.Fatal("paused must not take requests")
+	}
+}
+
+// Policies and keep_local are stored and read back; prefer is the default and is stored
+// as no row.
+func TestPolicyAndKeepLocal(t *testing.T) {
+	ctx := context.Background()
+	s, _, db, _ := newService(t)
+	turnOn(t, s)
+	if got := s.Policy(ctx, "custom:1"); got != PolicyPrefer {
+		t.Fatalf("default policy %q", got)
+	}
+	for _, p := range []string{"best", "never", "prefer"} {
+		if err := s.SetPolicy(ctx, "custom:1", p); err != nil {
+			t.Fatal(err)
+		}
+		if got := s.Policy(ctx, "custom:1"); string(got) != p {
+			t.Fatalf("set %q, read %q", p, got)
+		}
+	}
+	if err := s.SetPolicy(ctx, "custom:1", "sometimes"); !errors.Is(err, ErrBadPolicy) {
+		t.Fatalf("bad policy: %v", err)
+	}
+	var n int
+	_ = db.QueryRow(`SELECT COUNT(*) FROM debrid_policies`).Scan(&n)
+	if n != 0 {
+		t.Errorf("prefer stored as %d rows, want none", n)
+	}
+	exec(t, db, `INSERT INTO movies (id, tmdb_id, title) VALUES (7, 7, 'Sintel')`)
+	if s.KeepLocal(ctx, MediaMovie, 7) {
+		t.Fatal("kept local by default")
+	}
+	if err := s.SetKeepLocal(ctx, MediaMovie, 7, true); err != nil || !s.KeepLocal(ctx, MediaMovie, 7) {
+		t.Fatalf("keep local: %v", err)
+	}
+	if err := s.SetKeepLocal(ctx, MediaMovie, 7, false); err != nil || s.KeepLocal(ctx, MediaMovie, 7) {
+		t.Fatalf("let go: %v", err)
+	}
+	if err := s.SetKeepLocal(ctx, MediaSeries, 404, true); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown show: %v", err)
+	}
+}
+
+// Acquire adds a cached torrent and waits for its files; one already in the account is
+// used as it is. An item it added that then can't be used is removed from the account
+// through the cleanup queue; one that was already there never is.
+func TestAcquireAndDiscard(t *testing.T) {
+	ctx := context.Background()
+	f, p := newReqFixture(t)
+	acq, err := f.s.Acquire(ctx, strings.ToUpper(sintelHash))
+	if err != nil || !acq.Added || len(acq.Item.Files) != 2 || acq.Item.Hash != sintelHash {
+		t.Fatalf("acquire: %+v %v", acq, err)
+	}
+	again, err := f.s.Acquire(ctx, sintelHash)
+	if err != nil || again.Added || again.Item.ID != acq.Item.ID || p.adds != 1 {
+		t.Fatalf("second acquire should reuse the item: %+v %v (adds %d)", again, err, p.adds)
+	}
+	f.s.Discard(again) // already there: kept
+	f.s.WaitCleanup()
+	if len(p.deletes()) != 0 {
+		t.Fatalf("an item that was already in the account was removed: %v", p.deletes())
+	}
+	f.s.Discard(acq)
+	f.s.WaitCleanup()
+	if d := p.deletes(); len(d) != 1 || d[0] != acq.Item.ID {
+		t.Fatalf("deletes %v, want %s", d, acq.Item.ID)
+	}
+
+	// Files that never show: discarded at once.
+	restore := SetFilesWaitForTest(30*time.Millisecond, 5*time.Millisecond)
+	defer restore()
+	p.noFiles = true
+	if _, err := f.s.Acquire(ctx, strings.Repeat("e", 40)); !errors.Is(err, ErrNotCached) {
+		t.Fatalf("no files: %v", err)
+	}
+	f.s.WaitCleanup()
+	if d := p.deletes(); len(d) != 2 {
+		t.Fatalf("an added item that never listed its files stayed in the account: %v", d)
+	}
+}
+
+// Unlink takes back a request's link whose import failed: the link (only that one), the
+// row's record, and the TorBox item, through the cleanup queue.
+func TestUnlinkUndoesARequestLink(t *testing.T) {
+	ctx := context.Background()
+	f, p := newReqFixture(t)
+	acq, err := f.s.Acquire(ctx, sintelHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lib := filepath.Join(f.lib, "movies", "Sintel (2010)", "Sintel (2010).mkv")
+	res, err := f.s.LinkFile(ctx, LinkRequest{Kind: RowMovie, ID: 1, LibraryPath: lib, Item: acq.Item, File: acq.Item.Files[0]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.s.Unlink(ctx, UnlinkRequest{Kind: RowMovie, ID: 1, LibraryPath: lib, Target: res.Target, FileID: res.FileID})
+	f.s.WaitCleanup()
+	if _, err := os.Lstat(lib); !os.IsNotExist(err) {
+		t.Fatalf("the link is still there: %v", err)
+	}
+	var source string
+	var fid int64
+	_ = f.s.DB.QueryRow(`SELECT source, debrid_file_id FROM movies WHERE id = 1`).Scan(&source, &fid)
+	if source != "local" || fid != 0 {
+		t.Fatalf("row %s %d", source, fid)
+	}
+	var files int
+	_ = f.s.DB.QueryRow(`SELECT COUNT(*) FROM debrid_files`).Scan(&files)
+	if files != 0 || len(p.deletes()) != 1 {
+		t.Fatalf("files %d, deletes %v", files, p.deletes())
+	}
+
+	// A real file put at the path meanwhile is never removed.
+	writeFile(t, lib, 5)
+	f.s.Unlink(ctx, UnlinkRequest{Kind: RowMovie, ID: 1, LibraryPath: lib, Target: res.Target, FileID: res.FileID})
+	if fi, err := os.Lstat(lib); err != nil || !fi.Mode().IsRegular() {
+		t.Fatalf("a local file was removed: %v", err)
+	}
+}
+
+// Removing an old link after the row was linked to a new file (an upgrade that renamed)
+// forgets the old file only: the row keeps its new record.
+func TestForgetLinkKeepsANewerRecord(t *testing.T) {
+	ctx := context.Background()
+	f, p := newReqFixture(t)
+	oldLib := filepath.Join(f.lib, "movies", "BBB (2008)", "BBB (2008) 1080p.mp4")
+	old, err := f.s.LinkFile(ctx, LinkRequest{Kind: RowMovie, ID: 1, LibraryPath: oldLib, Item: bbbItem, File: bbbFile})
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec(t, f.s.DB, `UPDATE movies SET has_file = 1, movie_file_path = ? WHERE id = 1`, oldLib)
+	acq, err := f.s.Acquire(ctx, sintelHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newLib := filepath.Join(f.lib, "movies", "BBB (2008)", "BBB (2008) 2160p.mkv")
+	nw, err := f.s.LinkFile(ctx, LinkRequest{Kind: RowMovie, ID: 1, LibraryPath: newLib, Item: acq.Item, File: acq.Item.Files[0]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The movie service recycles the old file: for a link, only the link goes.
+	if gone, err := debridpath.RemoveLink(oldLib); !gone || err != nil {
+		t.Fatalf("remove old link: %v %v", gone, err)
+	}
+	f.s.WaitCleanup()
+	var source string
+	var fid int64
+	_ = f.s.DB.QueryRow(`SELECT source, debrid_file_id FROM movies WHERE id = 1`).Scan(&source, &fid)
+	if source != "debrid" || fid != nw.FileID {
+		t.Fatalf("row %s %d, want debrid %d", source, fid, nw.FileID)
+	}
+	var n int
+	_ = f.s.DB.QueryRow(`SELECT COUNT(*) FROM debrid_files WHERE id = ?`, old.FileID).Scan(&n)
+	if n != 0 {
+		t.Error("the old file wasn't forgotten")
+	}
+	if d := p.deletes(); len(d) != 1 || d[0] != bbbItem.ID {
+		t.Errorf("deletes %v, want the old item", d)
+	}
+}
+
+// A title check marks the files a similar cached release would serve; the daily sweep
+// leaves that for a week, and the title's next check looks again.
+func TestEquivalentOnDemand(t *testing.T) {
+	ctx := context.Background()
+	s, _, db, _ := newService(t)
+	librarySetup(t, db)
+	turnOn(t, s)
+	calls := 0
+	var answer []EquivalentRow
+	s.SetEquivalentFinder(func(_ context.Context, media string, id int64) ([]EquivalentRow, error) {
+		calls++
+		return answer, nil
+	})
+	const movieID = 2 // Alien: no recorded torrent, so never exact
+	answer = []EquivalentRow{{Kind: RowMovie, ID: movieID}}
+	out, err := s.CheckMovie(ctx, movieID)
+	if err != nil || calls != 1 {
+		t.Fatalf("check: %v, %d searches", err, calls)
+	}
+	if len(out.Files) != 1 || out.Files[0].State != CacheEquivalent {
+		t.Fatalf("state %q, want equivalent", out.Files[0].State)
+	}
+	if _, err := s.Sweep(ctx, Scope{}); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 1 {
+		t.Fatal("the daily sweep searched the indexers")
+	}
+	var st string
+	_ = db.QueryRow(`SELECT cache_state FROM movies WHERE id = ?`, movieID).Scan(&st)
+	if st != CacheEquivalent {
+		t.Fatalf("the daily sweep cleared a fresh equivalent: %q", st)
+	}
+	answer = nil
+	out, _ = s.CheckMovie(ctx, movieID)
+	if out.Files[0].State == CacheEquivalent {
+		t.Fatal("the title's own check kept an equivalent it no longer found")
+	}
+}

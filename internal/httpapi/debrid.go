@@ -9,6 +9,7 @@ import (
 	"github.com/tristenlammi/arrmada/internal/auth"
 	"github.com/tristenlammi/arrmada/internal/debrid"
 	"github.com/tristenlammi/arrmada/internal/jobs"
+	"github.com/tristenlammi/arrmada/internal/requests"
 )
 
 // Debrid (TorBox), docs/roadmap/DEBRID.md. Off by default: while it's Off the settings
@@ -40,6 +41,12 @@ func (a *api) registerDebridRoutes(mux *router) {
 	// Serving (Phase 2): the mounts and the WebDAV login for rclone, admin only.
 	mux.HandleFunc("GET /api/v1/debrid/mount", a.requireRole(auth.RoleAdmin, a.debridRoute(a.handleDebridMount)))
 	mux.HandleFunc("PUT /api/v1/debrid/mount", a.requireRole(auth.RoleAdmin, a.debridRoute(a.handleDebridSetMount)))
+	// Requests (Phase 3): each quality profile's policy (admin, like the profiles), and
+	// keeping a title local (staff, from its page).
+	mux.HandleFunc("GET /api/v1/debrid/policies", a.requireRole(auth.RoleAdmin, a.debridRoute(a.handleDebridPolicies)))
+	mux.HandleFunc("PUT /api/v1/debrid/policies", a.requireRole(auth.RoleAdmin, a.debridRoute(a.handleDebridSetPolicy)))
+	mux.HandleFunc("PUT /api/v1/debrid/movies/{id}/keep-local", a.requireRole(auth.RoleManager, a.debridRoute(a.handleDebridKeepLocalMovie)))
+	mux.HandleFunc("PUT /api/v1/debrid/series/{id}/keep-local", a.requireRole(auth.RoleManager, a.debridRoute(a.handleDebridKeepLocalSeries)))
 	// Dismiss a TorBox removal that failed, from the card (admin).
 	mux.HandleFunc("DELETE /api/v1/debrid/cleanup/{torrent}", a.requireRole(auth.RoleAdmin, a.debridRoute(a.handleDebridDismissCleanup)))
 	// Arrmada's WebDAV of linked TorBox files, for rclone. Public to the router because it
@@ -316,4 +323,89 @@ func (a *api) handleDebridDismissCleanup(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	a.writeJSON(w, http.StatusOK, s.Status(r.Context()))
+}
+
+// handleDebridPolicies is every quality profile's saved TorBox policy; a profile not
+// listed is "prefer" (the default).
+func (a *api) handleDebridPolicies(w http.ResponseWriter, r *http.Request) {
+	p, err := a.deps.Debrid.Policies(r.Context())
+	a.debridAnswer(w, map[string]any{"policies": p, "default": debrid.PolicyPrefer}, err)
+}
+
+// handleDebridSetPolicy saves one profile's policy: {"profile": "<ref>", "policy":
+// "prefer" | "best" | "never"}.
+func (a *api) handleDebridSetPolicy(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Profile string `json:"profile"`
+		Policy  string `json:"policy"`
+	}
+	if !a.decodeJSON(w, r, &body) {
+		return
+	}
+	if a.deps.Quality != nil && !a.deps.Quality.Known(r.Context(), body.Profile) {
+		a.writeError(w, http.StatusBadRequest, "unknown quality profile")
+		return
+	}
+	if err := a.deps.Debrid.SetPolicy(r.Context(), body.Profile, body.Policy); err != nil {
+		if errors.Is(err, debrid.ErrBadPolicy) {
+			a.writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		a.debridAnswer(w, nil, err)
+		return
+	}
+	a.handleDebridPolicies(w, r)
+}
+
+func (a *api) handleDebridKeepLocalMovie(w http.ResponseWriter, r *http.Request) {
+	a.debridKeepLocal(w, r, debrid.MediaMovie)
+}
+
+func (a *api) handleDebridKeepLocalSeries(w http.ResponseWriter, r *http.Request) {
+	a.debridKeepLocal(w, r, debrid.MediaSeries)
+}
+
+// debridKeepLocal keeps a title local ({"keep_local": true}: never TorBox) or lets it use
+// TorBox again, and answers the title's TorBox panel.
+func (a *api) debridKeepLocal(w http.ResponseWriter, r *http.Request, media string) {
+	id, ok := a.pathID(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		KeepLocal bool `json:"keep_local"`
+	}
+	if !a.decodeJSON(w, r, &body) {
+		return
+	}
+	s := a.deps.Debrid
+	if err := s.SetKeepLocal(r.Context(), media, id, body.KeepLocal); err != nil {
+		a.debridAnswer(w, nil, err)
+		return
+	}
+	var out debrid.TitleFiles
+	var err error
+	if media == debrid.MediaMovie {
+		out, err = s.MovieFiles(r.Context(), id)
+	} else {
+		out, err = s.SeriesFiles(r.Context(), id)
+	}
+	a.debridAnswer(w, out, err)
+}
+
+// markTorBoxRequests marks, for staff, the requests whose title has a file served from
+// TorBox. Off (or for a requester) nothing is read and nothing changes.
+func (a *api) markTorBoxRequests(ctx context.Context, list []requests.Request, staff bool) {
+	if !staff || a.deps.Debrid == nil || !a.debridState(ctx).Active() {
+		return
+	}
+	for i := range list {
+		id := list[i].InLibrary()
+		switch list[i].MediaType {
+		case "movie":
+			list[i].FromTorBox = a.deps.Debrid.TitleServed(ctx, debrid.MediaMovie, id)
+		case "series":
+			list[i].FromTorBox = a.deps.Debrid.TitleServed(ctx, debrid.MediaSeries, id)
+		}
+	}
 }

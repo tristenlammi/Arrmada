@@ -64,6 +64,9 @@ type Request struct {
 	// LibraryID is the library item it became, for staff ("Open in library"). The HTTP
 	// layer fills it for staff only; requesters never see library ids.
 	LibraryID int64 `json:"library_id,omitempty"`
+	// FromTorBox: a file it became is served from TorBox (debrid). Filled by the HTTP
+	// layer for staff, and only while debrid is On or Paused; never stored.
+	FromTorBox bool `json:"from_torbox,omitempty"`
 	// Followers names who else follows it, on the staff detail view only.
 	Followers []Follower `json:"followers,omitempty"`
 	// Preview is the release approving it would grab (preview.go), for staff on a request

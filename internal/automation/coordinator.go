@@ -21,6 +21,7 @@ import (
 
 	"github.com/tristenlammi/arrmada/internal/audiobook"
 	"github.com/tristenlammi/arrmada/internal/books"
+	"github.com/tristenlammi/arrmada/internal/debrid"
 	"github.com/tristenlammi/arrmada/internal/diskspace"
 	"github.com/tristenlammi/arrmada/internal/download"
 	"github.com/tristenlammi/arrmada/internal/eventbus"
@@ -58,8 +59,9 @@ type Coordinator struct {
 	bookCovers   string          // <data>/covers, for a Calibre folder's cover.jpg (SetBookCoverDir); "" = not used
 	music        *music.Service  // set post-construction via SetMusic
 	imp          *library.Importer
-	recycle      string      // recycle-bin dir for book deletes ("" = bin off); set via SetRecycleDir
-	binv         library.Bin // the bins set by SetBin; nil = the single bin at recycle
+	debrid       *debrid.Service // TorBox for requests (debrid.go, SetDebrid); nil = never
+	recycle      string          // recycle-bin dir for book deletes ("" = bin off); set via SetRecycleDir
+	binv         library.Bin     // the bins set by SetBin; nil = the single bin at recycle
 
 	// folderDownloadsFn is a library folder's own downloads folder ("" = none): torrent
 	// grabs for a title in that folder save there (grabfolder.go). nil = none anywhere.
@@ -1458,6 +1460,13 @@ func (c *Coordinator) grabMissingTitlesExcept(ctx context.Context, m movies.Movi
 			notesFrom(ctx).mark(winner.Title, DropPending)
 			continue // already grabbed this exact release and it's still in flight — don't loop
 		}
+		// TorBox first, when it's On and has a release the profile allows cached: served at
+		// once, no download (debrid.go). Anything else grabs as always.
+		if took, ok := c.debridMovie(ctx, m, v, profile, decision, byName); ok {
+			grabbed[winner.DownloadURL] = true
+			titles = append(titles, took)
+			continue
+		}
 		if !c.diskOKFor(ctx, winner.Indexer, grabbedGB+decision.Winner.Candidate.SizeGB) {
 			c.log.Warn("automation: low disk, skipping grab", "movie", m.Title, "need_gb", decision.Winner.Candidate.SizeGB, "already_queued_gb", grabbedGB)
 			c.movies.AddEvent(ctx, m.ID, "failed", "Not enough free disk space to grab "+winner.Title)
@@ -1787,6 +1796,12 @@ func (c *Coordinator) upgradeMovie(ctx context.Context, m movies.Movie, b *upgra
 		}
 		if pending[normTitle(winner.Title)] {
 			return false // this exact upgrade is already in flight — don't stack a second copy
+		}
+		// A track served from TorBox takes a cached upgrade from TorBox (a link swap). A
+		// local file's upgrade always downloads locally (debrid.go).
+		if c.debridMovieUpgrade(ctx, m, u.v, u.profile, winner) {
+			grabbed[winner.DownloadURL] = true
+			return true
 		}
 		if !c.diskOKFor(ctx, winner.Indexer, grabbedGB+u.pick.SizeGB) {
 			c.log.Warn("automation: low disk, skipping upgrade", "movie", m.Title, "need_gb", u.pick.SizeGB)

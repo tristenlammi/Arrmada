@@ -698,6 +698,9 @@ func (c *Coordinator) grabSeriesScoped(ctx context.Context, s series.Series, rel
 	// Report back what no release here covered, so the caller can follow up with a
 	// targeted search (anime: query by absolute episode number).
 	g := c.newSeriesGrabber(s, profile, byName, pending, false, WholeShow)
+	for _, ev := range eligible {
+		g.eligible = append(g.eligible, ev.Candidate.Name)
+	}
 	remaining = planSeriesGrabs(planInput{
 		eligible:      eligible,
 		ranking:       decision.Ranking,

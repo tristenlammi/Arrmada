@@ -395,6 +395,14 @@ func (c *Coordinator) upgradeSeries(ctx context.Context, seriesID int64, b *upgr
 			c.log.Warn("series: low disk, skipping upgrade", "series", s.Title, "need_gb", u.pick.SizeGB)
 			return false
 		}
+		// A season pack whose upgrades are all of files served from TorBox takes it from
+		// TorBox when cached (a link swap); any local file among them downloads locally.
+		if u.pack {
+			if _, ok := c.debridSeason(ctx, s, profile, winner, nil, true); ok {
+				grabbed[winner.DownloadURL] = true
+				return true
+			}
+		}
 		if u.pack {
 			// Grabbed as automatic, whole-show: the import gate judges every file, so only
 			// the episodes the pack beats are replaced (and never a held one).

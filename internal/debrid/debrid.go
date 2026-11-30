@@ -48,6 +48,12 @@ type Account struct {
 	PermanentBytes int64 `json:"permanent_bytes"`
 	// ExpiresAt is when the paid plan runs out (RFC 3339 as the provider gave it), if it said.
 	ExpiresAt string `json:"expires_at,omitempty"`
+	// MaxDownloadBytes is the biggest single download the plan takes (TorBox: 200 GB on
+	// Essential and Standard, 1 TB on Pro); 0 when unknown.
+	MaxDownloadBytes int64 `json:"max_download_bytes,omitempty"`
+	// CooldownUntil is when the account may add again, when the provider says it's cooling
+	// down (TorBox's user/me cooldown_until, as given); "" for none.
+	CooldownUntil string `json:"cooldown_until,omitempty"`
 }
 
 // Cached is one cached torrent as a cache check describes it.

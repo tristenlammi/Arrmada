@@ -281,6 +281,9 @@ type userMe struct {
 	AdditionalSlots  int    `json:"additional_concurrent_slots"`
 	PremiumExpiresAt string `json:"premium_expires_at"`
 	IsSubscribed     bool   `json:"is_subscribed"`
+	// CooldownUntil is when the account may add again (a timestamp, or null). Read as raw
+	// JSON: its exact type isn't documented.
+	CooldownUntil json.RawMessage `json:"cooldown_until"`
 }
 
 // plans is TorBox's plan numbers: name, included download slots, permanent storage
@@ -290,11 +293,13 @@ var plans = map[int]struct {
 	name      string
 	slots     int
 	permanent int64
+	// maxDownload is the biggest single download the plan takes.
+	maxDownload int64
 }{
-	0: {"Free", 1, 0},
-	1: {"Essential", 3, 300 << 30},
-	2: {"Pro", 10, 1 << 40},
-	3: {"Standard", 5, 500 << 30},
+	0: {"Free", 1, 0, 0},
+	1: {"Essential", 3, 300 << 30, 200 << 30},
+	2: {"Pro", 10, 1 << 40, 1 << 40},
+	3: {"Standard", 5, 500 << 30, 200 << 30},
 }
 
 // Account is GET /v1/api/user/me.
@@ -309,12 +314,32 @@ func (c *Client) Account(ctx context.Context) (debrid.Account, error) {
 func accountFrom(me userMe) debrid.Account {
 	a := debrid.Account{Plan: me.Plan, Paid: me.Plan != 0, ExpiresAt: me.PremiumExpiresAt}
 	if p, ok := plans[me.Plan]; ok {
-		a.PlanName, a.Slots, a.PermanentBytes = p.name, p.slots+me.AdditionalSlots, p.permanent
+		a.PlanName, a.Slots, a.PermanentBytes, a.MaxDownloadBytes = p.name, p.slots+me.AdditionalSlots, p.permanent, p.maxDownload
 	} else {
 		a.PlanName = "Plan " + strconv.Itoa(me.Plan)
 		a.Slots = me.AdditionalSlots
 	}
+	a.CooldownUntil = cooldown(me.CooldownUntil)
 	return a
+}
+
+// cooldown reads user/me's cooldown_until: a string timestamp, or a number of unix seconds.
+// null, "" and anything else read as no cooldown.
+func cooldown(raw json.RawMessage) string {
+	if len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return strings.TrimSpace(s)
+	}
+	var n json.Number
+	if json.Unmarshal(raw, &n) == nil {
+		if secs, err := n.Int64(); err == nil && secs > 0 {
+			return time.Unix(secs, 0).UTC().Format(time.RFC3339)
+		}
+	}
+	return ""
 }
 
 // cachedEntry is one checkcached answer in list format.
@@ -458,6 +483,18 @@ func (c *Client) List(ctx context.Context) ([]debrid.Item, error) {
 		}
 	}
 	return nil, fmt.Errorf("TorBox's list didn't end after %d pages", maxListPages)
+}
+
+// Item is one item in the account, with its files (mylist with its id).
+func (c *Client) Item(ctx context.Context, itemID string) (debrid.Item, error) {
+	q := url.Values{}
+	q.Set("bypass_cache", "true")
+	q.Set("id", itemID)
+	var m mylistItem
+	if err := c.do(ctx, http.MethodGet, "/v1/api/torrents/mylist", q, nil, "", &m); err != nil {
+		return debrid.Item{}, err
+	}
+	return m.item(), nil
 }
 
 // Files is one item's files (mylist with its id).

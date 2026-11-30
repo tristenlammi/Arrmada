@@ -1451,6 +1451,28 @@ func (im *Importer) ImportEpisodeAs(seriesFolder, seriesTitle string, year, seas
 	return &EpisodeImport{Season: season, Episode: episode, Episodes: []int{episode}, SourcePath: videoPath, TargetPath: target, SizeBytes: size, Method: method}, true, nil
 }
 
+// EpisodeImportTarget is the library path an import would place an episode file at
+// (ImportEpisodeInto's and ImportEpisodeAs's naming, season folder chooser included), for
+// a file that isn't on disk to be read: a TorBox file a request links in its place
+// (Phase 3 of docs/roadmap/DEBRID.md). rel is the file's parsed name with the release's
+// quality filled in. It places nothing.
+func (im *Importer) EpisodeImportTarget(seriesFolder, seriesTitle string, year, season, episode int, rel parser.Release, ext string) (string, error) {
+	if season < 0 || episode <= 0 {
+		return "", fmt.Errorf("no episode to place S%02dE%02d at", season, episode)
+	}
+	if err := im.checkRoot(im.tvDir()); err != nil {
+		return "", err
+	}
+	target, err := im.importTarget(seriesFolder, seriesTitle, year, season, episode, rel, ext)
+	if err != nil {
+		return "", err
+	}
+	if err := insideRoot(target, im.tvDir()); err != nil {
+		return "", err
+	}
+	return target, nil
+}
+
 // EpisodeTargetIn is the canonical library path for an episode file, in an explicit series
 // folder (empty = derive it from the scheme), with the quality tokens read from sourceName
 // alone. The rename after a renumber still names files this way: it runs unattended, so it

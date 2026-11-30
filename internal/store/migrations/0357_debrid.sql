@@ -79,3 +79,21 @@ WHEN COALESCE((SELECT value FROM settings WHERE key = 'debrid.enabled'), '') IN 
 BEGIN
     UPDATE episodes SET cache_state = '', cache_checked_at = 0 WHERE id = NEW.id;
 END;
+
+-- Requests (Phase 3). Nothing reads these while the switch is Off.
+--
+-- debrid_policies is a quality profile's TorBox policy, by its reference ('custom:12', a
+-- preset's name): 'prefer' (take the best cached release that meets the profile), 'best'
+-- (only when the release Arrmada would pick anyway is cached) or 'never'. A profile with
+-- no row is 'prefer', the default.
+CREATE TABLE debrid_policies (
+    profile TEXT PRIMARY KEY,
+    policy  TEXT NOT NULL DEFAULT 'prefer'
+);
+
+-- debrid_keep_local is a film or show that never goes to TorBox (media 'movie' | 'series').
+CREATE TABLE debrid_keep_local (
+    media    TEXT NOT NULL,
+    title_id INTEGER NOT NULL,
+    PRIMARY KEY (media, title_id)
+);

@@ -8,6 +8,7 @@ import * as alerts from "./alerts";
 import * as audio from "./audio";
 import * as seriesDetail from "./seriesDetail";
 import * as debrid from "./debrid";
+import * as debridRequests from "./debridRequests";
 import { NOW } from "./clock";
 
 export interface MockRoute {
@@ -315,5 +316,6 @@ export function routes(p: PersonaInfo): MockRoute[] {
     get("/api/v1/settings/smtp", { configured: false, host_set: false, port: 587, security: "starttls", from: "", username_set: false, password_set: false }),
     // Debrid (TorBox): off, no key (Settings → Connections → Download clients, admin).
     ...debrid.routes(),
+    ...debridRequests.routes(),
   ];
 }

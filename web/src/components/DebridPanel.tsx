@@ -5,9 +5,10 @@ import { setQueryData, useQuery } from "../lib/query";
 import { Button, StatusChip } from "../ui";
 
 // TorBox's cache indicator on a film's or show's page: which of its files TorBox has
-// cached exactly, and a Check TorBox button that asks now. Information only: nothing here
-// downloads, links or deletes. While debrid is off none of it renders and nothing is
-// fetched.
+// cached exactly (or a similar release), which are served from TorBox, and a Check
+// TorBox button that asks now. Keep local stops new downloads for the title coming from
+// TorBox. Nothing here downloads, links or deletes. While debrid is off none of it renders
+// and nothing is fetched.
 
 type Kind = "movie" | "series";
 
@@ -44,6 +45,7 @@ function checkedLine(files: DebridFile[]): string {
 export function DebridPanel({ kind, id }: { kind: Kind; id: number }) {
   const data = useDebridTitle(kind, id);
   const [busy, setBusy] = useState(false);
+  const [keepBusy, setKeepBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   if (!data) return null;
 
@@ -59,8 +61,22 @@ export function DebridPanel({ kind, id }: { kind: Kind; id: number }) {
     }
   };
 
+  const keepLocal = async (keep: boolean) => {
+    setKeepBusy(true);
+    setError(null);
+    try {
+      setQueryData(key(kind, id), await debridApi.keepLocal(kind, id, keep));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setKeepBusy(false);
+    }
+  };
+
   const files = data.files;
   const exact = files.filter((f) => f.state === "exact");
+  const similar = files.filter((f) => f.state === "equivalent").length;
+  const served = files.filter((f) => f.served).length;
   const bytes = exact.reduce((n, f) => n + (f.size_bytes ?? 0), 0);
   const summary = files.length === 0
     ? "No files to check."
@@ -75,7 +91,7 @@ export function DebridPanel({ kind, id }: { kind: Kind; id: number }) {
         <span className="text-sm text-ink-dim">{summary}</span>
         <div className="ml-auto">
           <Button size="sm" onClick={() => void check()} busy={busy} busyLabel="Checking…" disabled={files.length === 0}
-            title="Ask TorBox now whether it has the torrents these files came from">
+            title="Ask TorBox now whether it has the torrents these files came from, and look for a similar cached release (this searches your indexers)">
             Check TorBox
           </Button>
         </div>
@@ -85,12 +101,24 @@ export function DebridPanel({ kind, id }: { kind: Kind; id: number }) {
           {files.map((f) => (
             <li key={f.version_id ?? 0} className="flex items-center gap-2">
               <span className="text-ink-dim">{f.label || "Main file"}</span>
-              <span style={{ color: f.state === "exact" ? "var(--good-text)" : "var(--ink-faint)" }}>{CACHE_STATE_LABEL[f.state]}</span>
+              <span style={{ color: f.state === "exact" ? "var(--good-text)" : f.state === "equivalent" ? "var(--accent-text)" : "var(--ink-faint)" }}>{CACHE_STATE_LABEL[f.state]}</span>
+              {f.served && <span className="text-xs text-ink-faint">From TorBox</span>}
             </li>
           ))}
         </ul>
       )}
+      {(served > 0 || similar > 0) && (
+        <p className="m-0 mt-1 text-sm text-ink-dim">
+          {served > 0 && <span data-testid="debrid-served">From TorBox: {served} file{served === 1 ? "" : "s"}. </span>}
+          {similar > 0 && <span data-testid="debrid-similar">{similar} file{similar === 1 ? " has" : "s have"} a similar release cached on TorBox.</span>}
+        </p>
+      )}
       {files.length > 0 && <p className="m-0 mt-1 text-xs text-ink-faint">{checkedLine(files)}. Files with no recorded torrent can't be checked. Information only; nothing is changed.</p>}
+      <label className="mt-2 flex items-center gap-2 text-sm">
+        <input type="checkbox" checked={!!data.keep_local} disabled={keepBusy} onChange={(e) => void keepLocal(e.target.checked)} data-testid="debrid-keep-local" />
+        Keep local
+        <span className="text-xs text-ink-faint">New downloads for this {kind === "movie" ? "film" : "show"} never come from TorBox.</span>
+      </label>
       {error && <p role="alert" className="m-0 mt-2 text-sm" style={{ color: "var(--reject-text)" }}>{error}</p>}
     </section>
   );

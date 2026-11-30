@@ -151,6 +151,29 @@ Arrmada already leaves files served from TorBox alone in Convert, in subtitle ex
 AI subtitles (subtitles from providers still work), and in anything else that would read a
 whole file.
 
+## New downloads from TorBox
+
+With TorBox **On** (not Paused), Arrmada asks TorBox first whenever it would grab a film, a
+missing season or an upgrade. A release your quality profile allows that TorBox has cached
+is added to your TorBox account and linked into your library at once, with no download.
+Anything else downloads as usual, and so does everything if TorBox doesn't answer within a
+few seconds.
+
+- **Each quality profile** (Settings → Quality) has a TorBox setting:
+  - **Prefer cached** (the default): the best cached release that meets the profile.
+  - **Best only**: only when the release Arrmada would pick anyway is cached.
+  - **Never**: always download.
+- **Keep local** on a film's or show's TorBox panel keeps its new downloads off TorBox.
+- **Shows** take whole seasons (or more) from TorBox, never single episodes, and nothing
+  bigger than your plan allows in one download (200 GB on Essential and Standard, 1 TB on
+  Pro).
+- **A file already on your disks is never replaced by TorBox.** Its upgrades download as
+  before. A file served from TorBox takes a cached upgrade from TorBox (the link is
+  swapped).
+- Requests and Activity → History say **From TorBox** for these.
+- **Check TorBox** on a title also searches your indexers for a similar cached release and
+  marks those files "Similar release cached". The daily check never searches.
+
 ## What to expect
 
 - **Deleting** a film or episode served from TorBox removes its link (it never goes to the

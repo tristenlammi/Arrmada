@@ -83,11 +83,36 @@ export interface DebridFile {
   state: CacheState;
   checked_at?: number;
   size_bytes?: number;
+  /** The file is a link to TorBox, not on local disk. */
+  served?: boolean;
 }
 
 export interface DebridTitleFiles {
   files: DebridFile[];
+  /** The title never goes to TorBox. */
+  keep_local?: boolean;
 }
+
+/** A quality profile's TorBox policy for requests. */
+export type DebridPolicy = "prefer" | "best" | "never";
+
+export interface DebridPolicies {
+  /** Saved policies by profile key; a profile not listed uses the default. */
+  policies: Record<string, DebridPolicy> | null;
+  default: DebridPolicy;
+}
+
+export const DEBRID_POLICY_LABEL: Record<DebridPolicy, string> = {
+  prefer: "Prefer cached",
+  best: "Best only",
+  never: "Never",
+};
+
+export const DEBRID_POLICY_HINT: Record<DebridPolicy, string> = {
+  prefer: "Take the best release TorBox has cached that meets this profile. If none is cached, download as usual.",
+  best: "Use TorBox only when the release Arrmada would pick anyway is cached.",
+  never: "Always download. Nothing on this profile goes to TorBox.",
+};
 
 /** The mounts and Arrmada's WebDAV login, for setting up rclone (admin only). */
 export interface DebridMount {
@@ -118,6 +143,12 @@ export const debridApi = {
   show: (id: number) => req<DebridTitleFiles>(`/api/v1/debrid/series/${id}`),
   checkMovie: (id: number) => req<DebridTitleFiles>(`/api/v1/debrid/movies/${id}/check`, { method: "POST" }),
   checkShow: (id: number) => req<DebridTitleFiles>(`/api/v1/debrid/series/${id}/check`, { method: "POST" }),
+  policies: () => req<DebridPolicies>("/api/v1/debrid/policies"),
+  setPolicy: (profile: string, policy: DebridPolicy) =>
+    req<DebridPolicies>("/api/v1/debrid/policies", { method: "PUT", body: JSON.stringify({ profile, policy }) }),
+  /** Keep a title local (never TorBox), or let it use TorBox again; answers its panel. */
+  keepLocal: (kind: "movie" | "series", id: number, keep: boolean) =>
+    req<DebridTitleFiles>(`/api/v1/debrid/${kind === "movie" ? "movies" : "series"}/${id}/keep-local`, { method: "PUT", body: JSON.stringify({ keep_local: keep }) }),
 };
 
 /** The switch is on or paused: the indicator shows. */

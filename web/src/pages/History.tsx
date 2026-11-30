@@ -12,6 +12,10 @@ import { Button, EmptyState, ErrorState, Skeleton, StaleBanner, StatusChip } fro
 
 const PAGE_SIZE = 50;
 
+// A grab served from TorBox (debrid) starts its history line with this; only made while
+// TorBox is on, so with it off no row ever shows the chip.
+const FROM_TORBOX = "From TorBox: ";
+
 // What the page refetches on, besides coming back to the window: something was grabbed,
 // imported, held or removed. A burst (a sweep) makes one refetch.
 const HISTORY_TOPICS = ["release.grabbed", "*.imported", "import.held", "file.removed"];
@@ -218,7 +222,7 @@ function EventRow({ e }: { e: HistoryEvent }) {
           <span className="font-mono text-2xs uppercase text-ink-faint">{KIND_WORD[e.kind]}</span>
           {e.network === "usenet" && <UsenetChip />}
         </div>
-        {e.detail && <div className="mt-0.5 truncate text-sm text-ink-dim" title={e.detail}>{e.detail}</div>}
+        {e.detail && <div className="mt-0.5 truncate text-sm text-ink-dim" title={e.detail}>{e.detail.startsWith(FROM_TORBOX) && <StatusChip tone="faint" size="xs" className="mr-1.5">From TorBox</StatusChip>}{e.detail}</div>}
       </div>
       <time dateTime={at.toISOString()} title={at.toLocaleString()} className="flex-none font-mono text-xs text-ink-faint">
         {at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}

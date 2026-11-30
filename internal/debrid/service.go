@@ -72,6 +72,10 @@ type Service struct {
 
 	// CallTimeout bounds each TorBox call a removal makes (0 = 60 s; tests shorten it).
 	CallTimeout time.Duration
+
+	// equivalents is the indexer search behind a title check's equivalent state (Phase 3,
+	// SetEquivalentFinder); nil = equivalents aren't looked for.
+	equivalents EquivalentFinder
 }
 
 // ErrBusy is a check that waited for a running library check and gave up.

@@ -121,6 +121,7 @@ GET /api/v1/debrid admin -
 GET /api/v1/debrid/mount admin -
 GET /api/v1/debrid/movies staff -
 GET /api/v1/debrid/movies/{id} staff -
+GET /api/v1/debrid/policies admin -
 GET /api/v1/debrid/series staff -
 GET /api/v1/debrid/series/{id} staff -
 GET /api/v1/discover user ext key
@@ -601,6 +602,9 @@ PUT /api/v1/convert/settings staff -
 PUT /api/v1/debrid admin -
 PUT /api/v1/debrid/key admin -
 PUT /api/v1/debrid/mount admin -
+PUT /api/v1/debrid/movies/{id}/keep-local staff -
+PUT /api/v1/debrid/policies admin -
+PUT /api/v1/debrid/series/{id}/keep-local staff -
 PUT /api/v1/downloadclients/{id} staff -
 PUT /api/v1/downloadclients/{id}/settings staff -
 PUT /api/v1/indexers/prowlarr staff -

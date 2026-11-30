@@ -1579,6 +1579,12 @@ func main() {
 		return out
 	}
 	debridSvc.AttachScheduler(context.Background(), sched)
+	// Requests (Phase 3): with the switch On, a grab takes a cached release from TorBox
+	// instead of downloading it; Off or Paused, grabbing is as it always was. A title's
+	// check also looks for a similar cached release (it searches the indexers, so only on
+	// demand).
+	coordinator.SetDebrid(debridSvc)
+	debridSvc.SetEquivalentFinder(coordinator.DebridEquivalents)
 	// Serving (Phase 2): the repoint sweep and the mount paths follow the switch the same
 	// way; Arrmada's WebDAV for rclone answers only while it's On or Paused.
 	debridSvc.AttachServing(context.Background(), sched)

@@ -1763,6 +1763,8 @@ export interface MediaRequest {
   relation?: "owner" | "subscriber";
   /** Staff only: the library item it became (movie, series or book id). */
   library_id?: number;
+  /** Staff only, while TorBox is on or paused: a file it became is served from TorBox. */
+  from_torbox?: boolean;
   /** Staff only, on GET /requests/{id}: who else follows it. */
   followers?: { name: string }[];
   /** What staff told the requester when declining; a re-request keeps the previous one. */
