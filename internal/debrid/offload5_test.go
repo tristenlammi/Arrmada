@@ -3,6 +3,7 @@ package debrid
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -112,8 +113,8 @@ func TestTurnOffWaitsForOffloadRecovery(t *testing.T) {
 	if err := o.s.journal(ctx, &e); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := o.s.SetState(ctx, StateOff); err == nil {
-		t.Fatal("Off with an interrupted Delete (Locally) still recorded")
+	if _, err := o.s.SetState(ctx, StateOff); !errors.Is(err, ErrOffloadPending) {
+		t.Fatalf("Off with an interrupted Delete (Locally) still recorded: %v", err)
 	}
 	if err := o.s.BeginTurnOff(ctx, TurnOffBringBack); err != nil {
 		t.Fatal(err)

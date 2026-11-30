@@ -262,3 +262,13 @@ it, Arrmada asks what to do with them:
 
 Either way no local file is touched. If Arrmada restarts part way, it carries on at start.
 Once Off, Arrmada behaves as if TorBox had never been on.
+
+If a file can't be dropped (Arrmada isn't allowed to change its folder, or the library
+share isn't mounted), the card lists it with the reason. Fix the cause; Arrmada tries again
+every 5 minutes.
+
+**Unfinished Delete (Locally)**: if Arrmada stopped in the middle of a Delete (Locally), it
+puts the local file back by itself, and the card lists it until then. TorBox can't turn off
+while one is listed. In the rare case where the original file can't be found and another
+file has taken its place, the card offers **Forget it**: Arrmada stops trying, and no file
+is touched.

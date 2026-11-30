@@ -282,6 +282,17 @@ var ErrFileExists = errors.New("the file is back on disk — refresh instead")
 // "missing" file back between the page loading and the click. Clearing the record lets a
 // monitored movie be searched for again.
 func (s *Service) ForgetMissingFile(ctx context.Context, movieID, versionID int64) error {
+	return s.forgetMissing(ctx, movieID, versionID, "missing_cleared", "")
+}
+
+// ForgetDroppedFile is ForgetMissingFile for a file served from TorBox whose link turning
+// TorBox off dropped: the same checks and record, with one history line of its own (event,
+// detail) instead of "Cleared record of missing file".
+func (s *Service) ForgetDroppedFile(ctx context.Context, movieID, versionID int64, event, detail string) error {
+	return s.forgetMissing(ctx, movieID, versionID, event, detail)
+}
+
+func (s *Service) forgetMissing(ctx context.Context, movieID, versionID int64, event, detail string) error {
 	var path, label string
 	var hasFile bool
 	if versionID == 0 {
@@ -312,15 +323,17 @@ func (s *Service) ForgetMissingFile(ctx context.Context, movieID, versionID int6
 			return fmt.Errorf("couldn't check the file on disk: %w", err)
 		}
 	}
-	detail := "Cleared record of missing file"
-	if path != "" {
-		detail += " " + filepath.Base(path)
-	}
-	if label != "" {
-		detail += " (" + label + ")"
+	if detail == "" {
+		detail = "Cleared record of missing file"
+		if path != "" {
+			detail += " " + filepath.Base(path)
+		}
+		if label != "" {
+			detail += " (" + label + ")"
+		}
 	}
 	err := s.clearTrack(ctx, movieID, versionID, path, func(r *Repo) error {
-		_ = r.AddEvent(ctx, movieID, "missing_cleared", detail)
+		_ = r.AddEvent(ctx, movieID, event, detail)
 		if versionID == 0 {
 			return r.ClearFile(ctx, movieID)
 		}

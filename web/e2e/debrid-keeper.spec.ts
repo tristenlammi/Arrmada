@@ -71,6 +71,48 @@ test.describe("admin, on", () => {
     await expect(progress).toContainText("Removing 2 items from your TorBox account.");
   });
 
+  test("when the server finds something on TorBox, Off asks how", async ({ page, api }) => {
+    // The card's count says nothing is left, but TorBox items are still being tidied up.
+    const card: DebridStatus = { ...debrid.statusOn, served: 0, traces: 0 };
+    await serve(page, () => card);
+    await page.route("**/api/v1/debrid", async (route) => {
+      if (route.request().method() !== "PUT") return route.fallback();
+      api.calls.push({ method: "PUT", path: "/api/v1/debrid", body: route.request().postDataJSON() });
+      return route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ status: "error", message: "some films or episodes are served from TorBox", turn_off_choice: true }) });
+    });
+    await page.goto("/settings/connections#debrid");
+    await page.locator("#debrid").getByRole("radio", { name: "Off" }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog.getByRole("heading", { name: "Turn TorBox off" })).toBeVisible();
+    await expect(dialog).toContainText("still tidying up TorBox items");
+    expect(api.callsTo("PUT", "/api/v1/debrid")).toHaveLength(1);
+  });
+
+  test("files that can't be dropped and unfinished deletes show, and one can be forgotten", async ({ page, api }) => {
+    let card: DebridStatus = keeper.statusStuck;
+    await serve(page, () => card);
+    await page.route("**/api/v1/debrid/unfinished-deletes/forget", async (route) => {
+      api.calls.push({ method: "POST", path: "/api/v1/debrid/unfinished-deletes/forget", body: route.request().postDataJSON() });
+      card = keeper.statusDropping;
+      return route.fulfill({ contentType: "application/json", body: JSON.stringify(card) });
+    });
+    await page.goto("/settings/connections#debrid");
+    const c = page.locator("#debrid");
+    const stuck = c.getByRole("alert", { name: "Files that can't be dropped yet" });
+    await expect(stuck).toContainText("Sintel (2010).mkv");
+    await expect(stuck).toContainText("check the folder's permissions");
+    const unfinished = c.getByRole("alert", { name: "Unfinished Delete (Locally)" });
+    await expect(unfinished).toContainText("Heat (1995).mkv");
+    await unfinished.getByRole("button", { name: /Forget the unfinished delete/ }).click();
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toContainText("/media/movies/Heat (1995)/Heat (1995).mkv");
+    await expect(dialog).toContainText("No file is touched");
+    await dialog.getByRole("button", { name: "Forget it" }).click();
+    await expect.poll(() => api.callsTo("POST", "/api/v1/debrid/unfinished-deletes/forget").length).toBe(1);
+    expect(api.callsTo("POST", "/api/v1/debrid/unfinished-deletes/forget")[0]?.body).toEqual({ path: "/media/movies/Heat (1995)/Heat (1995).mkv" });
+    await expect(c.getByRole("alert", { name: "Unfinished Delete (Locally)" })).toHaveCount(0);
+  });
+
   test("with nothing on TorBox, Off is a plain switch", async ({ page, api }) => {
     await debrid.mockDebridOn(page, personas.admin);
     await page.route("**/api/v1/debrid", async (route) => {

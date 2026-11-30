@@ -89,6 +89,22 @@ export interface DebridTurnOff {
   not_searched?: number;
   /** TorBox items still being removed from the account. */
   items?: number;
+  /** Files that keep failing to drop, with the last error. */
+  stuck?: DebridStuck[];
+}
+
+/** A turn-off step that keeps failing: the file and the last error, in plain words. */
+export interface DebridStuck {
+  path: string;
+  error: string;
+}
+
+/** A Delete (Locally) a crash or a failure left unfinished. */
+export interface DebridUnfinishedDelete {
+  path: string;
+  error?: string;
+  /** Its original can't be found and another file is at its path: the admin may forget it. */
+  forgettable?: boolean;
 }
 
 /** The Settings card. Never the key: only whether one is saved. */
@@ -102,6 +118,9 @@ export interface DebridStatus {
   mount_problem?: string;
   /** Films and episodes served from TorBox now: turning off asks what to do with them. */
   served?: number;
+  /** Everything a plain Off waits for (files served, TorBox files and items still recorded). */
+  traces?: number;
+  unfinished_deletes?: DebridUnfinishedDelete[];
   keeper?: DebridKeeper;
   unavailable?: DebridUnavailable[];
   /** Set while TorBox is turning off. */
@@ -210,6 +229,9 @@ export const debridApi = {
   setState: (state: DebridState) => req<DebridStatus>("/api/v1/debrid", { method: "PUT", body: JSON.stringify({ state }) }),
   /** Turn TorBox off with files served from it: bring them back locally, or drop them. */
   turnOff: (mode: DebridTurnOffMode) => req<DebridStatus>("/api/v1/debrid/turn-off", { method: "POST", body: JSON.stringify({ mode }) }),
+  /** Forget an unfinished Delete (Locally) that can't settle: only its record goes, never a file. */
+  forgetUnfinished: (path: string) =>
+    req<DebridStatus>("/api/v1/debrid/unfinished-deletes/forget", { method: "POST", body: JSON.stringify({ path }) }),
   /** The key is checked first; a key TorBox refuses (or a free plan's) isn't saved. */
   setKey: (value: string) =>
     req<{ saved: boolean; check: DebridCheck; status: DebridStatus }>("/api/v1/debrid/key", { method: "PUT", body: JSON.stringify({ value }) }),

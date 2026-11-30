@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
+import { ApiError } from "../../lib/api";
 import {
   debridApi, debridSize, type DebridCheck, type DebridKeeper, type DebridMount, type DebridState, type DebridStatus, type DebridTurnOff,
-  type DebridTurnOffMode, type DebridUnavailable,
+  type DebridTurnOffMode, type DebridUnavailable, type DebridUnfinishedDelete,
 } from "../../lib/debridApi";
 import { useMe } from "../../lib/me";
 import { setQueryData, useQuery } from "../../lib/query";
@@ -92,11 +93,43 @@ function TurnOffProgress({ t, busy, onDrop }: { t: DebridTurnOff; busy: boolean;
           {(t.not_searched ?? 0) > 0 ? ` ${plural(t.not_searched ?? 0, "file")} won't come back because ${t.not_searched === 1 ? "it isn't" : "they aren't"} monitored: turn monitoring on, or drop the rest.` : ""}
         </span>
       )}
+      {(t.stuck?.length ?? 0) > 0 && (
+        <div role="alert" aria-label="Files that can't be dropped yet" className="flex flex-col gap-1 text-xs" style={{ color: "var(--reject-text)" }}>
+          <span className="font-semibold">Can&apos;t drop these yet. Fix the cause; Arrmada tries again every 5 minutes.</span>
+          <ul className="m-0 list-disc pl-5">
+            {t.stuck!.map((s) => <li key={s.path}><span className="break-all font-mono">{s.path}</span>: {s.error}</li>)}
+          </ul>
+        </div>
+      )}
       {t.mode === "bring_back" && (
         <div>
           <Button size="sm" variant="secondary" onClick={onDrop} busy={busy} busyLabel="Starting…">Drop the rest</Button>
         </div>
       )}
+    </div>
+  );
+}
+
+// UnfinishedDeletes is the Delete (Locally)s a crash or a failure left unsettled. TorBox
+// can't turn off until each is settled; one whose original can't be found anywhere can be
+// forgotten (only the record goes, never a file).
+function UnfinishedDeletes({ items, busy, onForget }: { items: DebridUnfinishedDelete[]; busy: boolean; onForget: (path: string) => void }) {
+  return (
+    <div role="alert" aria-label="Unfinished Delete (Locally)" className="flex flex-col gap-1 text-sm" style={{ color: "var(--reject-text)" }}>
+      <span className="font-semibold">Unfinished Delete (Locally)</span>
+      <p className="m-0 text-xs text-ink-faint">Arrmada puts these right by itself every 5 minutes. TorBox can&apos;t turn off until they&apos;re done.</p>
+      <ul className="m-0 list-disc pl-5 text-xs">
+        {items.map((u) => (
+          <li key={u.path}>
+            <span className="break-all font-mono">{u.path}</span>{u.error ? `: ${u.error}.` : ""}{" "}
+            {u.forgettable && (
+              <button type="button" className="underline" style={{ color: "var(--ink)" }} disabled={busy} aria-label={`Forget the unfinished delete of ${u.path}`} onClick={() => onForget(u.path)}>
+                Forget it
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }
@@ -124,7 +157,9 @@ function TurnOffDialog({ served, initial, onlyDrop, busy, error, onConfirm, onCa
   return (
     <ConfirmDialog<DebridTurnOffMode>
       title="Turn TorBox off"
-      body={`${plural(served, "film or episode", "films and episodes")} ${served === 1 ? "plays" : "play"} from TorBox. Choose what happens to ${served === 1 ? "it" : "them"}. Local files are never touched.`}
+      body={served > 0
+        ? `${plural(served, "film or episode", "films and episodes")} ${served === 1 ? "plays" : "play"} from TorBox. Choose what happens to ${served === 1 ? "it" : "them"}. Local files are never touched.`
+        : "Arrmada is still tidying up TorBox items. Choose what happens to anything left. Local files are never touched."}
       choices={TURN_OFF_CHOICES.map((c) => ({ ...c, disabled: onlyDrop && c.value !== "drop" }))}
       choice={mode}
       onChoice={setMode}
@@ -191,7 +226,10 @@ export function DebridCard() {
   const { setDebrid } = useMe();
   const toast = useToast();
   const [key, setKey] = useState("");
-  const [busy, setBusy] = useState<"" | "key" | "test" | "clear" | "sweep" | "dismiss" | "turnoff" | DebridState>("");
+  const [busy, setBusy] = useState<"" | "key" | "test" | "clear" | "sweep" | "dismiss" | "turnoff" | "forget" | DebridState>("");
+  // The "forget this unfinished delete" confirmation: its path, or null.
+  const [forgetting, setForgetting] = useState<string | null>(null);
+  const [forgetError, setForgetError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [check, setCheck] = useState<DebridCheck | null>(null);
   // The turn-off dialog: which way it opens on, or null when it's closed.
@@ -247,14 +285,30 @@ export function DebridCard() {
     await debridApi.sweep();
     toast("Checking your library against TorBox. The badges update when it's done.");
   });
+  const ask = () => {
+    setAskError(null);
+    setAsking("bring_back");
+  };
   const setState = (to: DebridState) => {
-    if (to === "off" && (data.served ?? 0) > 0) {
-      // Films or episodes play from TorBox: ask what happens to them first.
-      setAskError(null);
-      setAsking("bring_back");
+    if (to === "off" && ((data.traces ?? 0) > 0 || (data.served ?? 0) > 0)) {
+      // Something is still on TorBox: ask what happens to it first.
+      ask();
       return Promise.resolve();
     }
     return switchTo(to);
+  };
+  const forget = async (path: string) => {
+    setBusy("forget");
+    setForgetError(null);
+    try {
+      apply(await debridApi.forgetUnfinished(path));
+      setForgetting(null);
+      toast("Unfinished delete forgotten");
+    } catch (e) {
+      setForgetError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy("");
+    }
   };
   const turnOff = async (mode: DebridTurnOffMode) => {
     setBusy("turnoff");
@@ -271,7 +325,18 @@ export function DebridCard() {
     }
   };
   const switchTo = (to: DebridState) => run(to, async () => {
-    const s = await debridApi.setState(to);
+    let s: DebridStatus;
+    try {
+      s = await debridApi.setState(to);
+    } catch (e) {
+      if (e instanceof ApiError && e.body?.turn_off_choice === true) {
+        // The server found something still on TorBox: ask how to turn off.
+        void q.refetch();
+        ask();
+        return;
+      }
+      throw e;
+    }
     apply(s);
     setCheck(s.check ?? null);
     toast(to === "off" ? "TorBox is off" : to === "on" ? "TorBox is on" : "TorBox is paused");
@@ -346,6 +411,21 @@ export function DebridCard() {
       )}
       {data.state !== "off" && data.mount_problem && (
         <p role="alert" className="m-0 text-sm" style={{ color: "var(--reject-text)" }}>{data.mount_problem}</p>
+      )}
+      {data.state !== "off" && (data.unfinished_deletes?.length ?? 0) > 0 && (
+        <UnfinishedDeletes items={data.unfinished_deletes!} busy={busy !== ""} onForget={(p) => { setForgetError(null); setForgetting(p); }} />
+      )}
+      {forgetting && (
+        <ConfirmDialog
+          title="Forget this unfinished delete?"
+          body={<>Arrmada stops trying to finish the Delete (Locally) of <span className="break-all font-mono">{forgetting}</span>. Its original file can&apos;t be found, and another file is at that path. No file is touched: only Arrmada&apos;s record of the unfinished delete goes.</>}
+          confirmLabel="Forget it"
+          busyLabel="Forgetting…"
+          busy={busy === "forget"}
+          error={forgetError}
+          onConfirm={() => void forget(forgetting)}
+          onCancel={() => setForgetting(null)}
+        />
       )}
       {data.state !== "off" && <MountLogin />}
       {data.state !== "off" && <KeeperLine k={data.keeper} />}

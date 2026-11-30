@@ -10,6 +10,8 @@ import (
 
 	"github.com/tristenlammi/arrmada/internal/debrid"
 	"github.com/tristenlammi/arrmada/internal/debrid/debridpath"
+	"github.com/tristenlammi/arrmada/internal/metadata"
+	"github.com/tristenlammi/arrmada/internal/movies"
 )
 
 // The keeper and turning TorBox off (Phase 5), with the real movie, series and import
@@ -347,5 +349,103 @@ func TestTurnOffBringBackReachesOff(t *testing.T) {
 	}
 	if want := r.c.missingVersions(ctx, sintel); len(want) != 0 {
 		t.Fatalf("the film is still wanted after Off: %+v", want)
+	}
+}
+
+// noMovieMeta is a movie metadata provider that isn't set up (a refresh only rescans).
+type noMovieMeta struct{}
+
+func (noMovieMeta) Available() bool { return false }
+func (noMovieMeta) SearchMovie(context.Context, string) ([]metadata.MovieResult, error) {
+	return nil, nil
+}
+func (noMovieMeta) GetMovie(context.Context, int) (*metadata.MovieDetails, error) {
+	return nil, errors.New("not set up")
+}
+func (noMovieMeta) GetCollection(context.Context, int) (*metadata.Collection, error) {
+	return nil, errors.New("not set up")
+}
+
+// The real services under turning off: a film whose TorBox item is lost survives a real
+// movie-folder rescan (its dangling link isn't a deletion); then dropping records the film
+// (movies.ForgetDroppedFile) and a served episode (series.ForgetEpisodeFileAt, through the
+// coordinator's recorder) as missing, with one history line each.
+func TestDropThroughTheRealServices(t *testing.T) {
+	r := newOffloadRig(t)
+	ctx := r.ctx
+	t.Cleanup(func() { r.d.WaitKeeper(); r.d.WaitTurnOff() })
+	sintel, sintelLib, old := r.servedFilm(t, 45745, "Sintel", 2010, sintelRel, false)
+
+	// A served episode (the owner's item).
+	s := r.addShow(t)
+	epName := lightsPack + "/Lights.S01E01.mkv"
+	item := debrid.Item{ID: "9100", Hash: hashFor(lightsPack), Name: lightsPack, State: "cached", Files: []debrid.File{{ID: "1", Name: epName, Size: 7000}}}
+	r.tb.mu.Lock()
+	r.tb.items[item.ID] = item
+	r.tb.mu.Unlock()
+	epID, err := r.c.episodeRowID(ctx, s.ID, 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	epLib := filepath.Join(r.tv, "Lights (2019)", "Season 01", "Lights - S01E01.mkv")
+	if _, err := r.d.LinkFile(ctx, debrid.LinkRequest{Kind: debrid.RowEpisode, ID: epID, LibraryPath: epLib, Item: item, File: item.Files[0], Reused: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.c.db.Exec(`UPDATE episodes SET has_file = 1, file_path = ?, size_bytes = 7000 WHERE id = ?`, epLib, epID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Film's item purged and no longer cached: lost. A real rescan of its folder keeps it.
+	r.purge(old)
+	r.tb.mu.Lock()
+	delete(r.tb.cached, hashFor(sintelRel))
+	r.tb.mu.Unlock()
+	if rep, err := r.d.Keep(ctx); err != nil || rep.Lost != 1 {
+		t.Fatalf("keep: %+v %v", rep, err)
+	}
+	ms := movies.NewService(r.c.db, noMovieMeta{}, nil, r.movies, "", nil, r.c.log)
+	if _, err := ms.Refresh(ctx, sintel); err != nil {
+		t.Fatal(err)
+	}
+	var hasFile int
+	var path string
+	_ = r.c.db.QueryRow(`SELECT has_file, movie_file_path FROM movies WHERE id = ?`, sintel).Scan(&hasFile, &path)
+	if hasFile != 1 || path != sintelLib || !debridpath.IsLink(sintelLib) {
+		t.Fatalf("a rescan read the dangling TorBox link as a deletion: has_file %d path %q", hasFile, path)
+	}
+
+	if err := r.d.BeginTurnOff(ctx, debrid.TurnOffDrop); err != nil {
+		t.Fatal(err)
+	}
+	r.d.WaitTurnOff()
+	r.d.WaitCleanup()
+	if r.d.Active(ctx) {
+		t.Fatalf("still %s after dropping", r.d.State(ctx))
+	}
+	var epHas int
+	var epPath, epSource string
+	_ = r.c.db.QueryRow(`SELECT has_file, file_path, source FROM episodes WHERE id = ?`, epID).Scan(&epHas, &epPath, &epSource)
+	if epHas != 0 || epPath != "" || epSource != "local" {
+		t.Fatalf("the dropped episode: has_file %d path %q source %s", epHas, epPath, epSource)
+	}
+	count := func(q string, args ...any) int {
+		var n int
+		_ = r.c.db.QueryRow(q, args...).Scan(&n)
+		return n
+	}
+	if n := count(`SELECT COUNT(*) FROM series_events WHERE series_id = ? AND detail LIKE '%dropped from TorBox%'`, s.ID); n != 1 {
+		t.Errorf("the show has %d 'dropped' history lines, want 1", n)
+	}
+	if n := count(`SELECT COUNT(*) FROM movie_events WHERE movie_id = ? AND event = 'debrid_dropped'`, sintel); n != 1 {
+		t.Errorf("the film has %d debrid_dropped lines, want 1", n)
+	}
+	if n := count(`SELECT COUNT(*) FROM movie_events WHERE movie_id = ? AND event = 'missing_cleared'`, sintel); n != 0 {
+		t.Errorf("the film also got %d missing_cleared lines", n)
+	}
+	r.tb.mu.Lock()
+	_, kept := r.tb.items[item.ID]
+	r.tb.mu.Unlock()
+	if !kept {
+		t.Fatal("the owner's item was removed")
 	}
 }

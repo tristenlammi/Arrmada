@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/tristenlammi/arrmada/internal/debrid/debridpath"
@@ -52,9 +53,65 @@ type turnOff struct {
 	Mode      string `json:"mode"`
 	StartedAt int64  `json:"started_at"`
 	Total     int    `json:"total"`
-	// Marked: the bring-back marks and the paced searches are in place.
-	Marked bool `json:"marked,omitempty"`
 }
+
+// dropping reports whether TorBox is turning off by dropping its files.
+func (s *Service) dropping(ctx context.Context) bool {
+	t := s.turnOffState(ctx)
+	return t != nil && t.Mode == TurnOffDrop
+}
+
+// TurnOffStuck is a step of turning off that keeps failing: a file served from TorBox
+// that can't be dropped, or an unfinished Delete (Locally). The admin can fix the cause;
+// the next sweep tries again.
+type TurnOffStuck struct {
+	Path  string `json:"path"`
+	Error string `json:"error"`
+}
+
+// UnfinishedDelete is a Delete (Locally) a crash or a failure left unsettled (its journal
+// entry). Forgettable means the original can't be found anywhere and the file at the path
+// isn't it: only then may the admin forget it (ForgetUnfinishedDelete).
+type UnfinishedDelete struct {
+	Path        string `json:"path"`
+	Error       string `json:"error,omitempty"`
+	Forgettable bool   `json:"forgettable,omitempty"`
+}
+
+// noteStuck records (err non-nil) or clears a path's stuck step.
+func (s *Service) noteStuck(path string, err error) {
+	s.stuckMu.Lock()
+	defer s.stuckMu.Unlock()
+	if err == nil {
+		delete(s.stuck, path)
+		return
+	}
+	if s.stuck == nil {
+		s.stuck = map[string]string{}
+	}
+	s.stuck[path] = plainError(err)
+}
+
+func (s *Service) stuckErr(path string) string {
+	s.stuckMu.Lock()
+	defer s.stuckMu.Unlock()
+	return s.stuck[path]
+}
+
+// plainError is an error in plain words for the card.
+func plainError(err error) string {
+	switch {
+	case errors.Is(err, fs.ErrPermission):
+		return "Arrmada isn't allowed to change this file or its folder (check the folder's permissions)"
+	case errors.Is(err, errLibraryMissing):
+		return "the library folder isn't there (is the drive or share mounted?)"
+	}
+	return err.Error()
+}
+
+// errLibraryMissing is a drop whose library folder itself isn't there: a missing file
+// there proves nothing (the share may be unmounted), so it isn't dropped.
+var errLibraryMissing = errors.New("the library folder isn't there")
 
 // TurnOffProgress is turning off as the Debrid card shows it.
 type TurnOffProgress struct {
@@ -67,6 +124,8 @@ type TurnOffProgress struct {
 	NotSearched int `json:"not_searched,omitempty"`
 	// Items is how many TorBox items are still being removed from the account (drop).
 	Items int `json:"items,omitempty"`
+	// Stuck is the files that keep failing to drop, with the last error.
+	Stuck []TurnOffStuck `json:"stuck,omitempty"`
 }
 
 // DropRow is a film track or episode whose TorBox link turning off dropped: its record
@@ -140,6 +199,11 @@ func (s *Service) BeginTurnOff(ctx context.Context, mode string) error {
 	if mode == TurnOffDrop && s.recorder() == nil {
 		return ErrNoRecorder
 	}
+	s.switchMu.Lock()
+	defer s.switchMu.Unlock()
+	if !s.Active(ctx) {
+		return ErrOff // Off since (finishIfDone): never back to Paused
+	}
 	cur := s.turnOffState(ctx)
 	if cur != nil && cur.Mode == TurnOffDrop && mode == TurnOffBringBack {
 		return ErrDropping
@@ -150,12 +214,12 @@ func (s *Service) BeginTurnOff(ctx context.Context, mode string) error {
 	}
 	s.RecoverOffloads(ctx)
 	if n == 0 && !s.offloadsPending(ctx) {
-		_, err := s.SetState(ctx, StateOff)
+		_, err := s.setStateLocked(ctx, StateOff)
 		return err
 	}
 	t := turnOff{Mode: mode, StartedAt: s.now().Unix()}
 	if cur != nil {
-		t.StartedAt, t.Total, t.Marked = cur.StartedAt, cur.Total, cur.Marked
+		t.StartedAt, t.Total = cur.StartedAt, cur.Total
 	} else {
 		t.Total = s.servedRows(ctx)
 	}
@@ -176,7 +240,7 @@ func (s *Service) BeginTurnOff(ctx context.Context, mode string) error {
 
 // continueSoon runs the chosen way in the background.
 func (s *Service) continueSoon() {
-	s.turnWG.Add(1)
+	s.turnWG.Add()
 	go func() {
 		defer s.turnWG.Done()
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
@@ -199,21 +263,16 @@ func (s *Service) ContinueTurnOff(ctx context.Context) {
 	if t == nil {
 		return
 	}
-	if !s.Active(ctx) {
-		_ = s.saveTurnOff(ctx, nil) // Off already: nothing to finish
+	if !s.ensurePausedForTurnOff(ctx) {
 		return
 	}
 	switch t.Mode {
 	case TurnOffBringBack:
-		if !t.Marked {
-			if err := s.markAllBringBack(ctx); err != nil {
-				s.log().Warn("debrid: couldn't mark TorBox's files to come back; trying again", "err", err)
-				return
-			}
-			t.Marked = true
-			if err := s.saveTurnOff(ctx, t); err != nil {
-				s.log().Warn("debrid: couldn't save turning off", "err", err)
-			}
+		// Every pass: a row served since the last one (a request or a Delete (Locally) in
+		// flight when turning off began) is marked too. Marking is idempotent.
+		if err := s.markAllBringBack(ctx); err != nil {
+			s.log().Warn("debrid: couldn't mark TorBox's files to come back; trying again", "err", err)
+			return
 		}
 	case TurnOffDrop:
 		s.dropAll(ctx)
@@ -223,6 +282,29 @@ func (s *Service) ContinueTurnOff(ctx context.Context) {
 		s.WaitCleanup()
 	}
 	s.finishIfDone(ctx)
+}
+
+// ensurePausedForTurnOff keeps the switch Paused while a turn-off is recorded: a crash or a
+// race that left it On is put right. Off (reached meanwhile) drops the stale record. It
+// reports whether turning off should carry on.
+func (s *Service) ensurePausedForTurnOff(ctx context.Context) bool {
+	s.switchMu.Lock()
+	defer s.switchMu.Unlock()
+	switch s.State(ctx) {
+	case StateOff:
+		if s.turnOffState(ctx) != nil {
+			_ = s.saveTurnOff(ctx, nil)
+		}
+		return false
+	case StateOn:
+		if err := s.Settings.Set(ctx, KeyState, string(StatePaused)); err != nil {
+			s.log().Warn("debrid: couldn't keep TorBox paused while turning off", "err", err)
+			return false
+		}
+		s.syncTask(ctx)
+		s.log().Warn("debrid: TorBox was on while turning off; paused it again")
+	}
+	return true
 }
 
 // servedRows counts films and episodes served from TorBox.
@@ -238,6 +320,29 @@ func (s *Service) servedRows(ctx context.Context) int {
 // markAllBringBack marks every film track and episode served from TorBox to come back
 // locally, and their titles to be searched a few per sweep. Nothing touches a file.
 func (s *Service) markAllBringBack(ctx context.Context) error {
+	// Only the titles of the marks this pass adds are paced, so a title already searched
+	// isn't put back in the queue every sweep.
+	newMovies, newSeries := map[int64]bool{}, map[int64]bool{}
+	for _, q := range []struct {
+		sql  string
+		into map[int64]bool
+	}{
+		{`SELECT id FROM movies t WHERE source = 'debrid' AND NOT EXISTS (SELECT 1 FROM debrid_bring_back b WHERE b.kind = 'movie' AND b.row_id = t.id)`, newMovies},
+		{`SELECT movie_id FROM movie_versions t WHERE source = 'debrid' AND NOT EXISTS (SELECT 1 FROM debrid_bring_back b WHERE b.kind = 'version' AND b.row_id = t.id)`, newMovies},
+		{`SELECT series_id FROM episodes t WHERE source = 'debrid' AND NOT EXISTS (SELECT 1 FROM debrid_bring_back b WHERE b.kind = 'episode' AND b.row_id = t.id)`, newSeries},
+	} {
+		rows, err := s.DB.QueryContext(ctx, q.sql)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var id int64
+			if rows.Scan(&id) == nil {
+				q.into[id] = true
+			}
+		}
+		rows.Close()
+	}
 	now := s.now().Unix()
 	for _, q := range []string{
 		`INSERT INTO debrid_bring_back (kind, row_id, media, title_id, added_at)
@@ -251,11 +356,13 @@ func (s *Service) markAllBringBack(ctx context.Context) error {
 			return err
 		}
 	}
-	for _, q := range []string{
-		`UPDATE movies SET search_paced = 1 WHERE id IN (SELECT title_id FROM debrid_bring_back WHERE media = 'movie')`,
-		`UPDATE series SET search_paced = 1 WHERE id IN (SELECT title_id FROM debrid_bring_back WHERE media = 'series')`,
-	} {
-		if _, err := s.DB.ExecContext(ctx, q); err != nil {
+	for id := range newMovies {
+		if _, err := s.DB.ExecContext(ctx, `UPDATE movies SET search_paced = 1 WHERE id = ?`, id); err != nil {
+			return err
+		}
+	}
+	for id := range newSeries {
+		if _, err := s.DB.ExecContext(ctx, `UPDATE series SET search_paced = 1 WHERE id = ?`, id); err != nil {
 			return err
 		}
 	}
@@ -303,14 +410,19 @@ func (s *Service) dropAll(ctx context.Context) {
 			return
 		}
 		var ok bool
-		_ = safego.Call(s.log(), "debrid: drop a TorBox file", func() error {
-			var err error
-			ok, err = s.dropOne(ctx, r)
-			if err != nil {
-				s.log().Warn("debrid: couldn't drop a file served from TorBox; trying again later", "path", r.Path, "err", err)
-			}
+		var derr error
+		if perr := safego.Call(s.log(), "debrid: drop a TorBox file", func() error {
+			ok, derr = s.dropOne(ctx, r)
 			return nil
-		})
+		}); perr != nil {
+			derr = perr
+		}
+		if derr != nil {
+			s.log().Warn("debrid: couldn't drop a file served from TorBox; trying again later", "path", r.Path, "err", derr)
+		}
+		if r.Path != "" {
+			s.noteStuck(r.Path, derr)
+		}
 		if ok {
 			dropped++
 		}
@@ -318,9 +430,11 @@ func (s *Service) dropAll(ctx context.Context) {
 			dirs[filepath.Dir(r.Path)] = true
 		}
 	}
-	// A set-aside link a failed removal left (links only, never a file).
+	// A set-aside link a failed removal left (links only, never a file; each under its
+	// path's lock, so a link an import has set aside right now is never taken). No age
+	// limit: nothing of TorBox's may be left beside a library file once Off.
 	for d := range dirs {
-		debridpath.SweepTemps(d, time.Minute)
+		debridpath.SweepTemps(d, 0)
 	}
 	if dropped > 0 {
 		s.log().Info("debrid: dropped files served from TorBox", "files", dropped)
@@ -364,6 +478,10 @@ func (s *Service) dropOne(ctx context.Context, r servedRow) (bool, error) {
 			return false, s.settleRow(ctx, table, r)
 		case !errors.Is(err, fs.ErrNotExist):
 			return false, err
+		case s.libraryMissing(ctx, r.Path):
+			// Nothing at the path because the library itself isn't there (an unmounted
+			// share): that proves nothing, so the row isn't dropped.
+			return false, errLibraryMissing
 		}
 		rec := s.recorder()
 		if rec == nil {
@@ -376,12 +494,48 @@ func (s *Service) dropOne(ctx context.Context, r servedRow) (bool, error) {
 	return true, s.settleRow(ctx, table, r)
 }
 
+// libraryMissing reports whether the library folder holding p (one of Protected's) isn't
+// there at all. A path under no known library folder isn't judged (false).
+func (s *Service) libraryMissing(ctx context.Context, p string) bool {
+	root := ""
+	if s.Protected != nil {
+		for _, c := range s.Protected(ctx) {
+			c = filepath.Clean(strings.TrimSpace(c))
+			if c == "" || c == "." || c == string(filepath.Separator) {
+				continue
+			}
+			if strings.HasPrefix(p, c+string(filepath.Separator)) && len(c) > len(root) {
+				root = c
+			}
+		}
+	}
+	if root == "" {
+		return false
+	}
+	_, err := os.Stat(root)
+	return err != nil
+}
+
 // settleRow makes a row served from TorBox local, forgetting its TorBox file once unused.
+// Only while the row still records the path that was looked at (and is still served from
+// TorBox): a row an import moved elsewhere meanwhile is left to its own record.
 func (s *Service) settleRow(ctx context.Context, table string, r servedRow) error {
+	_, col, _ := rowTable(r.Kind)
 	s.cleanupMu.Lock()
 	defer s.cleanupMu.Unlock()
-	if _, err := s.DB.ExecContext(ctx, `UPDATE `+table+` SET source = 'local', debrid_file_id = 0 WHERE id = ? AND source = 'debrid'`, r.ID); err != nil {
+	q := `UPDATE ` + table + ` SET source = 'local', debrid_file_id = 0 WHERE id = ? AND source = 'debrid'`
+	args := []any{r.ID}
+	if col != "" {
+		// The path looked at, or none (the drop recorder cleared it just now).
+		q += ` AND (` + col + ` = ? OR ` + col + ` = '')`
+		args = append(args, r.Path)
+	}
+	res, err := s.DB.ExecContext(ctx, q, args...)
+	if err != nil {
 		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil
 	}
 	if _, err := s.DB.ExecContext(ctx, `DELETE FROM debrid_bring_back WHERE kind = ? AND row_id = ?`, string(r.Kind), r.ID); err != nil {
 		return err
@@ -395,6 +549,16 @@ func (s *Service) settleRow(ctx context.Context, table string, r servedRow) erro
 // finishIfDone switches TorBox Off once nothing is left of it: no file served from it, no
 // TorBox file or item recorded (bar removals done and the owner's items it forgot).
 func (s *Service) finishIfDone(ctx context.Context) bool {
+	s.switchMu.Lock()
+	defer s.switchMu.Unlock()
+	if !s.Active(ctx) || s.turnOffState(ctx) == nil {
+		return false
+	}
+	// No keeper run may be going across the Off write; one that is waits for the next sweep.
+	if !s.keepMu.TryLock() {
+		return false
+	}
+	defer s.keepMu.Unlock()
 	n, err := s.servedFiles(ctx)
 	if err != nil || n > 0 {
 		return false
@@ -418,8 +582,13 @@ func (s *Service) finishIfDone(ctx context.Context) bool {
 		s.log().Warn("debrid: couldn't switch TorBox off", "err", err)
 		return false
 	}
-	_ = s.saveTurnOff(ctx, nil)
-	_ = s.Settings.Set(ctx, keyKeeperItems, "")
+	s.clearOffNotes(ctx)
+	s.keepCtxMu.Lock()
+	if s.keepCancel != nil {
+		s.keepCancel() // a run that starts after this sees Off at once
+		s.keepCtx, s.keepCancel = nil, nil
+	}
+	s.keepCtxMu.Unlock()
 	s.syncTask(ctx)
 	s.log().Info("debrid: switch changed", "from", string(StatePaused), "to", string(StateOff), "after", "turning off")
 	return true
@@ -444,6 +613,13 @@ func (s *Service) TurnOffProgress(ctx context.Context) *TurnOffProgress {
 				WHERE e.source = 'debrid' AND (e.monitored = 0 OR sr.monitored = 0 OR COALESCE(sn.monitored, 1) = 0))`).Scan(&p.NotSearched)
 	} else {
 		_ = s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM debrid_items WHERE status NOT IN ('deleted', 'forgotten')`).Scan(&p.Items)
+	}
+	if list, err := s.servedList(ctx); err == nil {
+		for _, r := range list {
+			if e := s.stuckErr(r.Path); e != "" && r.Path != "" {
+				p.Stuck = append(p.Stuck, TurnOffStuck{Path: r.Path, Error: e})
+			}
+		}
 	}
 	return p
 }

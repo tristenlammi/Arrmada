@@ -203,13 +203,21 @@ func (s *Service) Keep(ctx context.Context) (KeeperReport, error) {
 	if s.Provider == nil || !s.KeySet(ctx) {
 		return rep, ErrNoKey
 	}
-	if t := s.turnOffState(ctx); t != nil && t.Mode == TurnOffDrop {
+	if s.dropping(ctx) {
 		return rep, nil
 	}
 	if !s.keepMu.TryLock() {
 		return rep, ErrKeeperBusy
 	}
 	defer s.keepMu.Unlock()
+	// Tied to the switch: going Off cancels the run, so it makes no TorBox call after Off.
+	ctx, cancelRun := context.WithCancel(ctx)
+	defer cancelRun()
+	stopOnOff := context.AfterFunc(s.keeperCtx(), cancelRun)
+	defer stopOnOff()
+	if !s.Active(ctx) {
+		return rep, ErrOff
+	}
 	rep.At = s.now().Unix()
 	defer s.saveKeeper(&rep)
 
@@ -422,9 +430,13 @@ func (s *Service) adopt(ctx context.Context, r keptItem, it Item) error {
 // Ownership follows Phase 3's rules: the new item is Arrmada's only when TorBox answered
 // this add with an id the account didn't list and that was never recorded as someone
 // else's.
-func (s *Service) readd(ctx context.Context, r keptItem, listed map[string]bool) error {
+func (s *Service) readd(ctx context.Context, r keptItem, _ map[string]bool) error {
 	unlock := s.lockHash(r.hash)
 	defer unlock()
+	// Nothing new goes to TorBox once the switch is Off or its files are being dropped.
+	if !s.Active(ctx) || s.dropping(ctx) || ctx.Err() != nil {
+		return errKeeperSkip
+	}
 	// A request may have added this hash since the listing (lockHash orders it after that
 	// Acquire): use that item rather than adding another.
 	if other, ok := s.liveItemByHash(ctx, r.hash, r.id); ok {
@@ -433,6 +445,29 @@ func (s *Service) readd(ctx context.Context, r keptItem, listed map[string]bool)
 			return err
 		}
 		return s.moveItem(ctx, r, it, false, 0)
+	}
+	// The run's listing may be many minutes old (or a page may have missed an item): the
+	// account is listed again right before the add, as Acquire does. An item of this hash
+	// in it now is someone's (the owner added it back): its files move onto it, never as
+	// Arrmada's, and nothing is added.
+	lctx, lcancel := context.WithTimeout(ctx, 2*s.callTimeout())
+	fresh, err := s.Provider.List(lctx)
+	lcancel()
+	if err != nil {
+		return fmt.Errorf("TorBox list: %w", err)
+	}
+	listed := make(map[string]bool, len(fresh))
+	for _, it := range fresh {
+		listed[it.ID] = true
+	}
+	for _, it := range fresh {
+		if normHash(it.Hash) == r.hash {
+			full, err := s.fullItem(ctx, it)
+			if err != nil {
+				return err
+			}
+			return s.moveItem(ctx, r, full, false, 0)
+		}
 	}
 	s.dropNoIDAdding(r.hash)
 	row, err := s.startAdding(r.hash)
@@ -908,10 +943,11 @@ func (s *Service) KickKeeper() {
 	}
 	s.kickedAt = now
 	s.kickMu.Unlock()
-	s.keepWG.Add(1)
+	s.keepWG.Add()
 	go func() {
 		defer s.keepWG.Done()
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		// Tied to the switch as well as bounded: going Off cancels it (Keep's own tie).
+		ctx, cancel := context.WithTimeout(s.keeperCtx(), 10*time.Minute)
 		defer cancel()
 		if !s.Active(ctx) {
 			return

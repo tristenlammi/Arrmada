@@ -12,6 +12,7 @@ import (
 	osexec "os/exec"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strconv"
 	"sync"
 	"time"
@@ -483,8 +484,10 @@ func (s *Service) Offload(ctx context.Context, req OffloadRequest) (res OffloadR
 			return res, fmt.Errorf("%w (the local file was put back)", err)
 		case settled:
 			return res, fmt.Errorf("%w (another file took its path meanwhile, so the local file went the way Delete file sends it)", err)
+		case debridpath.FindAside(lib, tmp, want.Size()) != "":
+			return res, fmt.Errorf("%w (the local file is safe beside its path and will be put back)", err)
 		}
-		return res, fmt.Errorf("%w (the local file is safe beside its path and will be put back)", err)
+		return res, fmt.Errorf("%w (the local file couldn't be found beside its path; nothing was deleted, and the Debrid card lists this unfinished delete)", err)
 	}
 	// The link is in place and the local file at tmp. Anything from here on that fails,
 	// panics included, puts the local file back.
@@ -824,9 +827,10 @@ func (s *Service) recoverLocked(ctx context.Context, e journalEntry, want fs.Fil
 		if pathFile && !original {
 			// A file that isn't the original is at the path and the original is nowhere
 			// beside it: nothing is put back or deleted; the entry stays for a look later
-			// (an exchange may still be finishing).
+			// (an exchange may still be finishing). The admin may forget it on the card.
 			s.log().Error("debrid: an interrupted Delete (Locally) left another file at its path and the original can't be found beside it; leaving both as they are",
 				"path", e.Path)
+			s.noteStuck(e.Path, errOriginalNotFound)
 			return false, false
 		}
 		// The delete finished (the rows were recorded before it): nothing to put back.
@@ -855,10 +859,12 @@ func (s *Service) recoverLocked(ctx context.Context, e journalEntry, want fs.Fil
 		if s.RemoveLocal == nil {
 			s.log().Error("debrid: an interrupted Delete (Locally) left a local file beside its path, and another file is at the path now; it stays",
 				"path", e.Path, "file", local)
+			s.noteStuck(e.Path, errors.New("the local file set aside is beside its path, and another file is at the path now"))
 			return false, false
 		}
 		if err := s.RemoveLocal(local, e.Path); err != nil {
 			s.log().Error("debrid: an interrupted Delete (Locally) left a local file beside its path; the normal delete refused it", "path", e.Path, "file", local, "err", err)
+			s.noteStuck(e.Path, fmt.Errorf("the local file set aside (%s) couldn't go to the recycle bin: %w", filepath.Base(local), err))
 			return false, false
 		}
 		_ = debridpath.RemoveOffloadLink(e.Aside)
@@ -869,6 +875,7 @@ func (s *Service) recoverLocked(ctx context.Context, e journalEntry, want fs.Fil
 	if err := debridpath.PutBack(e.Path, local, e.Size); err != nil {
 		s.log().Error("debrid: an interrupted Delete (Locally) left a local file beside its path, and it couldn't be put back",
 			"path", e.Path, "file", local, "err", err)
+		s.noteStuck(e.Path, fmt.Errorf("the local file is safe at %s but couldn't be put back: %w", filepath.Base(local), err))
 		return false, false // the entry stays; the next sweep tries again
 	}
 	_ = debridpath.RemoveOffloadLink(e.Aside)
@@ -887,4 +894,64 @@ func (s *Service) offloadsPending(ctx context.Context) bool {
 func (s *Service) settle(ctx context.Context, e journalEntry) {
 	s.unrecord(ctx, e)
 	s.journal(ctx, nil, e.Path)
+	s.noteStuck(e.Path, nil)
+}
+
+// errOriginalNotFound is an unfinished Delete (Locally) whose original file can't be
+// found beside its path, with another file at the path.
+var errOriginalNotFound = errors.New("the original file can't be found beside its path, and another file is at the path; nothing was changed")
+
+// ErrNotForgettable is a request to forget an unfinished Delete (Locally) that can still
+// settle (its original is beside the path, or at it).
+var ErrNotForgettable = errors.New("that unfinished delete can still be put right (its file was found); Arrmada finishes it by itself")
+
+// UnfinishedDeletes is the Delete (Locally)s still recorded as unfinished, with the last
+// error and whether the admin may forget one. Only while On or Paused.
+func (s *Service) UnfinishedDeletes(ctx context.Context) []UnfinishedDelete {
+	if !s.Active(ctx) || s.Settings == nil {
+		return nil
+	}
+	var out []UnfinishedDelete
+	for p, e := range s.journalRead(ctx) {
+		if s.isRunning(p) {
+			continue
+		}
+		out = append(out, UnfinishedDelete{Path: p, Error: s.stuckErr(p), Forgettable: forgettable(e)})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Path < out[j].Path })
+	return out
+}
+
+// forgettable reports whether an unfinished Delete (Locally) can't settle by itself: the
+// original is nowhere beside its path, and the file at the path isn't it.
+func forgettable(e journalEntry) bool {
+	if debridpath.FindAside(e.Path, e.Aside, e.Size) != "" {
+		return false
+	}
+	li, err := os.Lstat(e.Path)
+	return err == nil && li.Mode().IsRegular() && li.Size() != e.Size
+}
+
+// ForgetUnfinishedDelete clears the journal entry of an unfinished Delete (Locally) that
+// can't settle by itself (forgettable), at the admin's word. It never touches a file: the
+// file at the path stays, and the original, wherever it is, is out of Arrmada's hands.
+func (s *Service) ForgetUnfinishedDelete(ctx context.Context, path string) error {
+	if !s.Active(ctx) {
+		return ErrOff
+	}
+	unlock := debridpath.Lock(path)
+	defer unlock()
+	e, ok := s.journalRead(ctx)[path]
+	if !ok || s.isRunning(path) {
+		return ErrNotFound
+	}
+	if !forgettable(e) {
+		return ErrNotForgettable
+	}
+	if err := s.journal(ctx, nil, path); err != nil {
+		return err
+	}
+	s.noteStuck(path, nil)
+	s.log().Warn("debrid: the admin forgot an unfinished Delete (Locally); no file was touched", "path", path)
+	return nil
 }

@@ -26,12 +26,9 @@ func (c *Coordinator) debridDropped(ctx context.Context, r debrid.DropRow) error
 		if r.Kind == debrid.RowVersion {
 			vid = r.ID
 		}
-		// It checks the file really is gone from disk first, and never touches it.
-		if err := c.movies.ForgetMissingFile(ctx, r.TitleID, vid); err != nil {
-			return err
-		}
-		c.movies.AddEvent(ctx, r.TitleID, "debrid_dropped", "Dropped from TorBox (TorBox turned off): "+name)
-		return nil
+		// It checks the file really is gone from disk first, and never touches it. One
+		// history line: "Dropped from TorBox".
+		return c.movies.ForgetDroppedFile(ctx, r.TitleID, vid, "debrid_dropped", "Dropped from TorBox (TorBox turned off): "+name)
 	case debrid.RowEpisode:
 		if c.series == nil {
 			return debrid.ErrNoRecorder

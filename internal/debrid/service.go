@@ -95,18 +95,28 @@ type Service struct {
 	hashMu    sync.Mutex
 	hashLocks map[string]*hashLock
 
-	// The keeper (keeper.go): one run at a time, and runs a failed read started.
-	keepMu   sync.Mutex
-	kickMu   sync.Mutex
-	kickedAt time.Time
-	keepWG   sync.WaitGroup
+	// The keeper (keeper.go): one run at a time, and runs a failed read started. keepCtx is
+	// cancelled when the switch goes Off, so a run in flight stops calling TorBox.
+	keepMu     sync.Mutex
+	kickMu     sync.Mutex
+	kickedAt   time.Time
+	keepWG     tracker
+	keepCtxMu  sync.Mutex
+	keepCtx    context.Context
+	keepCancel context.CancelFunc
+	// switchMu serializes every move of the switch: SetState, BeginTurnOff, finishIfDone.
+	switchMu sync.Mutex
 	// keeperRegistered: the keeper task is on the serving scheduler (schedule.go).
 	keeperRegistered bool
 
 	// Turning off (turnoff.go): one run of the chosen way at a time.
 	turnRun    atomic.Bool
-	turnWG     sync.WaitGroup
+	turnWG     tracker
 	dropRecord func(ctx context.Context, r DropRow) error
+	// stuck is the last error per library path a turn-off step keeps failing on (drop, or an
+	// unfinished Delete (Locally)), for the card. In memory: the next sweep finds it again.
+	stuckMu sync.Mutex
+	stuck   map[string]string
 }
 
 // ErrBusy is a check that waited for a running library check and gave up.
@@ -178,6 +188,11 @@ type Status struct {
 	// Served is how many films and episodes are served from TorBox now (On or Paused):
 	// turning Off with any asks how (bring them back, or drop them).
 	Served int `json:"served,omitempty"`
+	// Traces is everything Off waits for (what a plain Off checks): files served, TorBox
+	// files and items still recorded. Off with any asks how to turn off.
+	Traces int `json:"traces,omitempty"`
+	// UnfinishedDeletes are Delete (Locally)s a crash or a failure left unsettled.
+	UnfinishedDeletes []UnfinishedDelete `json:"unfinished_deletes,omitempty"`
 	// Keeper is the keeper's last run, and Unavailable the items it can't add back.
 	Keeper      *KeeperReport `json:"keeper,omitempty"`
 	Unavailable []Unavailable `json:"unavailable,omitempty"`
@@ -201,6 +216,10 @@ func (s *Service) Status(ctx context.Context) Status {
 			st.MountProblem = err.Error()
 		}
 		st.Served = s.servedRows(ctx)
+		if n, err := s.servedFiles(ctx); err == nil {
+			st.Traces = n
+		}
+		st.UnfinishedDeletes = s.UnfinishedDeletes(ctx)
 		st.Keeper = s.LastKeeper(ctx)
 		st.Unavailable = s.UnavailableItems(ctx)
 		st.TurnOff = s.TurnOffProgress(ctx)
@@ -285,7 +304,17 @@ func (s *Service) ClearKey(ctx context.Context) error {
 // refused: turning off then goes through BeginTurnOff (bring them back, or drop them).
 // While turning off, only Off (once nothing is left) is taken.
 func (s *Service) SetState(ctx context.Context, to State) (CheckResult, error) {
+	s.switchMu.Lock()
+	defer s.switchMu.Unlock()
+	return s.setStateLocked(ctx, to)
+}
+
+// setStateLocked is SetState for a caller holding switchMu.
+func (s *Service) setStateLocked(ctx context.Context, to State) (CheckResult, error) {
 	from := s.State(ctx)
+	if from == StateOff && to == StateOff {
+		return CheckResult{}, nil // already Off: nothing is written
+	}
 	var res CheckResult
 	turning := from.Active() && s.turnOffState(ctx) != nil
 	switch to {
@@ -303,6 +332,9 @@ func (s *Service) SetState(ctx context.Context, to State) (CheckResult, error) {
 		res = r
 	case StateOff:
 		if from.Active() {
+			// A keeper run in flight stops first, so nothing calls TorBox after Off.
+			release := s.stopKeeper()
+			defer release()
 			n, err := s.servedFiles(ctx)
 			if err != nil {
 				return res, err
@@ -322,13 +354,56 @@ func (s *Service) SetState(ctx context.Context, to State) (CheckResult, error) {
 	if err := s.Settings.Set(ctx, KeyState, string(to)); err != nil {
 		return res, err
 	}
-	if to == StateOff || !from.Active() {
-		// Done turning off (nothing was left), or a stale choice from before.
-		_ = s.saveTurnOff(ctx, nil)
+	switch {
+	case from.Active() && to == StateOff:
+		// Done turning off (nothing was left); the keeper's notes go too.
+		s.clearOffNotes(ctx)
+	case !from.Active() && to.Active() && s.turnOffState(ctx) != nil:
+		_ = s.saveTurnOff(ctx, nil) // a stale choice from before
 	}
 	s.syncTask(ctx)
 	s.log().Info("debrid: switch changed", "from", string(from), "to", string(to))
 	return res, nil
+}
+
+// clearOffNotes forgets what only matters while TorBox is on: the turn-off choice, the
+// keeper's notes and last run, the stuck steps. Called on every move to Off.
+func (s *Service) clearOffNotes(ctx context.Context) {
+	for _, k := range []string{keyTurnOff, keyKeeperItems, keyKeeper} {
+		if s.Settings.Get(ctx, k, "") != "" {
+			_ = s.Settings.Set(ctx, k, "")
+		}
+	}
+	s.stuckMu.Lock()
+	s.stuck = nil
+	s.stuckMu.Unlock()
+}
+
+// stopKeeper cancels a keeper run in flight and waits for it to end; the returned func
+// lets the keeper run again (with a fresh context).
+func (s *Service) stopKeeper() (release func()) {
+	s.keepCtxMu.Lock()
+	if s.keepCancel != nil {
+		s.keepCancel()
+	}
+	s.keepCtxMu.Unlock()
+	s.keepMu.Lock()
+	return func() {
+		s.keepCtxMu.Lock()
+		s.keepCtx, s.keepCancel = nil, nil
+		s.keepCtxMu.Unlock()
+		s.keepMu.Unlock()
+	}
+}
+
+// keeperCtx is the context every keeper run is tied to (cancelled by stopKeeper).
+func (s *Service) keeperCtx() context.Context {
+	s.keepCtxMu.Lock()
+	defer s.keepCtxMu.Unlock()
+	if s.keepCtx == nil {
+		s.keepCtx, s.keepCancel = context.WithCancel(context.Background())
+	}
+	return s.keepCtx
 }
 
 // servedFiles counts films and episodes served from TorBox (source = 'debrid').

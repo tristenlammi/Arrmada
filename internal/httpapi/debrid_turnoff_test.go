@@ -48,6 +48,18 @@ func TestDebridTurnOffRoute(t *testing.T) {
 		t.Fatalf("an unknown way: HTTP %d", rec.Code)
 	}
 
+	// Only a TorBox item left (no film served): the card's count matches what Off checks,
+	// and Off answers 409 with the choice.
+	if _, err := db.Exec(`INSERT INTO debrid_items (id, provider, remote_id, info_hash, name, status, owned) VALUES (2, 'torbox', '777', '', 'Leftover', 'ok', 0)`); err != nil {
+		t.Fatal(err)
+	}
+	if rec := s.do("GET", "/api/v1/debrid", admin); !strings.Contains(rec.Body.String(), `"traces":1`) {
+		t.Fatalf("the card doesn't count the leftover item: %s", rec.Body)
+	}
+	if rec := s.doJSON("PUT", "/api/v1/debrid", admin, `{"state":"off"}`); rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), `"turn_off_choice":true`) {
+		t.Fatalf("plain Off with a leftover item: HTTP %d %s", rec.Code, rec.Body)
+	}
+
 	// A film served from TorBox (an item the owner added, so nothing is removed from the
 	// account), whose link isn't there any more.
 	lib := filepath.Join(t.TempDir(), "Sintel (2010)", "Sintel (2010).mkv")
@@ -61,7 +73,7 @@ func TestDebridTurnOffRoute(t *testing.T) {
 		}
 	}
 	rec := s.doJSON("PUT", "/api/v1/debrid", admin, `{"state":"off"}`)
-	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "bring them back") {
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "bring them back") {
 		t.Fatalf("plain Off with a film served: HTTP %d %s", rec.Code, rec.Body)
 	}
 	if rec := s.do("GET", "/api/v1/debrid", admin); !strings.Contains(rec.Body.String(), `"served":1`) {
@@ -74,7 +86,7 @@ func TestDebridTurnOffRoute(t *testing.T) {
 	svc.WaitTurnOff()
 	svc.WaitCleanup()
 	rec = s.do("GET", "/api/v1/debrid", admin)
-	if body := rec.Body.String(); !strings.Contains(body, `"state":"off"`) || strings.Contains(body, "turn_off") || strings.Contains(body, "served") {
+	if body := rec.Body.String(); !strings.Contains(body, `"state":"off"`) || strings.Contains(body, "turn_off") || strings.Contains(body, "served") || strings.Contains(body, "traces") {
 		t.Fatalf("after dropping: %s", body)
 	}
 	var hasFile int
@@ -85,6 +97,9 @@ func TestDebridTurnOffRoute(t *testing.T) {
 	}
 	if rec := s.doJSON("POST", "/api/v1/debrid/turn-off", admin, `{"mode":"drop"}`); rec.Code != http.StatusNotFound {
 		t.Fatalf("after Off: HTTP %d, want 404", rec.Code)
+	}
+	if rec := s.doJSON("POST", "/api/v1/debrid/unfinished-deletes/forget", admin, `{"path":"/x"}`); rec.Code != http.StatusNotFound {
+		t.Fatalf("forget after Off: HTTP %d, want 404", rec.Code)
 	}
 	if body := statusBody(t, s, admin); body["debrid"] != nil {
 		t.Fatalf("/status still carries debrid after Off: %v", body["debrid"])

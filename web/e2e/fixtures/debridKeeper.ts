@@ -29,6 +29,16 @@ export const statusDropping: DebridStatus = {
   turn_off: { mode: "drop", started_at: 1_790_000_000, total: 3, left: 1, items: 2 },
 };
 
+/** Dropping, with one file that keeps failing and one unfinished Delete (Locally) that can be forgotten. */
+export const statusStuck: DebridStatus = {
+  ...statusDropping,
+  turn_off: { ...statusDropping.turn_off!, stuck: [{ path: "/media/movies/Sintel (2010)/Sintel (2010).mkv", error: "Arrmada isn't allowed to change this file or its folder (check the folder's permissions)" }] },
+  unfinished_deletes: [{ path: "/media/movies/Heat (1995)/Heat (1995).mkv", error: "the original file can't be found beside its path, and another file is at the path; nothing was changed", forgettable: true }],
+};
+
 export function routes(): MockRoute[] {
-  return [{ method: "POST", path: "/api/v1/debrid/turn-off", body: statusBringingBack }];
+  return [
+    { method: "POST", path: "/api/v1/debrid/turn-off", body: statusBringingBack },
+    { method: "POST", path: "/api/v1/debrid/unfinished-deletes/forget", body: statusDropping },
+  ];
 }

@@ -60,6 +60,9 @@ func (a *api) registerDebridRoutes(mux *router) {
 	// Turning off with films or episodes served from TorBox (Phase 5): bring them back
 	// locally, or drop them (admin, from the card).
 	mux.HandleFunc("POST /api/v1/debrid/turn-off", a.requireRole(auth.RoleAdmin, a.debridRoute(a.handleDebridTurnOff)))
+	// Forget a Delete (Locally) that can't settle by itself (its original can't be found):
+	// only the record goes, never a file (admin, from the card).
+	mux.HandleFunc("POST /api/v1/debrid/unfinished-deletes/forget", a.requireRole(auth.RoleAdmin, a.debridRoute(a.handleDebridForgetUnfinished)))
 	// Arrmada's WebDAV of linked TorBox files, for rclone. Public to the router because it
 	// signs rclone in itself (HTTP Basic, the mount login above), and LAN only (not ext):
 	// rclone runs beside Arrmada. 404 while debrid is Off.
@@ -159,7 +162,42 @@ func (a *api) handleDebridSetState(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), debridTimeout)
 	defer cancel()
 	if _, err := s.SetState(ctx, to); err != nil {
-		a.writeError(w, http.StatusBadRequest, err.Error())
+		switch {
+		case errors.Is(err, debrid.ErrHasServing):
+			// The card asks how to turn off (bring them back, or drop them).
+			a.writeJSON(w, http.StatusConflict, map[string]any{"status": "error", "message": err.Error(), "turn_off_choice": true})
+		case errors.Is(err, debrid.ErrOffloadPending) || errors.Is(err, debrid.ErrTurningOff):
+			a.writeError(w, http.StatusConflict, err.Error())
+		default:
+			a.writeError(w, http.StatusBadRequest, err.Error())
+		}
+		return
+	}
+	a.writeJSON(w, http.StatusOK, s.Status(r.Context()))
+}
+
+// handleDebridForgetUnfinished forgets an unfinished Delete (Locally) that can't settle:
+// {"path": "<library path>"}. Only the record goes; no file is touched.
+func (a *api) handleDebridForgetUnfinished(w http.ResponseWriter, r *http.Request) {
+	s, ok := a.debridService(w)
+	if !ok {
+		return
+	}
+	var body struct {
+		Path string `json:"path"`
+	}
+	if !a.decodeJSON(w, r, &body) {
+		return
+	}
+	if err := s.ForgetUnfinishedDelete(r.Context(), body.Path); err != nil {
+		switch {
+		case errors.Is(err, debrid.ErrNotFound):
+			a.writeError(w, http.StatusNotFound, "no unfinished delete is recorded at that path")
+		case errors.Is(err, debrid.ErrNotForgettable):
+			a.writeError(w, http.StatusConflict, err.Error())
+		default:
+			a.writeError(w, http.StatusInternalServerError, err.Error())
+		}
 		return
 	}
 	a.writeJSON(w, http.StatusOK, s.Status(r.Context()))
@@ -180,8 +218,12 @@ func (a *api) handleDebridTurnOff(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := s.BeginTurnOff(r.Context(), body.Mode); err != nil {
-		code := http.StatusBadRequest
-		if errors.Is(err, debrid.ErrDropping) || errors.Is(err, debrid.ErrNoRecorder) {
+		code := http.StatusInternalServerError // the database, a setting that wouldn't save
+		switch {
+		case errors.Is(err, debrid.ErrBadTurnOff):
+			code = http.StatusBadRequest
+		case errors.Is(err, debrid.ErrDropping), errors.Is(err, debrid.ErrNoRecorder), errors.Is(err, debrid.ErrOff),
+			errors.Is(err, debrid.ErrOffloadPending), errors.Is(err, debrid.ErrHasServing), errors.Is(err, debrid.ErrTurningOff):
 			code = http.StatusConflict
 		}
 		a.writeError(w, code, err.Error())
