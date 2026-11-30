@@ -139,38 +139,73 @@ func (s *Service) markForDeleteLocked(ctx context.Context, itemID int64) error {
 
 // queueItemDelete removes item row itemID's torrent from the TorBox account in the
 // background.
+// An item already being removed isn't queued again, so one attempt is never counted twice.
 func (s *Service) queueItemDelete(itemID int64) {
+	s.inflightMu.Lock()
+	if s.inflight == nil {
+		s.inflight = map[int64]bool{}
+	}
+	if s.inflight[itemID] {
+		s.inflightMu.Unlock()
+		return
+	}
+	s.inflight[itemID] = true
+	s.inflightMu.Unlock()
 	s.cleanupWG.Add(1)
 	go func() {
 		defer s.cleanupWG.Done()
+		defer func() {
+			s.inflightMu.Lock()
+			delete(s.inflight, itemID)
+			s.inflightMu.Unlock()
+		}()
 		_ = safego.Call(s.log(), "debrid: remove an unused TorBox item", func() error { return s.deleteItem(itemID) })
 	}()
+}
+
+// callTimeout bounds each call to TorBox during a removal (the delete, the list).
+func (s *Service) callTimeout() time.Duration {
+	if s.CallTimeout > 0 {
+		return s.CallTimeout
+	}
+	return 60 * time.Second
+}
+
+// bookkeeping is a fresh short context for writing a removal's outcome, so a TorBox call
+// that ran out its time can't leave the attempt unrecorded.
+func bookkeeping() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), 15*time.Second)
 }
 
 // deleteItem is one removal attempt. The lock is held only to read and write the row,
 // never across the call to TorBox.
 func (s *Service) deleteItem(itemID int64) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
+	ctx, cancel := bookkeeping()
 	s.cleanupMu.Lock()
 	var remote, name, status string
 	var left int
 	err := s.DB.QueryRowContext(ctx, `SELECT remote_id, name, status, (SELECT COUNT(*) FROM debrid_files WHERE item_id = ?) FROM debrid_items WHERE id = ?`,
 		itemID, itemID).Scan(&remote, &name, &status, &left)
+	s.cleanupMu.Unlock()
+	cancel()
 	if err != nil || status != itemDeleting || left > 0 {
-		s.cleanupMu.Unlock()
 		return nil // gone, done, or used again
 	}
-	s.cleanupMu.Unlock()
 
+	// Each TorBox call has its own deadline.
 	var derr error
 	if remote != "" && s.Provider != nil {
-		derr = s.Provider.Delete(ctx, remote)
-		if derr != nil && s.notInAccount(ctx, remote) {
+		dctx, dcancel := context.WithTimeout(context.Background(), s.callTimeout())
+		derr = s.Provider.Delete(dctx, remote)
+		dcancel()
+		if derr != nil && s.notInAccount(remote) {
 			derr = nil // it isn't in the account anyway
 		}
 	}
 
+	// The outcome is written on a fresh context, whatever the calls above used up.
+	ctx, cancel = bookkeeping()
+	defer cancel()
 	s.cleanupMu.Lock()
 	defer s.cleanupMu.Unlock()
 	now := s.now().Unix()
@@ -194,9 +229,12 @@ func (s *Service) deleteItem(itemID int64) error {
 	return nil
 }
 
-// notInAccount reports whether the account's list (one call) doesn't have torrent remote.
-// An error reading the list says nothing: false.
-func (s *Service) notInAccount(ctx context.Context, remote string) bool {
+// notInAccount reports whether the account's complete list doesn't have torrent remote.
+// Provider.List answers the whole account or an error, never part of it; an error (or a
+// timeout) says nothing: false.
+func (s *Service) notInAccount(remote string) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*s.callTimeout())
+	defer cancel()
 	items, err := s.Provider.List(ctx)
 	if err != nil {
 		return false
@@ -244,6 +282,33 @@ func (s *Service) setFailure(ctx context.Context, itemID int64, f *CleanupFailur
 	if err := s.Settings.Set(ctx, keyCleanup, raw); err != nil {
 		s.log().Warn("debrid: couldn't save a failed removal", "err", err)
 	}
+}
+
+// DismissCleanupFailure removes a failed removal from the Debrid card (the admin dealt with
+// it). An item Arrmada still tracks shows again if its next try fails too.
+func (s *Service) DismissCleanupFailure(ctx context.Context, torrentID string) error {
+	if !s.Active(ctx) {
+		return ErrOff
+	}
+	s.cleanupMu.Lock()
+	defer s.cleanupMu.Unlock()
+	m := s.failures(ctx)
+	found := false
+	for k, f := range m {
+		if f.TorrentID == torrentID {
+			delete(m, k)
+			found = true
+		}
+	}
+	if !found {
+		return ErrNotFound
+	}
+	raw := ""
+	if len(m) > 0 {
+		b, _ := json.Marshal(m)
+		raw = string(b)
+	}
+	return s.Settings.Set(ctx, keyCleanup, raw)
 }
 
 // CleanupFailures is the failed removals for the Debrid card, newest first.

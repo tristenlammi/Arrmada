@@ -56,6 +56,7 @@ export const mount: DebridMount = {
 export function routes(): MockRoute[] {
   return [
     { method: "GET", path: "/api/v1/debrid/mount", body: mount },
+    { method: "DELETE", path: /^\/api\/v1\/debrid\/cleanup\/[^/]+$/, body: statusOn },
     { method: "GET", path: "/api/v1/debrid", body: statusOff },
     { method: "GET", path: "/api/v1/debrid/movies", body: movies },
     { method: "GET", path: "/api/v1/debrid/series", body: series },

@@ -27,6 +27,13 @@ func unsupported(err error) bool {
 
 var fallbackOnce sync.Once
 
+// Test seams: midExchange runs between the fallback exchange's two renames; linkFn is
+// os.Link (a filesystem without hard links makes it fail).
+var (
+	midExchange func(b string)
+	linkFn      = os.Link
+)
+
 func noteFallback(op, path string, err error) {
 	fallbackOnce.Do(func() {
 		slog.Info("debrid: this filesystem doesn't support atomic link swaps; using checked renames under a lock instead",
@@ -44,6 +51,9 @@ func exchangeFallback(a, b string) error {
 	if err := os.Rename(b, held); err != nil {
 		return err
 	}
+	if midExchange != nil {
+		midExchange(b) // tests: something lands at b right now
+	}
 	if err := noReplaceFallback(a, b); err != nil {
 		// Something took b's place meanwhile (or a is gone): put back what we moved, never
 		// over it.
@@ -58,7 +68,7 @@ func exchangeFallback(a, b string) error {
 // noReplaceFallback renames a to b unless b exists: a hard link (which fails if b exists)
 // then removing a; where hard links aren't allowed, a check then a rename.
 func noReplaceFallback(a, b string) error {
-	if err := os.Link(a, b); err == nil {
+	if err := linkFn(a, b); err == nil {
 		return os.Remove(a)
 	} else if errors.Is(err, fs.ErrExist) {
 		return err

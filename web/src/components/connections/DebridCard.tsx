@@ -81,7 +81,7 @@ export function DebridCard() {
   const { setDebrid } = useMe();
   const toast = useToast();
   const [key, setKey] = useState("");
-  const [busy, setBusy] = useState<"" | "key" | "test" | "clear" | "sweep" | DebridState>("");
+  const [busy, setBusy] = useState<"" | "key" | "test" | "clear" | "sweep" | "dismiss" | DebridState>("");
   const [error, setError] = useState<string | null>(null);
   const [check, setCheck] = useState<DebridCheck | null>(null);
 
@@ -196,7 +196,17 @@ export function DebridCard() {
                 {f.name || f.torrent_id}: {f.error}.{" "}
                 {f.dropped
                   ? "Arrmada stopped trying; remove it on torbox.app if it's still there."
-                  : `Tried ${f.attempts} time${f.attempts === 1 ? "" : "s"}; trying again every 5 minutes.`}
+                  : `Tried ${f.attempts} time${f.attempts === 1 ? "" : "s"}; trying again every 5 minutes.`}{" "}
+                <button
+                  type="button"
+                  className="underline"
+                  style={{ color: "var(--ink)" }}
+                  aria-label={`Dismiss ${f.name || f.torrent_id}`}
+                  disabled={busy !== ""}
+                  onClick={() => void run("dismiss", async () => apply(await debridApi.dismissCleanup(f.torrent_id)))}
+                >
+                  Dismiss
+                </button>
               </li>
             ))}
           </ul>

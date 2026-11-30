@@ -101,6 +101,9 @@ export interface DebridMount {
 
 export const debridApi = {
   mount: () => req<DebridMount>("/api/v1/debrid/mount"),
+  /** Takes a failed TorBox removal off the card; answers the card's new state. */
+  dismissCleanup: (torrentID: string) =>
+    req<DebridStatus>(`/api/v1/debrid/cleanup/${encodeURIComponent(torrentID)}`, { method: "DELETE" }),
   status: () => req<DebridStatus>("/api/v1/debrid"),
   setState: (state: DebridState) => req<DebridStatus>("/api/v1/debrid", { method: "PUT", body: JSON.stringify({ state }) }),
   /** The key is checked first; a key TorBox refuses (or a free plan's) isn't saved. */

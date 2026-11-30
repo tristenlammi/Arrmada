@@ -72,4 +72,21 @@ test.describe("admin, on, with trouble", () => {
     await expect(failures).toContainText("Stuck Item: TorBox is down. Tried 2 times");
     await expect(failures).toContainText("Given Up: TorBox is down. Arrmada stopped trying");
   });
+
+  test("a failed removal can be dismissed", async ({ page, api }) => {
+    let failures = [{ torrent_id: "999", name: "Given Up", attempts: 5, error: "TorBox is down", at: 1_790_000_100, dropped: true }];
+    await page.route("**/api/v1/status", (route) =>
+      route.fulfill({ contentType: "application/json", body: JSON.stringify({ ...status(personas.admin), debrid: "on" }) }));
+    await page.route("**/api/v1/debrid", (route) =>
+      route.request().method() === "GET"
+        ? route.fulfill({ contentType: "application/json", body: JSON.stringify({ ...debrid.statusOn, cleanup_failures: failures }) })
+        : route.fallback());
+    await page.goto("/settings/connections#debrid");
+    const card = page.locator("#debrid");
+    await expect(card.getByText(/Given Up: TorBox is down/)).toBeVisible();
+    failures = [];
+    await card.getByRole("button", { name: "Dismiss Given Up" }).click();
+    await expect.poll(() => api.callsTo("DELETE", "/api/v1/debrid/cleanup/999").length).toBe(1);
+    await expect(card.getByText(/Given Up: TorBox is down/)).toHaveCount(0);
+  });
 });

@@ -66,6 +66,12 @@ type Service struct {
 	cleanupWG sync.WaitGroup
 	cleanupMu sync.Mutex
 	davGen    atomic.Uint64
+	// Items whose removal is running, so a sweep doesn't queue one twice.
+	inflightMu sync.Mutex
+	inflight   map[int64]bool
+
+	// CallTimeout bounds each TorBox call a removal makes (0 = 60 s; tests shorten it).
+	CallTimeout time.Duration
 }
 
 // ErrBusy is a check that waited for a running library check and gave up.

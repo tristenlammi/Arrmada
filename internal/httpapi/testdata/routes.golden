@@ -7,6 +7,7 @@ DELETE /api/v1/books/{id}/audio-versions/{vid} staff -
 DELETE /api/v1/books/{id}/audio-versions/{vid}/file staff -
 DELETE /api/v1/books/{id}/file staff -
 DELETE /api/v1/convert/requests staff -
+DELETE /api/v1/debrid/cleanup/{torrent} admin -
 DELETE /api/v1/debrid/key admin -
 DELETE /api/v1/downloadclients/{id} staff -
 DELETE /api/v1/indexers/{id} staff -

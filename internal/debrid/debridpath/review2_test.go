@@ -28,7 +28,7 @@ func TestSweepNeverTakesAnImportsSetAsideLink(t *testing.T) {
 	if err != nil || d == nil {
 		t.Fatal(d, err)
 	}
-	if n := SweepTemps(lib, time.Hour); n != 0 {
+	if n := sweepWithin(t, lib); n != 0 {
 		t.Fatalf("a fresh set-aside link was swept")
 	}
 	if err := d.Restore(); err != nil {
@@ -158,4 +158,19 @@ func TestFallbacks(t *testing.T) {
 		t.Fatal("the mount's file went")
 	}
 	leftovers(t, lib)
+}
+
+// sweepWithin runs SweepTemps but fails (instead of hanging) if it blocks: a fresh temp
+// link must be passed over without waiting for its path's lock.
+func sweepWithin(t *testing.T, dir string) int {
+	t.Helper()
+	done := make(chan int, 1)
+	go func() { done <- SweepTemps(dir, time.Hour) }()
+	select {
+	case n := <-done:
+		return n
+	case <-time.After(5 * time.Second):
+		t.Fatal("the sweep blocked on a fresh temp link")
+		return -1
+	}
 }

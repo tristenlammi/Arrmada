@@ -40,6 +40,8 @@ func (a *api) registerDebridRoutes(mux *router) {
 	// Serving (Phase 2): the mounts and the WebDAV login for rclone, admin only.
 	mux.HandleFunc("GET /api/v1/debrid/mount", a.requireRole(auth.RoleAdmin, a.debridRoute(a.handleDebridMount)))
 	mux.HandleFunc("PUT /api/v1/debrid/mount", a.requireRole(auth.RoleAdmin, a.debridRoute(a.handleDebridSetMount)))
+	// Dismiss a TorBox removal that failed, from the card (admin).
+	mux.HandleFunc("DELETE /api/v1/debrid/cleanup/{torrent}", a.requireRole(auth.RoleAdmin, a.debridRoute(a.handleDebridDismissCleanup)))
 	// Arrmada's WebDAV of linked TorBox files, for rclone. Public to the router because it
 	// signs rclone in itself (HTTP Basic, the mount login above), and LAN only (not ext):
 	// rclone runs beside Arrmada. 404 while debrid is Off.
@@ -302,4 +304,16 @@ func (a *api) recheckDebridRoots(r *http.Request) {
 	if err := a.deps.Debrid.CheckRoots(r.Context()); err != nil {
 		a.deps.Log.Error("debrid: "+err.Error(), "fix", "Settings → Connections → Debrid (TorBox)")
 	}
+}
+
+func (a *api) handleDebridDismissCleanup(w http.ResponseWriter, r *http.Request) {
+	s, ok := a.debridService(w)
+	if !ok {
+		return
+	}
+	if err := s.DismissCleanupFailure(r.Context(), r.PathValue("torrent")); err != nil {
+		a.debridAnswer(w, nil, err)
+		return
+	}
+	a.writeJSON(w, http.StatusOK, s.Status(r.Context()))
 }

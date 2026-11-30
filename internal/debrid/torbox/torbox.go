@@ -425,19 +425,39 @@ func (m mylistItem) item() debrid.Item {
 	return it
 }
 
-// List is GET /v1/api/torrents/mylist?bypass_cache=true: every item, fresh.
+// ListPage is how many items one mylist call asks for (TorBox's default limit).
+const ListPage = 1000
+
+// maxListPages bounds a listing (a million items) so a server that keeps answering full
+// pages can't loop it forever; hitting it is an error, never a partial list.
+const maxListPages = 1000
+
+// List is GET /v1/api/torrents/mylist?bypass_cache=true, page by page (offset, limit),
+// until a page comes back short: every item in the account, fresh. Any failure is an
+// error, never part of the list.
 func (c *Client) List(ctx context.Context) ([]debrid.Item, error) {
-	q := url.Values{}
-	q.Set("bypass_cache", "true")
-	var items []mylistItem
-	if err := c.do(ctx, http.MethodGet, "/v1/api/torrents/mylist", q, nil, "", &items); err != nil {
-		return nil, err
+	var out []debrid.Item
+	for page := 0; page < maxListPages; page++ {
+		q := url.Values{}
+		q.Set("bypass_cache", "true")
+		q.Set("offset", strconv.Itoa(page*ListPage))
+		q.Set("limit", strconv.Itoa(ListPage))
+		var items []mylistItem
+		if err := c.do(ctx, http.MethodGet, "/v1/api/torrents/mylist", q, nil, "", &items); err != nil {
+			var api *APIError
+			if errors.As(err, &api) && api.Code == "ITEM_NOT_FOUND" {
+				return out, nil // TorBox's "No torrents found for this user." past the end
+			}
+			return nil, err
+		}
+		for _, m := range items {
+			out = append(out, m.item())
+		}
+		if len(items) < ListPage {
+			return out, nil
+		}
 	}
-	out := make([]debrid.Item, 0, len(items))
-	for _, m := range items {
-		out = append(out, m.item())
-	}
-	return out, nil
+	return nil, fmt.Errorf("TorBox's list didn't end after %d pages", maxListPages)
 }
 
 // Files is one item's files (mylist with its id).
@@ -488,25 +508,21 @@ func (c *Client) Delete(ctx context.Context, itemID string) error {
 	return err
 }
 
-// alreadyGone reports TorBox saying the torrent isn't in the account: a 404, or an error
-// code or message saying it wasn't found. The exact shape for an unknown id isn't
-// confirmed live (2026-11-30); this reads every form TorBox's API uses for "not found".
+// alreadyGone reports TorBox saying, in its own JSON error envelope, that the torrent
+// isn't in the account: ITEM_NOT_FOUND ("The item you queried cannot be found.") or
+// NOT_OWNER ("The item does not exist, or does not belong to the user.", which for an id
+// taken from this account's own list means it's gone). A transport-level answer (a 404
+// page, a proxy error) carries no such code and is never taken for "gone". From TorBox's
+// error table (api-docs.torbox.app/docs/errors); controltorrent's exact answer for an
+// unknown id isn't documented or confirmed live (2026-11-30).
 func alreadyGone(err error) bool {
 	var api *APIError
 	if err == nil || !errors.As(err, &api) {
 		return false
 	}
-	if api.Status == http.StatusNotFound {
+	switch api.Code {
+	case "ITEM_NOT_FOUND", "NOT_OWNER":
 		return true
-	}
-	code, detail := strings.ToUpper(api.Code), strings.ToLower(api.Detail)
-	if strings.Contains(code, "NOT_FOUND") || code == "ITEM_NOT_FOUND" || code == "INVALID_ID" {
-		return true
-	}
-	for _, s := range []string{"not found", "does not exist", "doesn't exist", "no torrent", "not exist"} {
-		if strings.Contains(detail, s) {
-			return true
-		}
 	}
 	return false
 }
