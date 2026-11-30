@@ -1,4 +1,7 @@
+import type { Page } from "@playwright/test";
 import type { MockRoute } from "./routes";
+import { status } from "./system";
+import type { PersonaInfo } from "./users";
 import type { DebridLibrary, DebridStatus, DebridTitleFiles } from "../../src/lib/debridApi";
 
 // Debrid (TorBox). Off by default, as on a real install: the Settings card's GET is the
@@ -51,5 +54,13 @@ export function routes(): MockRoute[] {
     { method: "GET", path: /^\/api\/v1\/debrid\/series\/\d+$/, body: seriesFiles },
     { method: "POST", path: /^\/api\/v1\/debrid\/movies\/\d+\/check$/, body: movieFiles },
     { method: "POST", path: /^\/api\/v1\/debrid\/series\/\d+\/check$/, body: seriesFiles },
+    { method: "POST", path: "/api/v1/debrid/sweep", status: 202, body: { job_id: 77, existing: false } },
   ];
+}
+
+/** Debrid switched on, as /status and the Settings card say it (for the contrast audit). */
+export async function mockDebridOn(page: Page, persona: PersonaInfo) {
+  await page.route("**/api/v1/status", (route) => route.fulfill({ contentType: "application/json", body: JSON.stringify({ ...status(persona), debrid: "on" }) }));
+  await page.route("**/api/v1/debrid", (route) =>
+    route.request().method() === "GET" ? route.fulfill({ contentType: "application/json", body: JSON.stringify(statusOn) }) : route.fallback());
 }

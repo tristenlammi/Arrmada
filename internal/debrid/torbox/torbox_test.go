@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -329,6 +330,96 @@ func TestTransportErrorsAreRedacted(t *testing.T) {
 	assertNoSecret(t, "cancelled", err)
 }
 
+// A typed key's client shares the saved key's limiter: together they still make at most
+// one call per interval.
+func TestWithKeySharesTheLimiter(t *testing.T) {
+	_, c := newFake(t)
+	c.lim.interval = 40 * time.Millisecond
+	other := c.WithKey("typed")
+	if other.lim != c.lim {
+		t.Fatal("WithKey made a limiter of its own")
+	}
+	start := time.Now()
+	for i := 0; i < 4; i++ {
+		cl := c
+		if i%2 == 1 {
+			cl = other
+		}
+		_, _ = cl.Account(context.Background())
+	}
+	if d := time.Since(start); d < 110*time.Millisecond {
+		t.Errorf("4 calls over two clients took %v; they should share the spacing", d)
+	}
+}
+
+// No layer of a returned error, however it's unwrapped, carries the key or a token.
+func TestNoUnwrapLayerCarriesTheKey(t *testing.T) {
+	srv := httptest.NewServer(http.NotFoundHandler())
+	base := srv.URL
+	srv.Close()
+	f, live := newFake(t)
+	f.failAll = http.StatusInternalServerError
+	closed := NewWithKey(testKey, WithBaseURL(base), WithInterval(time.Millisecond))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var errs []error
+	for _, fn := range []func() error{
+		func() error { _, err := closed.Link(context.Background(), "1", "2"); return err },
+		func() error { _, err := closed.Account(context.Background()); return err },
+		func() error { _, err := live.Link(context.Background(), "1", "2"); return err },
+		func() error { _, err := live.Account(context.Background()); return err },
+		func() error { _, err := closed.Link(ctx, "1", "2"); return err },
+		func() error {
+			_, ok := newFake(t)
+			_, err := NewWithKey("wrong", WithBaseURL(ok.base), WithInterval(time.Millisecond)).Account(context.Background())
+			return err
+		},
+	} {
+		if err := fn(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if len(errs) != 6 {
+		t.Fatalf("got %d errors, want 6", len(errs))
+	}
+	var walk func(err error, depth int)
+	walk = func(err error, depth int) {
+		if err == nil || depth > 20 {
+			return
+		}
+		s := err.Error()
+		if strings.Contains(s, testKey) || regexpToken.MatchString(s) {
+			t.Errorf("layer %d carries a secret: %q", depth, s)
+		}
+		assertNoSecret(t, "layer", err)
+		switch u := err.(type) {
+		case interface{ Unwrap() []error }:
+			for _, e := range u.Unwrap() {
+				walk(e, depth+1)
+			}
+		default:
+			walk(errors.Unwrap(err), depth+1)
+		}
+	}
+	for _, err := range errs {
+		walk(err, 0)
+	}
+	// Matching still works through the redaction.
+	if !errors.Is(errs[4], context.Canceled) {
+		t.Errorf("cancel lost: %v", errs[4])
+	}
+	if !errors.Is(errs[5], ErrUnauthorized) {
+		t.Errorf("unauthorized lost: %v", errs[5])
+	}
+	var api *APIError
+	if !errors.As(errs[3], &api) || strings.Contains(api.Detail, testKey) {
+		t.Errorf("APIError: %v", api)
+	}
+}
+
+// regexpToken is an unredacted token= value.
+var regexpToken = regexp.MustCompile(`(?i)token=[^R&\s]`)
+
 func TestRedactString(t *testing.T) {
 	for in, want := range map[string]string{
 		"GET https://api/x?token=abc&file_id=1": "GET https://api/x?token=REDACTED&file_id=1",
@@ -343,7 +434,7 @@ func TestRedactString(t *testing.T) {
 
 func TestRateLimit(t *testing.T) {
 	_, c := newFake(t)
-	c.interval = 40 * time.Millisecond
+	c.lim.interval = 40 * time.Millisecond
 	start := time.Now()
 	for i := 0; i < 4; i++ {
 		if _, err := c.Account(context.Background()); err != nil {
@@ -354,7 +445,7 @@ func TestRateLimit(t *testing.T) {
 	if d := time.Since(start); d < 110*time.Millisecond {
 		t.Errorf("4 calls took %v; the limiter should space them", d)
 	}
-	if New(func() string { return "" }).interval != MinInterval || MinInterval < 200*time.Millisecond {
+	if New(func() string { return "" }).lim.interval != MinInterval || MinInterval < 200*time.Millisecond {
 		t.Errorf("the production spacing must allow at most 5 calls a second")
 	}
 }

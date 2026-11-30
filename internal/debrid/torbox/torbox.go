@@ -45,6 +45,13 @@ type Client struct {
 	key  func() string
 	http *http.Client
 
+	// lim is shared by every client made from this one (WithKey), so a key typed into
+	// the connection check counts against the same five calls a second.
+	lim *limiter
+}
+
+// limiter spaces calls interval apart.
+type limiter struct {
 	mu   sync.Mutex
 	next time.Time // the earliest the next call may start
 	// interval is MinInterval; tests shorten it.
@@ -61,12 +68,12 @@ func WithBaseURL(u string) Option { return func(c *Client) { c.base = strings.Tr
 func WithHTTPClient(h *http.Client) Option { return func(c *Client) { c.http = h } }
 
 // WithInterval sets the spacing between calls (tests; never below what TorBox allows in production).
-func WithInterval(d time.Duration) Option { return func(c *Client) { c.interval = d } }
+func WithInterval(d time.Duration) Option { return func(c *Client) { c.lim.interval = d } }
 
 // New makes a client that reads its key from key on every call, so a key saved in
 // Settings takes effect at once.
 func New(key func() string, opts ...Option) *Client {
-	c := &Client{base: DefaultBaseURL, key: key, http: &http.Client{Timeout: 60 * time.Second}, interval: MinInterval}
+	c := &Client{base: DefaultBaseURL, key: key, http: &http.Client{Timeout: 60 * time.Second}, lim: &limiter{interval: MinInterval}}
 	for _, o := range opts {
 		o(c)
 	}
@@ -76,6 +83,12 @@ func New(key func() string, opts ...Option) *Client {
 // NewWithKey is New with a fixed key (a key typed into the connection check).
 func NewWithKey(key string, opts ...Option) *Client {
 	return New(func() string { return key }, opts...)
+}
+
+// WithKey is a client for another key (one typed, not yet saved) that shares this
+// client's server and rate limiter.
+func (c *Client) WithKey(key string) *Client {
+	return &Client{base: c.base, key: func() string { return key }, http: c.http, lim: c.lim}
 }
 
 var _ debrid.Provider = (*Client)(nil)
@@ -114,14 +127,15 @@ var ErrUnauthorized = errors.New("TorBox didn't accept the API key")
 
 // wait holds a call until the limiter lets it go.
 func (c *Client) wait(ctx context.Context) error {
-	c.mu.Lock()
+	l := c.lim
+	l.mu.Lock()
 	now := time.Now()
-	start := c.next
+	start := l.next
 	if start.Before(now) {
 		start = now
 	}
-	c.next = start.Add(c.interval)
-	c.mu.Unlock()
+	l.next = start.Add(l.interval)
+	l.mu.Unlock()
 	if d := time.Until(start); d > 0 {
 		t := time.NewTimer(d)
 		defer t.Stop()
@@ -148,15 +162,28 @@ func redactString(s, key string) string {
 	return tokenRe.ReplaceAllString(s, "${1}REDACTED")
 }
 
-// redactedError is an error whose text has been scrubbed. It keeps the original for
-// errors.Is (a context cancel, ErrUnauthorized) but never prints it.
+// redactedError is an error whose text has been scrubbed. Unwrap gives nothing back, so
+// no layer under it (a url.Error carrying the request URL, an echo of the key) can be
+// printed by walking the chain. errors.Is still matches what the original matched (a
+// context cancel, ErrUnauthorized) and errors.As still finds the APIError, whose detail
+// was redacted in place; it finds nothing else.
 type redactedError struct {
-	msg string
-	err error
+	msg  string
+	orig error
 }
 
 func (e *redactedError) Error() string { return e.msg }
-func (e *redactedError) Unwrap() error { return e.err }
+
+// Is reports whether the original error matched target. It hands nothing back.
+func (e *redactedError) Is(target error) bool { return errors.Is(e.orig, target) }
+
+// As finds only the (already redacted) APIError.
+func (e *redactedError) As(target any) bool {
+	if p, ok := target.(**APIError); ok {
+		return errors.As(e.orig, p)
+	}
+	return false
+}
 
 // redact makes err safe to log or show: no key, no token.
 func (c *Client) redact(err error, key string) error {
@@ -167,14 +194,7 @@ func (c *Client) redact(err error, key string) error {
 	if errors.As(err, &api) {
 		api.Detail = redactString(api.Detail, key)
 	}
-	msg := redactString(err.Error(), key)
-	// A url.Error's inner error is what callers match on (context.Canceled); keep it
-	// reachable but never print the URL it carried.
-	var ue *url.Error
-	if errors.As(err, &ue) {
-		return &redactedError{msg: msg, err: ue.Err}
-	}
-	return &redactedError{msg: msg, err: err}
+	return &redactedError{msg: redactString(err.Error(), key), orig: err}
 }
 
 // do makes one call and decodes the envelope's data into out (nil to ignore it).

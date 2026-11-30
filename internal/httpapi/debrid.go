@@ -236,6 +236,8 @@ func (a *api) debridAnswer(w http.ResponseWriter, out any, err error) {
 		a.writeError(w, http.StatusNotFound, debridOffMessage)
 	case errors.Is(err, debrid.ErrNotFound):
 		a.writeError(w, http.StatusNotFound, "not found")
+	case errors.Is(err, debrid.ErrBusy):
+		a.writeError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, debrid.ErrNoKey):
 		a.writeError(w, http.StatusBadRequest, err.Error())
 	default:

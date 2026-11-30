@@ -47,3 +47,35 @@ ALTER TABLE episodes ADD COLUMN source TEXT NOT NULL DEFAULT 'local';
 ALTER TABLE episodes ADD COLUMN debrid_file_id INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE episodes ADD COLUMN cache_state TEXT NOT NULL DEFAULT '';
 ALTER TABLE episodes ADD COLUMN cache_checked_at INTEGER NOT NULL DEFAULT 0;
+
+-- A file replaced while debrid is On or Paused (an upgrade, a Convert, a rename, a delete)
+-- loses its cache state until the next check, so a badge never describes a file that's no
+-- longer there and Delete (Locally) never acts on a stale "exact". Each trigger reads the
+-- switch first: with it Off (no row, or 'off') it writes nothing, so Off still never
+-- touches these columns. Only a real change to the path, the size or whether there's a
+-- file counts; the cache check's own writes don't fire them.
+CREATE TRIGGER debrid_movies_file_changed AFTER UPDATE OF has_file, movie_file_path, media_json ON movies
+WHEN COALESCE((SELECT value FROM settings WHERE key = 'debrid.enabled'), '') IN ('on', 'paused')
+ AND (OLD.has_file IS NOT NEW.has_file OR OLD.movie_file_path IS NOT NEW.movie_file_path
+      OR (CASE WHEN json_valid(OLD.media_json) THEN json_extract(OLD.media_json, '$.size_bytes') END)
+         IS NOT (CASE WHEN json_valid(NEW.media_json) THEN json_extract(NEW.media_json, '$.size_bytes') END))
+ AND (NEW.cache_state != '' OR NEW.cache_checked_at != 0)
+BEGIN
+    UPDATE movies SET cache_state = '', cache_checked_at = 0 WHERE id = NEW.id;
+END;
+
+CREATE TRIGGER debrid_versions_file_changed AFTER UPDATE OF has_file, file_path, size_bytes ON movie_versions
+WHEN COALESCE((SELECT value FROM settings WHERE key = 'debrid.enabled'), '') IN ('on', 'paused')
+ AND (OLD.has_file IS NOT NEW.has_file OR OLD.file_path IS NOT NEW.file_path OR OLD.size_bytes IS NOT NEW.size_bytes)
+ AND (NEW.cache_state != '' OR NEW.cache_checked_at != 0)
+BEGIN
+    UPDATE movie_versions SET cache_state = '', cache_checked_at = 0 WHERE id = NEW.id;
+END;
+
+CREATE TRIGGER debrid_episodes_file_changed AFTER UPDATE OF has_file, file_path, size_bytes ON episodes
+WHEN COALESCE((SELECT value FROM settings WHERE key = 'debrid.enabled'), '') IN ('on', 'paused')
+ AND (OLD.has_file IS NOT NEW.has_file OR OLD.file_path IS NOT NEW.file_path OR OLD.size_bytes IS NOT NEW.size_bytes)
+ AND (NEW.cache_state != '' OR NEW.cache_checked_at != 0)
+BEGIN
+    UPDATE episodes SET cache_state = '', cache_checked_at = 0 WHERE id = NEW.id;
+END;

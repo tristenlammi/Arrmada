@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"io/fs"
+	"strconv"
 	"testing"
 	"testing/fstest"
 )
@@ -73,5 +74,83 @@ func TestDebridMigration(t *testing.T) {
 	}
 	if n := count(t, db, `SELECT COUNT(*) FROM debrid_files`); n != 0 {
 		t.Errorf("debrid_files kept %d rows after their item went", n)
+	}
+}
+
+// A file that changes while debrid is On or Paused loses its cache state; with it Off
+// nothing is written, and the check's own writes and a re-probe that keeps the size
+// don't count as a change.
+func TestDebridFileChangeResetsCacheState(t *testing.T) {
+	db := testDB(t, 1)
+	if err := runMigrations(context.Background(), db, embeddedMigrations()); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`INSERT INTO movies (id, tmdb_id, title, has_file, movie_file_path, media_json, cache_state, cache_checked_at) VALUES (1, 1, 'A', 1, '/m/A.mkv', '{"size_bytes":10}', 'exact', 5)`,
+		`INSERT INTO movie_versions (id, movie_id, label, has_file, file_path, size_bytes, cache_state, cache_checked_at) VALUES (2, 1, '4K', 1, '/m/A 4K.mkv', 20, 'exact', 5)`,
+		`INSERT INTO series (id, tmdb_id, title) VALUES (1, 2, 'S')`,
+		`INSERT INTO episodes (id, series_id, season_number, episode_number, has_file, file_path, size_bytes, cache_state, cache_checked_at) VALUES (3, 1, 1, 1, 1, '/tv/e1.mkv', 30, 'exact', 5)`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	exec := func(q string) {
+		t.Helper()
+		if _, err := db.Exec(q); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	exact := func(tbl string, id int) bool {
+		return count(t, db, `SELECT COUNT(*) FROM `+tbl+` WHERE id = `+strconv.Itoa(id)+` AND cache_state = 'exact' AND cache_checked_at = 5`) == 1
+	}
+	all := func(want bool, why string) {
+		t.Helper()
+		for _, c := range []struct {
+			tbl string
+			id  int
+		}{{"movies", 1}, {"movie_versions", 2}, {"episodes", 3}} {
+			if exact(c.tbl, c.id) != want {
+				t.Errorf("%s: %s %d exact = %v, want %v", why, c.tbl, c.id, !want, want)
+			}
+		}
+	}
+	change := func() {
+		exec(`UPDATE movies SET movie_file_path = movie_file_path || 'x', media_json = '{"size_bytes":11}' WHERE id = 1`)
+		exec(`UPDATE movie_versions SET size_bytes = size_bytes + 1 WHERE id = 2`)
+		exec(`UPDATE episodes SET file_path = file_path || 'x' WHERE id = 3`)
+	}
+	restore := func() {
+		exec(`UPDATE movies SET cache_state = 'exact', cache_checked_at = 5 WHERE id = 1`)
+		exec(`UPDATE movie_versions SET cache_state = 'exact', cache_checked_at = 5 WHERE id = 2`)
+		exec(`UPDATE episodes SET cache_state = 'exact', cache_checked_at = 5 WHERE id = 3`)
+	}
+
+	// Off (no setting, then 'off'): files change, nothing is written.
+	change()
+	all(true, "off, no setting")
+	exec(`INSERT INTO settings (key, value) VALUES ('debrid.enabled', 'off')`)
+	change()
+	all(true, "off")
+
+	// On: the check's own writes and a same-size re-probe keep the state.
+	exec(`UPDATE settings SET value = 'on' WHERE key = 'debrid.enabled'`)
+	restore()
+	all(true, "the check's own write")
+	exec(`UPDATE movies SET media_json = '{"size_bytes":11,"codec":"hevc"}' WHERE id = 1`)
+	exec(`UPDATE episodes SET monitored = 0 WHERE id = 3`)
+	all(true, "a re-probe or an unrelated edit")
+	change()
+	all(false, "on, files changed")
+	if n := count(t, db, `SELECT COUNT(*) FROM episodes WHERE id = 3 AND cache_state = '' AND cache_checked_at = 0`); n != 1 {
+		t.Error("the reset isn't to unchecked")
+	}
+
+	// Paused counts as on; a deleted file (has_file 0) resets too.
+	exec(`UPDATE settings SET value = 'paused' WHERE key = 'debrid.enabled'`)
+	restore()
+	exec(`UPDATE episodes SET has_file = 0, file_path = '', size_bytes = 0 WHERE id = 3`)
+	if exact("episodes", 3) {
+		t.Error("paused: a deleted episode file kept its state")
 	}
 }

@@ -80,6 +80,10 @@ test.describe("admin, off", () => {
     await expect(card.getByRole("radio", { name: "On" })).toHaveAttribute("aria-checked", "true");
     expect(api.calls.filter((c) => c.method === "PUT" && c.path === "/api/v1/debrid")[0]?.body).toEqual({ state: "on" });
 
+    // On, the card offers a library check now.
+    await card.getByRole("button", { name: "Check library now" }).click();
+    await expect.poll(() => api.callsTo("POST", "/api/v1/debrid/sweep").length).toBe(1);
+
     // Turned on, the lists show the indicator at once, without a reload.
     await page.getByRole("link", { name: "Movies" }).first().click();
     await expect(page.getByTestId("debrid-total")).toContainText("Could be served from TorBox");

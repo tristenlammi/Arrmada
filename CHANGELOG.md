@@ -13,7 +13,7 @@ Arrmada is pre-1.0 (v0.x), so a minor version can change behaviour. The format f
 
 ### Added
 
-- **TorBox (debrid), optional and off by default.** A new card under Settings → Connections → Download clients, for admins: save a TorBox API key (checked first, never shown back; a paid plan is needed) and switch it Off, On or Paused. While it's off nothing changes anywhere else and Arrmada never contacts TorBox. On or Paused, Arrmada checks once a day which of your films and episodes TorBox has cached, by the exact torrent each file was imported from: the Movies and TV lists get a "TB" badge, a "Cached on TorBox" filter and a "Could be served from TorBox" total, and a title's page has a TorBox panel with a Check TorBox button. Information only: it never downloads, links or deletes anything. Files with no recorded torrent (scanned in, from Usenet) can't be checked.
+- **TorBox (debrid), optional and off by default.** A new card under Settings → Connections → Download clients, for admins: save a TorBox API key (checked first, never shown back; a paid plan is needed) and switch it Off, On or Paused. While it's off nothing changes anywhere else and Arrmada never contacts TorBox. On or Paused, Arrmada checks once a day which of your films and episodes TorBox has cached, by the exact torrent each file was imported from: the Movies and TV lists get a "TB" badge, a "Cached on TorBox" filter and a "Could be served from TorBox" total, and a title's page has a TorBox panel with a Check TorBox button; the card has Check library now. A file that changes while TorBox is on loses its badge until the next check. Information only: it never downloads, links or deletes anything. Files with no recorded torrent (scanned in, from Usenet) can't be checked.
 
 ### Changed
 

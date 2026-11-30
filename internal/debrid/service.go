@@ -41,14 +41,37 @@ type Service struct {
 	// ForKey makes a provider for a key typed but not saved, for the connection check.
 	ForKey func(key string) Provider
 	Log    *slog.Logger
-	// OnActive runs after the switch goes from Off to On or Paused (main registers the
-	// sweep then; nothing is scheduled while it stays Off).
-	OnActive func()
 	// Now is the clock (tests pin it).
 	Now func() time.Time
 
-	sweepMu sync.Mutex // one sweep or title check writes at a time
+	// sweepSem lets one sweep or title check run at a time; a waiter gives up when its
+	// context ends (a title check behind a long library sweep).
+	semOnce  sync.Once
+	sweepSem chan struct{}
+
+	// The sweep task: registered only while the switch is On or Paused (schedule.go).
+	taskMu     sync.Mutex
+	sched      TaskScheduler
+	registered bool
 }
+
+// ErrBusy is a check that waited for a running library check and gave up.
+var ErrBusy = errors.New("a TorBox library check is running; try again in a minute")
+
+func (s *Service) lockSweep(ctx context.Context) error {
+	s.semOnce.Do(func() { s.sweepSem = make(chan struct{}, 1) })
+	select {
+	case s.sweepSem <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return ErrBusy
+		}
+		return ctx.Err()
+	}
+}
+
+func (s *Service) unlockSweep() { <-s.sweepSem }
 
 func (s *Service) now() time.Time {
 	if s.Now != nil {
@@ -213,9 +236,7 @@ func (s *Service) SetState(ctx context.Context, to State) (CheckResult, error) {
 	if err := s.Settings.Set(ctx, KeyState, string(to)); err != nil {
 		return res, err
 	}
-	if !from.Active() && to.Active() && s.OnActive != nil {
-		s.OnActive()
-	}
+	s.syncTask(ctx)
 	s.log().Info("debrid: switch changed", "from", string(from), "to", string(to))
 	return res, nil
 }

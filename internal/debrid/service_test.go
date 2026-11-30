@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tristenlammi/arrmada/internal/scheduler"
 	"github.com/tristenlammi/arrmada/internal/store"
 )
 
@@ -174,8 +177,8 @@ func TestOffDoesNothing(t *testing.T) {
 func TestSwitch(t *testing.T) {
 	ctx := context.Background()
 	s, p, db, _ := newService(t)
-	activated := 0
-	s.OnActive = func() { activated++ }
+	fs := &fakeSched{}
+	s.AttachScheduler(ctx, fs)
 
 	if _, err := s.SetState(ctx, StateOn); !errors.Is(err, ErrNoKey) {
 		t.Fatalf("on with no key: %v", err)
@@ -211,8 +214,8 @@ func TestSwitch(t *testing.T) {
 	if _, err := s.SetState(ctx, StatePaused); err != nil || s.State(ctx) != StatePaused {
 		t.Fatalf("paused: %v", err)
 	}
-	if activated != 1 {
-		t.Errorf("OnActive ran %d times, want once (Off → On only)", activated)
+	if fs.registers != 1 || fs.unregisters != 0 {
+		t.Errorf("sweep task registered %d, unregistered %d; want 1, 0 (On and Paused keep one)", fs.registers, fs.unregisters)
 	}
 	if err := s.ClearKey(ctx); !errors.Is(err, ErrKeyInUse) {
 		t.Errorf("clearing the key while paused: %v", err)
@@ -432,7 +435,8 @@ func TestSweep(t *testing.T) {
 	}
 }
 
-// With no file list from TorBox, only the import recorded at the file's own path counts.
+// With no file list from TorBox nothing can be exact, not even the import recorded at
+// the file's own path: a file replaced in place keeps that import row.
 func TestSweepWithoutFileLists(t *testing.T) {
 	ctx := context.Background()
 	s, p, db, _ := newService(t)
@@ -445,7 +449,7 @@ func TestSweepWithoutFileLists(t *testing.T) {
 		t.Fatal(err)
 	}
 	for q, want := range map[string]string{
-		`SELECT cache_state, cache_checked_at FROM movies WHERE id = 1`:                                                        "exact",
+		`SELECT cache_state, cache_checked_at FROM movies WHERE id = 1`:                                                        "none",
 		`SELECT cache_state, cache_checked_at FROM movie_versions WHERE id = 5`:                                                "none",
 		`SELECT cache_state, cache_checked_at FROM episodes WHERE series_id = 10 AND season_number = 1 AND episode_number = 1`: "none",
 	} {
@@ -501,5 +505,146 @@ func TestCheckOneTitle(t *testing.T) {
 	}
 	if _, err := s.CheckMovie(ctx, 1); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// fakeSched counts registrations; Unregister must name a registered task.
+type fakeSched struct {
+	registers, unregisters int
+	live                   map[string]scheduler.TaskFunc
+}
+
+func (f *fakeSched) Register(name string, _ time.Duration, _ bool, fn scheduler.TaskFunc, _ ...scheduler.Option) {
+	if f.live == nil {
+		f.live = map[string]scheduler.TaskFunc{}
+	}
+	if _, dup := f.live[name]; dup {
+		panic("registered twice: " + name)
+	}
+	f.live[name] = fn
+	f.registers++
+}
+
+func (f *fakeSched) Unregister(name string) bool {
+	if _, ok := f.live[name]; !ok {
+		return false
+	}
+	delete(f.live, name)
+	f.unregisters++
+	return true
+}
+
+// The sweep task exists exactly while the switch is On or Paused.
+func TestSweepTaskFollowsTheSwitch(t *testing.T) {
+	ctx := context.Background()
+	s, _, _, _ := newService(t)
+	fs := &fakeSched{}
+	s.AttachScheduler(ctx, fs)
+	if fs.registers != 0 || len(fs.live) != 0 {
+		t.Fatalf("Off at boot registered a task: %+v", fs)
+	}
+	turnOn(t, s)
+	for _, to := range []State{StateOff, StateOn, StatePaused, StateOff, StateOn} {
+		if _, err := s.SetState(ctx, to); err != nil {
+			t.Fatal(err)
+		}
+		want := 0
+		if to.Active() {
+			want = 1
+		}
+		if len(fs.live) != want {
+			t.Errorf("after %s: %d tasks, want %d", to, len(fs.live), want)
+		}
+	}
+	if fs.registers != 3 || fs.unregisters != 2 {
+		t.Errorf("registers %d, unregisters %d; want 3, 2", fs.registers, fs.unregisters)
+	}
+
+	// On at boot registers at once.
+	s2, _, _, set := newService(t)
+	set.m[KeyState] = "paused"
+	fs2 := &fakeSched{}
+	s2.AttachScheduler(ctx, fs2)
+	if len(fs2.live) != 1 {
+		t.Errorf("Paused at boot: %d tasks, want 1", len(fs2.live))
+	}
+}
+
+// With the real scheduler: Off -> On -> Off -> On leaves one task on the list, Off leaves
+// none, and Run now sweeps even when the last sweep is recent.
+func TestSweepTaskOnTheRealScheduler(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	sch := scheduler.New(slog.New(slog.NewTextHandler(io.Discard, nil)))
+	sch.Start(ctx)
+	defer func() { cancel(); sch.Wait() }()
+	s, p, db, _ := newService(t)
+	librarySetup(t, db)
+	s.AttachScheduler(ctx, sch)
+	count := func() int {
+		n := 0
+		for _, st := range sch.Snapshot() {
+			if st.Name == SweepTask {
+				n++
+			}
+		}
+		return n
+	}
+	if count() != 0 {
+		t.Fatal("Off at boot listed the task")
+	}
+	turnOn(t, s) // Off -> On; the task's first run sweeps
+	waitFor(t, func() bool { return s.lastSweep(ctx) != nil })
+	for _, to := range []State{StateOff, StateOn} {
+		if _, err := s.SetState(ctx, to); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if count() != 1 {
+		t.Fatalf("%d tasks after Off -> On -> Off -> On, want 1", count())
+	}
+	if _, err := s.SetState(ctx, StateOff); err != nil {
+		t.Fatal(err)
+	}
+	if count() != 0 {
+		t.Fatalf("Off still lists the task")
+	}
+	if _, err := s.SetState(ctx, StateOn); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { st, ok := sch.Status(SweepTask); return ok && !st.Running && st.Runs > 0 })
+	before := p.callCount()
+	if _, _, err := sch.RunNow(SweepTask, ""); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, func() bool { return p.callCount() > before })
+}
+
+func waitFor(t *testing.T, ok func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !ok() {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// A title check behind a running library sweep gives up when its request does.
+func TestTitleCheckDoesNotWaitForever(t *testing.T) {
+	s, _, db, _ := newService(t)
+	librarySetup(t, db)
+	turnOn(t, s)
+	if err := s.lockSweep(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	if _, err := s.CheckMovie(ctx, 1); !errors.Is(err, ErrBusy) {
+		t.Errorf("err = %v, want ErrBusy", err)
+	}
+	s.unlockSweep()
+	if _, err := s.CheckMovie(context.Background(), 1); err != nil {
+		t.Errorf("after the sweep: %v", err)
 	}
 }

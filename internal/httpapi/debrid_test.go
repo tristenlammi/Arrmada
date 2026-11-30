@@ -53,13 +53,12 @@ func newDebridServer(t *testing.T) (*routeServer, *atomic.Int32, *debrid.Service
 	var svc *debrid.Service
 	s := newRouteServer(t, func(d *Deps) {
 		keys := apikeys.NewStore(d.Settings)
+		tb := torbox.New(keys.Func(debrid.KeyID), torbox.WithBaseURL(fake.URL), torbox.WithInterval(time.Millisecond))
 		svc = &debrid.Service{
 			DB: d.Store.DB(), Settings: d.Settings, Keys: keys,
-			Provider: torbox.New(keys.Func(debrid.KeyID), torbox.WithBaseURL(fake.URL), torbox.WithInterval(time.Millisecond)),
-			ForKey: func(k string) debrid.Provider {
-				return torbox.NewWithKey(k, torbox.WithBaseURL(fake.URL), torbox.WithInterval(time.Millisecond))
-			},
-			Log: d.Log,
+			Provider: tb,
+			ForKey:   func(k string) debrid.Provider { return tb.WithKey(k) },
+			Log:      d.Log,
 		}
 		d.Debrid = svc
 	})
@@ -115,12 +114,10 @@ func TestDebridOffByDefault(t *testing.T) {
 }
 
 func TestDebridTurnOnAndIndicator(t *testing.T) {
-	s, calls, svc := newDebridServer(t)
+	s, calls, _ := newDebridServer(t)
 	_, admin := s.user(t, "admin", auth.RoleAdmin)
 	_, mgr := s.user(t, "mgr", auth.RoleManager)
 	_, req := s.user(t, "kid", auth.RoleRequester)
-	activated := 0
-	svc.OnActive = func() { activated++ }
 
 	// On with no key is refused.
 	if rec := s.doJSON("PUT", "/api/v1/debrid", admin, `{"state":"on"}`); rec.Code != http.StatusBadRequest {
@@ -150,9 +147,6 @@ func TestDebridTurnOnAndIndicator(t *testing.T) {
 
 	if rec := s.doJSON("PUT", "/api/v1/debrid", admin, `{"state":"on"}`); rec.Code != http.StatusOK {
 		t.Fatalf("on: HTTP %d %s", rec.Code, rec.Body)
-	}
-	if activated != 1 {
-		t.Errorf("OnActive ran %d times", activated)
 	}
 	if got := statusBody(t, s, mgr)["debrid"]; got != "on" {
 		t.Errorf("/status debrid for staff = %v, want on", got)
@@ -191,6 +185,15 @@ func TestDebridTurnOnAndIndicator(t *testing.T) {
 	if calls.Load() == 0 {
 		t.Error("TorBox was never called")
 	}
+	// The file is replaced while TorBox is on: its state goes back to unchecked (the
+	// migration's trigger reads the switch the settings service wrote through).
+	if _, err := db.Exec(`UPDATE movies SET movie_file_path = '/m/Heat 2.mkv' WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	rec = s.do("GET", "/api/v1/debrid/movies/1", mgr)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"state":""`) {
+		t.Errorf("after the file changed: HTTP %d %s", rec.Code, rec.Body)
+	}
 
 	// The key can't be removed while on; Paused keeps the indicator; Off hides it again.
 	if rec := s.do("DELETE", "/api/v1/debrid/key", admin); rec.Code != http.StatusConflict {
@@ -224,12 +227,11 @@ func TestDebridKeyNeverLogged(t *testing.T) {
 	s := newRouteServer(t, func(d *Deps) {
 		d.Log = slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelDebug}))
 		keys := apikeys.NewStore(d.Settings)
+		tb := torbox.New(keys.Func(debrid.KeyID), torbox.WithBaseURL(fake.URL), torbox.WithInterval(time.Millisecond))
 		d.Debrid = &debrid.Service{
 			DB: d.Store.DB(), Settings: d.Settings, Keys: keys, Log: d.Log,
-			Provider: torbox.New(keys.Func(debrid.KeyID), torbox.WithBaseURL(fake.URL), torbox.WithInterval(time.Millisecond)),
-			ForKey: func(k string) debrid.Provider {
-				return torbox.NewWithKey(k, torbox.WithBaseURL(fake.URL), torbox.WithInterval(time.Millisecond))
-			},
+			Provider: tb,
+			ForKey:   func(k string) debrid.Provider { return tb.WithKey(k) },
 		}
 	})
 	_, admin := s.user(t, "admin", auth.RoleAdmin)

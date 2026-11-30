@@ -34,7 +34,7 @@ export function DebridCard() {
   const { setDebrid } = useMe();
   const toast = useToast();
   const [key, setKey] = useState("");
-  const [busy, setBusy] = useState<"" | "key" | "test" | "clear" | DebridState>("");
+  const [busy, setBusy] = useState<"" | "key" | "test" | "clear" | "sweep" | DebridState>("");
   const [error, setError] = useState<string | null>(null);
   const [check, setCheck] = useState<DebridCheck | null>(null);
 
@@ -70,6 +70,10 @@ export function DebridCard() {
   });
   const test = () => run("test", async () => setCheck(await debridApi.test()));
   const clear = () => run("clear", async () => { apply(await debridApi.clearKey()); setCheck(null); });
+  const sweepNow = () => run("sweep", async () => {
+    await debridApi.sweep();
+    toast("Checking your library against TorBox. The badges update when it's done.");
+  });
   const setState = (to: DebridState) => run(to, async () => {
     const s = await debridApi.setState(to);
     apply(s);
@@ -124,6 +128,14 @@ export function DebridCard() {
       </div>
       <p className="m-0 text-xs text-ink-faint">{STATES.find((s) => s.key === data.state)?.hint}</p>
       {error && <p role="alert" className="m-0 text-sm" style={{ color: "var(--reject-text)" }}>{error}</p>}
+      {data.state !== "off" && (
+        <div>
+          <Button size="sm" variant="secondary" onClick={() => void sweepNow()} busy={busy === "sweep"} busyLabel="Starting…"
+            title="Ask TorBox now about every film and episode, instead of waiting for the daily check">
+            Check library now
+          </Button>
+        </div>
+      )}
       {data.state !== "off" && sweep && (
         <p className="m-0 text-xs text-ink-faint">
           Last library check: {sweep.exact.toLocaleString()} of {sweep.files.toLocaleString()} files cached exactly ({debridSize(sweep.exact_bytes)}).

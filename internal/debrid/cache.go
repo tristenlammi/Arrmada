@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/tristenlammi/arrmada/internal/parser"
+	"github.com/tristenlammi/arrmada/internal/scheduler"
 	"github.com/tristenlammi/arrmada/internal/store"
 )
 
@@ -19,15 +20,19 @@ import (
 // torrents that file could have come from: the import recorded at its path
 // (imports.target_path), the imports and grabs recorded for that film track, and for an
 // episode the series' imported grabs whose release covers its season. Those hashes go to
-// TorBox's cache check, fifty a call. A file is:
+// TorBox's cache check, fifty a call, with the cached torrents' file lists. A file is:
 //
-//   - exact: one of its torrents is cached AND that torrent holds a file of exactly the
-//     local file's size (TorBox lists the files of a cached torrent). When TorBox lists no
-//     files, only the import recorded at the file's own path counts.
-//   - none: it has recorded torrents, and none of them is cached with a matching file.
+//   - exact: one of its torrents is cached AND TorBox lists a file in it of exactly the
+//     local file's size. Always both: a cached torrent whose files TorBox doesn't list
+//     proves nothing, because an import row isn't retired when a file is replaced at the
+//     same path (an upgrade in place, a Convert).
+//   - none: it has recorded torrents, and none of them is cached with a listed file of
+//     that size (a cached torrent with no file list included).
 //   - '' (unchecked): it has no recorded torrent at all (a library scan adopted it, it came
-//     from Usenet, or its import predates hash recording). It can never be exact, so it
-//     isn't counted as checked: cache_checked_at stays 0.
+//     from Usenet, or its import predates hash recording), or its local size isn't
+//     known. It can never be exact, so it isn't counted as checked: cache_checked_at
+//     stays 0. A file replaced while debrid is on is reset to this too (migration 0357's
+//     triggers), until the next check.
 //
 // The size match is what makes "exact" safe: a file Convert re-encoded, or one replaced by
 // hand since the grab, no longer matches, so it reads none rather than claiming TorBox
@@ -75,8 +80,7 @@ type libFile struct {
 
 // candidate is a torrent a file may have come from.
 type candidate struct {
-	hash   string
-	direct bool // the import recorded at the file's own path
+	hash string
 }
 
 // Scope limits a sweep to one title; the zero Scope is the whole library.
@@ -122,8 +126,10 @@ func (s *Service) Sweep(ctx context.Context, sc Scope) (SweepReport, error) {
 	if !s.Active(ctx) {
 		return SweepReport{}, ErrOff
 	}
-	s.sweepMu.Lock()
-	defer s.sweepMu.Unlock()
+	if err := s.lockSweep(ctx); err != nil {
+		return SweepReport{}, err
+	}
+	defer s.unlockSweep()
 	files, err := s.gather(ctx, sc)
 	if err != nil {
 		return SweepReport{}, err
@@ -178,12 +184,14 @@ func (s *Service) Sweep(ctx context.Context, sc Scope) (SweepReport, error) {
 	return rep, nil
 }
 
-// SweepIfDue is the scheduled sweep: it runs at most once a day, and never while Off.
+// SweepIfDue is the scheduled sweep: it runs at most once a day, and never while Off. A
+// Run now from the Tasks page always sweeps.
 func (s *Service) SweepIfDue(ctx context.Context) error {
 	if !s.Active(ctx) {
 		return nil
 	}
-	if last := s.lastSweep(ctx); last != nil && s.now().Unix()-last.At < sweepEvery {
+	forced := scheduler.TriggerOf(ctx) == scheduler.TriggerManual
+	if last := s.lastSweep(ctx); !forced && last != nil && s.now().Unix()-last.At < sweepEvery {
 		return nil
 	}
 	rep, err := s.Sweep(ctx, Scope{})
@@ -211,23 +219,15 @@ func (s *Service) lastSweep(ctx context.Context) *SweepReport {
 	return &r
 }
 
-// decide is one file's state from the cache answer.
+// decide is one file's state from the cache answer. Exact needs a listed file of the
+// local file's exact size, always.
 func decide(f libFile, cached map[string]Cached) string {
-	if len(f.cands) == 0 {
+	if len(f.cands) == 0 || f.size <= 0 {
 		return CacheUnchecked
 	}
 	for _, c := range f.cands {
 		cd, ok := cached[c.hash]
-		if !ok {
-			continue
-		}
-		if len(cd.Files) == 0 {
-			if c.direct {
-				return CacheExact
-			}
-			continue
-		}
-		if f.size > 0 && slices.ContainsFunc(cd.Files, func(cf CachedFile) bool { return cf.Size == f.size }) {
+		if ok && slices.ContainsFunc(cd.Files, func(cf CachedFile) bool { return cf.Size == f.size }) {
 			return CacheExact
 		}
 	}
@@ -303,15 +303,10 @@ func (s *Service) gather(ctx context.Context, sc Scope) ([]libFile, error) {
 			if f.kind == kindVersion {
 				track = f.id
 			}
-			add := func(h string, direct bool) { f.cands = addCand(f.cands, h, direct) }
-			for _, h := range imps.byPath[f.path] {
-				add(h, true)
-			}
-			for _, h := range imps.byTrack[trackKey{f.parent, track}] {
-				add(h, false)
-			}
-			for _, h := range grabs[trackKey{f.parent, track}] {
-				add(h, false)
+			for _, hs := range [][]string{imps.byPath[f.path], imps.byTrack[trackKey{f.parent, track}], grabs[trackKey{f.parent, track}]} {
+				for _, h := range hs {
+					f.cands = addCand(f.cands, h)
+				}
 			}
 			files = append(files, f)
 		}
@@ -327,11 +322,11 @@ func (s *Service) gather(ctx context.Context, sc Scope) ([]libFile, error) {
 		}
 		for _, f := range ef {
 			for _, h := range imps.byPath[f.path] {
-				f.cands = addCand(f.cands, h, true)
+				f.cands = addCand(f.cands, h)
 			}
 			for _, g := range grabs[f.parent] {
 				if g.covers(f.season) {
-					f.cands = addCand(f.cands, g.hash, false)
+					f.cands = addCand(f.cands, g.hash)
 				}
 			}
 			files = append(files, f)
@@ -340,14 +335,13 @@ func (s *Service) gather(ctx context.Context, sc Scope) ([]libFile, error) {
 	return files, nil
 }
 
-func addCand(cs []candidate, h string, direct bool) []candidate {
-	for i := range cs {
-		if cs[i].hash == h {
-			cs[i].direct = cs[i].direct || direct
+func addCand(cs []candidate, h string) []candidate {
+	for _, c := range cs {
+		if c.hash == h {
 			return cs
 		}
 	}
-	return append(cs, candidate{hash: h, direct: direct})
+	return append(cs, candidate{hash: h})
 }
 
 type trackKey struct {

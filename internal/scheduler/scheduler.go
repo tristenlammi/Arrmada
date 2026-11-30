@@ -55,6 +55,8 @@ type task struct {
 	runAtStart               bool
 	hidden                   bool
 	fn                       TaskFunc
+	// stop ends the task's ticker when it's unregistered.
+	stop chan struct{}
 
 	// running is the one-copy-at-a-time guard. A ticker fire or a Run now that finds it
 	// set is skipped; it's an atomic so the check and the claim are one step.
@@ -132,7 +134,7 @@ func (s *Scheduler) OnFinish(fn func(st TaskStatus, notable bool)) {
 // four real jobs (convert-sweep, convert-index, subtitles-auto-grab,
 // recycle-enforce) sat dead behind that ordering hazard.
 func (s *Scheduler) Register(name string, every time.Duration, runAtStart bool, fn TaskFunc, opts ...Option) {
-	t := &task{name: name, every: every, runAtStart: runAtStart, fn: fn}
+	t := &task{name: name, every: every, runAtStart: runAtStart, fn: fn, stop: make(chan struct{})}
 	for _, o := range opts {
 		o(t)
 	}
@@ -150,6 +152,33 @@ func (s *Scheduler) Register(name string, every time.Duration, runAtStart bool, 
 		s.wg.Add(1)
 		go s.run(ctx, t)
 	}
+}
+
+// Unregister removes a task: it leaves the Tasks list and its ticker stops. A run already
+// going finishes. It reports whether the task was registered. For a feature an admin can
+// switch off (debrid), so an install that turned it off again looks as if it never had it.
+func (s *Scheduler) Unregister(name string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i, t := range s.tasks {
+		if t.name == name {
+			s.tasks = append(s.tasks[:i:i], s.tasks[i+1:]...)
+			close(t.stop)
+			return true
+		}
+	}
+	return false
+}
+
+// triggerKey carries a run's trigger in its context.
+type triggerKey struct{}
+
+// TriggerOf is what started the run whose context this is (TriggerSchedule or
+// TriggerManual), "" outside a scheduled run. A task that normally skips work it did
+// recently can still do it on a Run now.
+func TriggerOf(ctx context.Context) string {
+	v, _ := ctx.Value(triggerKey{}).(string)
+	return v
 }
 
 // Start loads saved task history, then launches each task in its own goroutine. Tasks
@@ -306,6 +335,11 @@ func (s *Scheduler) run(ctx context.Context, t *task) {
 	defer s.wg.Done()
 
 	if t.runAtStart {
+		select {
+		case <-t.stop:
+			return
+		default:
+		}
 		s.exec(ctx, t, TriggerSchedule)
 	}
 
@@ -315,6 +349,9 @@ func (s *Scheduler) run(ctx context.Context, t *task) {
 	for {
 		select {
 		case <-ctx.Done():
+			t.setNext(time.Time{})
+			return
+		case <-t.stop:
 			t.setNext(time.Time{})
 			return
 		case <-ticker.C:
@@ -354,7 +391,8 @@ func (s *Scheduler) execClaimed(ctx context.Context, t *task, trigger string) er
 	t.st.LastStart = start
 	t.mu.Unlock()
 
-	err := safego.Call(s.log, "scheduled task "+t.name, func() error { return t.fn(ctx) })
+	runCtx := context.WithValue(ctx, triggerKey{}, trigger)
+	err := safego.Call(s.log, "scheduled task "+t.name, func() error { return t.fn(runCtx) })
 	end := s.clock()
 	dur := end.Sub(start)
 

@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"sync"
 	"syscall"
 	"time"
 
@@ -1553,29 +1552,20 @@ func main() {
 		}
 		return err
 	}, scheduler.Label("Tidy the import outbox"), scheduler.Description("Removes finished import follow-ups older than a week; failed ones stay until retried."))
-	// Debrid (TorBox, docs/roadmap/DEBRID.md): off by default. Its cache sweep is only
-	// registered once it's On or Paused (here at boot when it already is, or the moment an
-	// admin turns it on), so an install that never uses it has no extra task, makes no
-	// TorBox call and reads no debrid column. The sweep only writes cache states; it never
-	// touches a file.
+	// Debrid (TorBox, docs/roadmap/DEBRID.md): off by default. Its cache sweep task exists
+	// only while the switch is On or Paused (AttachScheduler registers it at boot when it
+	// already is, SetState adds and removes it), so an install with it Off has no extra
+	// task, makes no TorBox call and reads no debrid column. The sweep only writes cache
+	// states; it never touches a file. One TorBox client, so one rate limiter: a key typed
+	// into the connection check shares it.
+	torboxClient := torbox.New(keyStore.Func(debrid.KeyID))
 	debridSvc := &debrid.Service{
 		DB: st.DB(), Settings: settingsSvc, Keys: keyStore,
-		Provider: torbox.New(keyStore.Func(debrid.KeyID)),
-		ForKey:   func(key string) debrid.Provider { return torbox.NewWithKey(key) },
+		Provider: torboxClient,
+		ForKey:   func(key string) debrid.Provider { return torboxClient.WithKey(key) },
 		Log:      modLog(log, "download"), // under Download clients; a module tag of its own would change the Logs filter while off
 	}
-	var debridSweepOnce sync.Once
-	registerDebridSweep := func() {
-		debridSweepOnce.Do(func() {
-			sched.Register("debrid-cache-sweep", time.Hour, true, debridSvc.SweepIfDue,
-				scheduler.Label("Check the library against TorBox"),
-				scheduler.Description("Once a day, asks TorBox which of the torrents your films and episodes came from it has cached, and marks the files it holds exactly. Information only: it never downloads, links or deletes anything. Does nothing while TorBox is switched off."))
-		})
-	}
-	debridSvc.OnActive = registerDebridSweep
-	if debridSvc.Active(context.Background()) {
-		registerDebridSweep()
-	}
+	debridSvc.AttachScheduler(context.Background(), sched)
 
 	// The scheduler starts last: every task above, and the import sweeps in particular,
 	// must only run once the outbox has its consumers.
