@@ -1609,6 +1609,11 @@ func (c *Coordinator) episodeGate(ctx context.Context, s series.Series, season, 
 	if _, err := debridpath.Stat(cur.Path); err != nil && !errors.Is(err, debridpath.ErrMissing) {
 		return true, false // recorded file is gone from disk — re-import it
 	}
+	// Served from TorBox and being brought back locally: the local copy is what was asked
+	// for, whatever its quality next to TorBox's (debrid_offload.go).
+	if c.episodeBringBack(ctx, s.ID, season, episode, cur.Path) {
+		return true, false
+	}
 	// Kept as it is when its profile changed: nothing replaces it on the importer's own
 	// initiative. A release the user picked for this episode, an upload or an approved
 	// review still can (they skip this gate — see forceRule), and Resume lifts the hold.

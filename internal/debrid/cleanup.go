@@ -163,6 +163,9 @@ func (s *Service) fileForTarget(ctx context.Context, target string) (int64, bool
 
 // fileInUse reports whether any film or episode still uses debrid file id.
 func (s *Service) fileInUse(ctx context.Context, id int64) (bool, error) {
+	if s.isPending(id) {
+		return true, nil // a Delete (Locally) is swapping it in right now
+	}
 	var n int
 	err := s.DB.QueryRowContext(ctx, `SELECT
 		(SELECT COUNT(*) FROM movies WHERE source = 'debrid' AND debrid_file_id = ?) +

@@ -14,7 +14,8 @@ import { MENU_ITEM, type Flash } from "./HeroActions";
 import { aired, fmtAirDay, sxe } from "./util";
 import { EpisodeSubChip } from "./EpisodeSubs";
 import { CacheChip } from "../../components/DebridPanel";
-import type { CacheState } from "../../lib/debridApi";
+import { bringable, offloadable, useTorBoxActions } from "../../components/TorBoxActions";
+import type { CacheState, DebridFile } from "../../lib/debridApi";
 
 // What a card asks its season to open. The dialogs live outside the cards: a card is
 // paint-contained (content-visibility) while off screen, which would clip a fixed overlay.
@@ -56,13 +57,16 @@ export interface EpisodeCardProps {
   onSubs?: () => void;
   /** TorBox's cache state for its file; only passed while debrid is on. */
   cache?: CacheState;
+  /** Its file as TorBox's panel has it (Delete (Locally), Bring back); only while debrid is on. */
+  torbox?: DebridFile;
 }
 
 // EpisodeCard is one episode: its still, number and title, air date and runtime, a
 // two-line overview that opens on a tap, the status and fit chips, the live download, and
 // one menu holding every action. The monitored dot is the monitor toggle.
-export function EpisodeCard({ series, ep, seasonMonitored = true, fit, last, onChange, flash, open, selecting = false, selected = false, onToggleSelect, subs, onSubs, cache }: EpisodeCardProps) {
+export function EpisodeCard({ series, ep, seasonMonitored = true, fit, last, onChange, flash, open, selecting = false, selected = false, onToggleSelect, subs, onSubs, cache, torbox }: EpisodeCardProps) {
   const confirm = useConfirm();
+  const tb = useTorBoxActions("series", series.id, onChange);
   const [expanded, setExpanded] = useState(false);
   const [grabJob, setGrabJob] = useState<number | null>(null);
   const grabbing = useJob(grabJob, {
@@ -107,6 +111,10 @@ export function EpisodeCard({ series, ep, seasonMonitored = true, fit, last, onC
       { label: "Replace…", onSelect: replace },
       { label: "Delete file…", tone: "danger" as const, onSelect: () => open({ kind: "delete", ep }) },
     ] : []),
+    ...(ep.has_file && tb.canDelete && offloadable(torbox) ? [{ label: tb.running ? "Deleting locally…" : "Delete (Locally)…", tone: "danger" as const, disabled: tb.running,
+      onSelect: () => tb.deleteLocally({ season: ep.season_number, episode: ep.episode_number }, label, torbox?.size_bytes ?? 0) }] : []),
+    ...(ep.has_file && tb.canBringBack && bringable(torbox) ? [{ label: "Bring back locally", disabled: tb.bringing,
+      onSelect: () => tb.bringBack({ season: ep.season_number, episode: ep.episode_number }, label) }] : []),
     ...(ep.has_file && ep.file_path ? [{ label: "File details", onSelect: () => open({ kind: "file", ep }) }] : []),
     { label: ep.monitored ? "Stop monitoring" : "Monitor", busyLabel: "Saving…", onSelect: toggleMonitored },
   ];

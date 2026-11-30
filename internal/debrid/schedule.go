@@ -62,6 +62,9 @@ func (s *Service) AttachServing(ctx context.Context, sch TaskScheduler) {
 		s.serveSched = sch
 	}()
 	s.syncTask(ctx)
+	// A Delete (Locally) the last run was in the middle of: its local file goes back now,
+	// not five minutes from now. Off, nothing is read.
+	s.RecoverOffloads(ctx)
 }
 
 // syncRepointTask makes the repoint task's registration match the switch. The caller

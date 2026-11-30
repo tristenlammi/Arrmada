@@ -201,7 +201,7 @@ func (c *Coordinator) SearchSeriesMissing(ctx context.Context) {
 		// single season holds back just that season (searchSeriesOnceScoped).
 		// Cheap local check before spending an indexer search: a series with nothing
 		// grabbable shouldn't cost N queries every sweep, forever.
-		if !c.series.HasWantedEpisodes(ctx, s.ID) {
+		if !c.series.HasWantedEpisodes(ctx, s.ID) && !c.seriesBringingBack(ctx, s.ID) {
 			continue
 		}
 		// Exponential backoff for a series that keeps finding nothing — an episode no
@@ -310,6 +310,8 @@ func (c *Coordinator) searchSeriesOnceScoped(ctx context.Context, seriesID int64
 	if err != nil {
 		return SearchOutcome{}, err
 	}
+	// Episodes an admin is bringing back from TorBox read as missing to the search.
+	s = c.withBringBack(ctx, s)
 	// The grab step refuses to grab with an unreadable blocklist or pending-grab list.
 	// Checked up front as well, so that case is an error for the sweep (no backoff miss,
 	// and Search now says so) and costs no indexer queries that couldn't be acted on.

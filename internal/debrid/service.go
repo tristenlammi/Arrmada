@@ -82,6 +82,11 @@ type Service struct {
 	pauseMu     sync.Mutex
 	pausedUntil time.Time
 
+	// Probe reads a file's layout for Delete (Locally)'s check (nil: ffprobe).
+	Probe func(ctx context.Context, path string) (Layout, error)
+	// Delete (Locally)'s swaps in flight (offload.go).
+	off offloadState
+
 	// Acquires of one hash run one at a time (lockHash).
 	hashMu    sync.Mutex
 	hashLocks map[string]*hashLock

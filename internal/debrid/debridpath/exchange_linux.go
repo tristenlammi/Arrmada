@@ -28,3 +28,11 @@ func renameNoReplace(a, b string) error {
 	}
 	return err
 }
+
+// ForceFallbackForTest makes renameat2 refuse its flags, as NFS or a FUSE filesystem
+// does, so callers in other packages can test through the fallbacks. Tests only.
+func ForceFallbackForTest() (restore func()) {
+	orig := renameat2
+	renameat2 = func(int, string, int, string, uint) error { return unix.EINVAL }
+	return func() { renameat2 = orig }
+}

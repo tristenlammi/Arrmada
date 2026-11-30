@@ -9,7 +9,9 @@ import (
 	"github.com/tristenlammi/arrmada/internal/auth"
 	"github.com/tristenlammi/arrmada/internal/debrid"
 	"github.com/tristenlammi/arrmada/internal/jobs"
+	"github.com/tristenlammi/arrmada/internal/movies"
 	"github.com/tristenlammi/arrmada/internal/requests"
+	"github.com/tristenlammi/arrmada/internal/series"
 )
 
 // Debrid (TorBox), docs/roadmap/DEBRID.md. Off by default: while it's Off the settings
@@ -47,6 +49,11 @@ func (a *api) registerDebridRoutes(mux *router) {
 	mux.HandleFunc("PUT /api/v1/debrid/policies", a.requireRole(auth.RoleAdmin, a.debridRoute(a.handleDebridSetPolicy)))
 	mux.HandleFunc("PUT /api/v1/debrid/movies/{id}/keep-local", a.requireRole(auth.RoleManager, a.debridRoute(a.handleDebridKeepLocalMovie)))
 	mux.HandleFunc("PUT /api/v1/debrid/series/{id}/keep-local", a.requireRole(auth.RoleManager, a.debridRoute(a.handleDebridKeepLocalSeries)))
+	// Delete (Locally) and Bring back locally (Phase 4): admin only, title by title.
+	mux.HandleFunc("POST /api/v1/debrid/movies/{id}/delete-local", a.requireRole(auth.RoleAdmin, a.debridRoute(a.handleDebridDeleteLocalMovie)))
+	mux.HandleFunc("POST /api/v1/debrid/series/{id}/delete-local", a.requireRole(auth.RoleAdmin, a.debridRoute(a.handleDebridDeleteLocalSeries)))
+	mux.HandleFunc("POST /api/v1/debrid/movies/{id}/bring-back", a.requireRole(auth.RoleAdmin, a.debridRoute(a.handleDebridBringBackMovie)))
+	mux.HandleFunc("POST /api/v1/debrid/series/{id}/bring-back", a.requireRole(auth.RoleAdmin, a.debridRoute(a.handleDebridBringBackSeries)))
 	// Dismiss a TorBox removal that failed, from the card (admin).
 	mux.HandleFunc("DELETE /api/v1/debrid/cleanup/{torrent}", a.requireRole(auth.RoleAdmin, a.debridRoute(a.handleDebridDismissCleanup)))
 	// Arrmada's WebDAV of linked TorBox files, for rclone. Public to the router because it
@@ -408,4 +415,163 @@ func (a *api) markTorBoxRequests(ctx context.Context, list []requests.Request, s
 			list[i].FromTorBox = a.deps.Debrid.TitleServed(ctx, debrid.MediaSeries, id)
 		}
 	}
+}
+
+// debridDeleteLocalTimeout bounds one Delete (Locally) run: each file waits on TorBox and
+// the mount for a few minutes at most, and a show runs file by file.
+const debridDeleteLocalTimeout = 4 * time.Hour
+
+// debridOffloadOK answers 409 unless Delete (Locally) may run now (the switch On, not
+// Paused), and reports whether it may.
+func (a *api) debridOffloadOK(w http.ResponseWriter, r *http.Request) bool {
+	if a.deps.Automation == nil || !a.deps.Debrid.OffloadOn(r.Context()) {
+		a.writeError(w, http.StatusConflict, debrid.ErrNotOn.Error())
+		return false
+	}
+	return true
+}
+
+// handleDebridDeleteLocalMovie runs Delete (Locally) on a film as a job: {"version_ids":
+// [0, 12]} (0 = the main file), or none for every track TorBox has cached exactly. The
+// job's result is the per-file summary.
+func (a *api) handleDebridDeleteLocalMovie(w http.ResponseWriter, r *http.Request) {
+	id, ok := a.pathID(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		VersionIDs []int64 `json:"version_ids"`
+	}
+	if !a.decodeOptionalJSON(w, r, &body) || !a.debridOffloadOK(w, r) {
+		return
+	}
+	jid, existing, ok := a.submitOr503(w, r, jobs.Spec{
+		Kind: "debrid.delete_local", Target: jobTarget("movie", id), Trigger: triggerFor(r), Timeout: debridDeleteLocalTimeout,
+		Fn: func(ctx context.Context, _ *jobs.Progress) (any, error) {
+			return a.deps.Automation.DeleteMovieLocally(ctx, id, body.VersionIDs)
+		},
+	})
+	if ok {
+		a.accepted(w, jid, existing, nil)
+	}
+}
+
+// handleDebridDeleteLocalSeries runs Delete (Locally) on a show as a job: {"season": 1,
+// "episode": 2} for one episode, {"season": 1} for a season, {} for every season.
+func (a *api) handleDebridDeleteLocalSeries(w http.ResponseWriter, r *http.Request) {
+	id, ok := a.pathID(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Season  *int `json:"season"`
+		Episode int  `json:"episode"`
+	}
+	if !a.decodeOptionalJSON(w, r, &body) || !a.debridOffloadOK(w, r) {
+		return
+	}
+	season := -1
+	if body.Season != nil {
+		season = *body.Season
+	}
+	if season < 0 && body.Episode > 0 {
+		a.writeError(w, http.StatusBadRequest, "an episode needs its season")
+		return
+	}
+	jid, existing, ok := a.submitOr503(w, r, jobs.Spec{
+		Kind: "debrid.delete_local", Target: jobTarget("series", id), Trigger: triggerFor(r), Timeout: debridDeleteLocalTimeout,
+		Fn: func(ctx context.Context, _ *jobs.Progress) (any, error) {
+			return a.deps.Automation.DeleteSeriesLocally(ctx, id, season, body.Episode)
+		},
+	})
+	if ok {
+		a.accepted(w, jid, existing, nil)
+	}
+}
+
+// handleDebridBringBackMovie marks a film's tracks served from TorBox to come back to
+// local disk ({"version_ids": [...]}, none = all) and starts the film's search. It
+// answers how many were marked, the search's job, and the title's TorBox panel.
+func (a *api) handleDebridBringBackMovie(w http.ResponseWriter, r *http.Request) {
+	id, ok := a.pathID(w, r)
+	if !ok || a.deps.Automation == nil {
+		if ok {
+			a.writeError(w, http.StatusServiceUnavailable, "automation isn't available")
+		}
+		return
+	}
+	var body struct {
+		VersionIDs []int64 `json:"version_ids"`
+	}
+	if !a.decodeOptionalJSON(w, r, &body) {
+		return
+	}
+	n, err := a.deps.Automation.BringBackMovie(r.Context(), id, body.VersionIDs)
+	if err != nil {
+		a.debridBringBackErr(w, err)
+		return
+	}
+	out := map[string]any{"marked": n}
+	if n > 0 {
+		if q, err := a.enqueueMovie(r, id, a.movieSearchJob(id)); err == nil && q.JobID > 0 {
+			out["job_id"] = q.JobID
+		}
+	}
+	files, err := a.deps.Debrid.MovieFiles(r.Context(), id)
+	if err != nil {
+		a.debridAnswer(w, nil, err)
+		return
+	}
+	out["files"] = files
+	a.writeJSON(w, http.StatusOK, out)
+}
+
+// handleDebridBringBackSeries marks a show's episodes served from TorBox to come back to
+// local disk ({"season": 1, "episode": 2} / {"season": 1} / {}) and starts the show's
+// search.
+func (a *api) handleDebridBringBackSeries(w http.ResponseWriter, r *http.Request) {
+	id, ok := a.pathID(w, r)
+	if !ok || a.deps.Automation == nil {
+		if ok {
+			a.writeError(w, http.StatusServiceUnavailable, "automation isn't available")
+		}
+		return
+	}
+	var body struct {
+		Season  *int `json:"season"`
+		Episode int  `json:"episode"`
+	}
+	if !a.decodeOptionalJSON(w, r, &body) {
+		return
+	}
+	season := -1
+	if body.Season != nil {
+		season = *body.Season
+	}
+	n, err := a.deps.Automation.BringBackSeries(r.Context(), id, season, body.Episode)
+	if err != nil {
+		a.debridBringBackErr(w, err)
+		return
+	}
+	out := map[string]any{"marked": n}
+	if n > 0 {
+		if jid, _, err := a.submit(r, a.seriesSearchJob(id)); err == nil && jid > 0 {
+			out["job_id"] = jid
+		}
+	}
+	files, err := a.deps.Debrid.SeriesFiles(r.Context(), id)
+	if err != nil {
+		a.debridAnswer(w, nil, err)
+		return
+	}
+	out["files"] = files
+	a.writeJSON(w, http.StatusOK, out)
+}
+
+func (a *api) debridBringBackErr(w http.ResponseWriter, err error) {
+	if errors.Is(err, movies.ErrNotFound) || errors.Is(err, series.ErrNotFound) {
+		a.writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	a.debridAnswer(w, nil, err)
 }

@@ -1,6 +1,6 @@
 # Debrid (TorBox) as an optional second source
 
-Status: Phases 0 to 3 built on `feat/debrid` (Phase 3: 2026-12-01); the rest is design. Based on `main` (highest migration 0356). Feasibility was tested in a separate spike (`C:\Projects\PlexStremio`: README "Live TorBox results" and "TorBox slot test", `analysis/tv-cache.csv`).
+Status: Phases 0 to 4 built on `feat/debrid` (Phase 4: 2026-12-01); the rest is design. Based on `main` (highest migration 0356). Feasibility was tested in a separate spike (`C:\Projects\PlexStremio`: README "Live TorBox results" and "TorBox slot test", `analysis/tv-cache.csv`).
 
 **Optional, off by default.** With the switch off Arrmada behaves exactly as today: no TorBox calls, no extra UI, no extra columns read. Turning it on adds a second place a file can come from; turning it off again never touches a local file.
 
@@ -140,9 +140,9 @@ Phase 3: requests
 - [x] Cached branch before `AddDownload`; import through the normal path; request status.
 
 Phase 4: Delete (Locally) and bring back
-- [ ] Delete (Locally) on exact titles (re-check, add, link, ffprobe, atomic swap, then the normal delete; stop on any failure with the local file untouched). Confirmation text; per-file summary.
-- [ ] Bring back locally (paced search, replace link on import, delete unused TorBox item).
-- [ ] Test that no code path other than an admin's Delete / Delete (Locally) removes a local file (switch off, pause, keeper, `lost` items, failures).
+- [x] Delete (Locally) on exact titles (re-check, add, link, ffprobe, atomic swap, then the normal delete; stop on any failure with the local file untouched). Confirmation text; per-file summary.
+- [x] Bring back locally (paced search, replace link on import, delete unused TorBox item).
+- [x] Test that no code path other than an admin's Delete / Delete (Locally) removes a local file (switch off, pause, keeper, `lost` items, failures). The keeper and `lost` items come with Phase 5; they join that test then.
 
 Phase 5: keeper
 - [ ] Keeper job (re-add purged, `lost` handling, attention alerts, local fallback), AirLock pinning.
@@ -260,6 +260,41 @@ Verification
 - **The live test** leaves Sintel in the account when it was there before the run (Arrmada didn't add it), and checks it's still there.
 - **Not confirmed live yet** (the owner's run): `createtorrent` → `mylist?id=` timing and states for a fresh cached add, and the multi-file `files[].name` ↔ WebDAV path mapping (open since Phase 2).
 
+## As built (Phase 4: Delete (Locally) and bring back)
+- **Who and when.** Admin only. Delete (Locally) needs the switch **On**: Paused and Off refuse it (409). Bring back locally works On or Paused. Both are hidden while Off; Delete (Locally) is hidden while Paused.
+- **Where.** "Delete (Locally)" sits next to each film track's Delete file, in each episode's menu next to Delete file, and next to a season's Delete files. It shows only for a file that reads `exact` and is still local. "Bring back locally" shows on files served from TorBox; a file on its way back says "Coming back locally".
+- **Routes** (admin, 404 while Off):
+  - `POST /api/v1/debrid/movies/{id}/delete-local` (`{"version_ids": [0, 12]}`; none = every exact track) and `POST /api/v1/debrid/series/{id}/delete-local` (`{"season": 1, "episode": 2}`, `{"season": 1}`, or `{}` for every season). They run as a job (`debrid.delete_local`, one per title) whose result is the per-file summary.
+  - `POST /api/v1/debrid/movies/{id}/bring-back` and `…/series/{id}/bring-back` take the same shapes, mark the files and start the title's normal search.
+- **Per file, in order** (`debrid.Service.Offload`, `automation.offloadFile`). Any failure before the delete leaves the local file at its path, byte for byte:
+  1. **Re-check** (`ExactSource`): the file's recorded torrents (gathered as the indicator gathers them) are asked again. One must be cached and list a file of exactly the local file's size, and the file on disk must still be the recorded size.
+  2. **Add or reuse** with `Acquire` (Phase 3's ownership rules: an item already in the account stays the owner's). `ErrItemRemoved` adds the hash again once.
+  3. **Match** the file by size (by name among several of one size).
+  4. **Record the TorBox file** (item and file rows only, held as *pending* so no sweep forgets it) so Arrmada's WebDAV lists it. Then **make the link at a temp name** beside the file (`.arrmada-offload-<ns>-<name>`).
+  5. **Wait** for the link to resolve to a file of that size (up to 90 s, every 2 s; rclone caches listings for `--dir-cache-time` 30 s). Then **ffprobe** the local file and the link: the same streams in order, a video stream, and durations within 1% (and 1 s). A film's recorded duration must match too, when there is one.
+  6. **Journal, then swap.** A journal entry (setting `debrid.offload_journal`) is written, then `renameat2(RENAME_EXCHANGE)` swaps link and file (`debridpath.SwapInLink`; the checked fallbacks on filesystems without it). What came out must be the very file probed (same inode), or it's exchanged straight back.
+  7. **Record the rows** (`source = 'debrid'`, `debrid_file_id`), each only while it's still local at that path.
+  8. **The normal delete**: `library.RemoveToBinAs` with the library's bin. The file goes to the bin named and recorded as its library path, so a restore puts it back there (and is refused while the link is there). A bin that's off deletes it, as the normal Delete does. Subtitles beside it stay: they pair with the link.
+  9. The journal entry is cleared; the history says "Deleted locally (now from TorBox): <file>".
+- **After the swap**, a failure (the rows can't be recorded, the bin refuses, a panic) swaps the local file straight back, sets the rows local and forgets the TorBox file; its item is removed only if Arrmada added it.
+- **A crash** between the swap and the delete leaves the journal entry. At start and on every repoint sweep, `RecoverOffloads` puts the local file back (from its temp name, or from a fallback exchange's third name) and the rows back to local, and removes a link made but never swapped in. It never replaces a real file at the path.
+- **Deviation from the brief's order:** the rows are recorded **before** the delete, not after. A failed record then costs nothing (the file is swapped back). Recording after the delete could leave a deleted file whose row still says local.
+- **No media server scan:** the path and name don't change, so Plex and Jellyfin see the same file.
+- **Seasons and shows** run file by file, each in its own panic guard. A file that fails stays local with a reason; the rest go on. Episodes sharing one file (a double episode) go together. A title runs one Delete (Locally) at a time (a second is told one is running; the job runner also keeps one job per title).
+- **`vfs/refresh` isn't called.** Arrmada doesn't know rclone's remote-control address, so it waits and retries (step 5). Without the mount running, the file stays local with "TorBox's copy didn't show up in the mount in time".
+- **Bring back locally** (migration **0358**, `debrid_bring_back (kind, row_id, media, title_id)`, read only while On or Paused):
+  - It marks the rows served from TorBox, adds a history line, and starts the title's normal search (a film: the movie search queue; a show: its series search). That's one search per title, so there's nothing bulk to pace; the sweeps keep looking for marked rows (with their usual backoff) until found.
+  - A marked track counts as wanted (`missingVersions`), and the movie sweep visits marked films. A show's search reads its marked episodes as missing (`withBringBack`, on a copy; nothing is written), and the series sweep visits shows with marks.
+  - The TorBox branch is skipped for a marked track and for a show with marks, so the grab downloads locally even when the release is cached.
+  - The import replaces the link the normal way. **Verified, not assumed**, with the real importer: a film imported under another name recycles the old link (only the link goes) and its row is local at once; a season pack placed over its links detaches each link, places the file, then removes the link. The episode import gate takes a marked, served episode's local copy whatever its quality next to TorBox's.
+  - The repoint sweep drops marks whose row isn't served from TorBox any more. It also (`settleLocal`, under each path's lock) sets rows recorded as served whose file is a regular file now back to local, forgetting the TorBox file (its item removed once unused, and only if Arrmada added it).
+- **Tests** (synthetic files only; ffprobe only on synthetic media):
+  - `internal/debrid/offload_test.go`: success, and each failure leaving the file byte-identical with nothing in the bin and nothing left beside it: size mismatch, probe mismatch, not media on TorBox, link never shows, swap fails because the file changed, record fails, panic after the swap, panic after the record, bin refuses, a delete that leaves the file. All of these also through the fallback renames. Also: Paused/Off; crash recovery after the swap, mid fallback exchange and before the swap; the re-check; two Delete (Locally)s of one file at once (one swap, one copy in the bin); Delete (Locally) racing an import that bins and replaces the file (40 rounds: the original bytes are always in the bin or at the path); real ffprobe on ffmpeg-made media (the same file matches; a shorter encode padded to the same size doesn't).
+  - `internal/automation/debrid_offload_test.go`: a film end to end; a season where one episode's TorBox copy differs (it stays, the others go, each reported); refusals (Paused, no longer cached); three concurrent runs on one title; Delete (Locally) racing the missing-file sweep, an upgrade and a cache check; bring back for a film and for a season through the real importer. And **`TestNoDebridPathRemovesLocalFiles`**: every debrid job, sweep, switch change and failure path, run against a library of synthetic files, must leave every byte at its path and nothing in the bin; then an admin's Delete (Locally) removes exactly the one file, into the bin.
+  - `internal/debrid/debridpath` (the swap primitives), `internal/library` (`RemoveToBinAs`), `internal/httpapi` (404 while Off, admin only, 409 while Paused) and Playwright `debrid-offload.spec.ts`.
+  - Opt-in live test `TestLiveDeleteLocally` (`ARRMADA_TORBOX_LIVE=1`): Sintel is added and downloaded into a temp library as a local import; Delete (Locally) runs through the coordinator with real ffprobe, with a stand-in for the rclone mount filled from Arrmada's WebDAV; ranges through the WebDAV are compared with the binned file; then the link is deleted and the item removed (left alone if Sintel was in the account before; Big Buck Bunny is never touched).
+- **Changes to earlier phases it needed:** `recordLink` is split so an item and file can be recorded without a row (`recordItemFile`); `fileInUse` counts a pending swap's file; debridpath's temp-name sweep knows the offload prefix (it removes only links, never a file).
+
 ## Decisions (2026-11-30)
 - **Arrmada never deletes local files because of debrid.** Freeing disk is the admin's choice, title by title, via **Delete (Locally)**, offered only on `exact` matches. No bulk offload job and no offload retention setting.
 - **TorBox is for new requests**; existing titles only show the indicator.
@@ -277,9 +312,9 @@ Verification
   - per-account limits on simultaneous streams with several Plex users.
 - **Keeper re-adds vs TorBox's terms:** re-adding purged items every month, at library scale, may be something TorBox objects to. Read the terms before Phase 5. If the account is lost, every TorBox-served title stops playing, although local files are never affected.
 - **Phase 2 leftovers** (check with Phase 3):
-  - **decided 2026-11-30:** Phase 4 calls rclone's `vfs/refresh` on Arrmada's mount where it can, else waits and retries, before probing a fresh link;
+  - **decided 2026-11-30:** Phase 4 calls rclone's `vfs/refresh` on Arrmada's mount where it can, else waits and retries, before probing a fresh link. *As built it only waits and retries (90 s): calling `vfs/refresh` needs rclone's remote-control address, which Arrmada has no setting for yet;*
   - season packs' `files[].name` vs TorBox's WebDAV path, live (the rule is the same as for Big Buck Bunny; no pack has been in the account yet);
-  - a link made into Arrmada's mount can take up to `--dir-cache-time` (30 s) to resolve, since rclone caches the folder listing; Phase 4's ffprobe of a fresh link should wait for it (or call rclone's `vfs/refresh`);
+  - a link made into Arrmada's mount can take up to `--dir-cache-time` (30 s) to resolve, since rclone caches the folder listing; Phase 4's ffprobe of a fresh link waits for it (done);
   - a TorBox item whose file Arrmada never linked can't be served by Arrmada's WebDAV (by design: it lists only linked files);
   - totals that sum `size_bytes` per show or film (the series list's size, Insights) still count a TorBox file's size; only the dashboard splits it out so far. **Decided 2026-11-30:** they must exclude TorBox files (gated on the switch being active); not done in Phase 2 because it touches several list queries and Insights.
 - **Who it suits:** the shared rclone mounts need FUSE and mount propagation, and the same paths in Arrmada's and the media server's containers. That works on Unraid, but not on Docker Desktop or with Plex on another machine. Off by default, documented, and maybe rclone bundled in the AIO image.

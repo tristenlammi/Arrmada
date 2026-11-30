@@ -7,12 +7,15 @@ import { Button, StatusChip } from "../ui";
 // TorBox's cache indicator on a film's or show's page: which of its files TorBox has
 // cached exactly (or a similar release), which are served from TorBox, and a Check
 // TorBox button that asks now. Keep local stops new downloads for the title coming from
-// TorBox. Nothing here downloads, links or deletes. While debrid is off none of it renders
-// and nothing is fetched.
+// TorBox. Nothing here downloads, links or deletes: Delete (Locally) and Bring back locally
+// sit next to each file's own Delete (TorBoxActions.tsx). While debrid is off none of it
+// renders and nothing is fetched.
 
 type Kind = "movie" | "series";
 
-const key = (kind: Kind, id: number) => `debrid.${kind}.${id}`;
+/** The query key of a title's TorBox panel (TorBoxActions updates it too). */
+export const debridTitleKey = (kind: Kind, id: number) => `debrid.${kind}.${id}`;
+const key = debridTitleKey;
 
 /** One title's file states, or null while debrid is off (or before it has loaded). */
 export function useDebridTitle(kind: Kind, id: number): DebridTitleFiles | null {
@@ -77,6 +80,7 @@ export function DebridPanel({ kind, id }: { kind: Kind; id: number }) {
   const exact = files.filter((f) => f.state === "exact");
   const similar = files.filter((f) => f.state === "equivalent").length;
   const served = files.filter((f) => f.served).length;
+  const coming = files.filter((f) => f.bringing_back).length;
   const bytes = exact.reduce((n, f) => n + (f.size_bytes ?? 0), 0);
   const summary = files.length === 0
     ? "No files to check."
@@ -107,13 +111,14 @@ export function DebridPanel({ kind, id }: { kind: Kind; id: number }) {
           ))}
         </ul>
       )}
-      {(served > 0 || similar > 0) && (
+      {(served > 0 || similar > 0 || coming > 0) && (
         <p className="m-0 mt-1 text-sm text-ink-dim">
           {served > 0 && <span data-testid="debrid-served">From TorBox: {served} file{served === 1 ? "" : "s"}. </span>}
-          {similar > 0 && <span data-testid="debrid-similar">{similar} file{similar === 1 ? " has" : "s have"} a similar release cached on TorBox.</span>}
+          {similar > 0 && <span data-testid="debrid-similar">{similar} file{similar === 1 ? " has" : "s have"} a similar release cached on TorBox. </span>}
+          {coming > 0 && <span data-testid="debrid-coming-back">Coming back locally: {coming} file{coming === 1 ? "" : "s"}.</span>}
         </p>
       )}
-      {files.length > 0 && <p className="m-0 mt-1 text-xs text-ink-faint">{checkedLine(files)}. Files with no recorded torrent can't be checked. Information only; nothing is changed.</p>}
+      {files.length > 0 && <p className="m-0 mt-1 text-xs text-ink-faint">{checkedLine(files)}. Files with no recorded torrent can't be checked. Checking changes nothing.</p>}
       <label className="mt-2 flex items-center gap-2 text-sm">
         <input type="checkbox" checked={!!data.keep_local} disabled={keepBusy} onChange={(e) => void keepLocal(e.target.checked)} data-testid="debrid-keep-local" />
         Keep local

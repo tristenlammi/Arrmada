@@ -103,6 +103,9 @@ type FileCache struct {
 	SizeBytes int64  `json:"size_bytes,omitempty"`
 	// Served: the file is a link to TorBox (source = 'debrid'), not on local disk.
 	Served bool `json:"served,omitempty"`
+	// BringingBack: an admin asked for it on local disk again (Phase 4); its link stays
+	// until the local file is imported.
+	BringingBack bool `json:"bringing_back,omitempty"`
 }
 
 // TitleFiles is a title page's indicator.
@@ -121,8 +124,9 @@ func (s *Service) MovieFiles(ctx context.Context, movieID int64) (TitleFiles, er
 	var hasFile int
 	var f FileCache
 	err := s.DB.QueryRowContext(ctx, `SELECT has_file = 1 AND movie_file_path != '', cache_state, cache_checked_at,
-		COALESCE(CASE WHEN json_valid(media_json) THEN json_extract(media_json, '$.size_bytes') END, 0), source = 'debrid'
-		FROM movies WHERE id = ?`, movieID).Scan(&hasFile, &f.State, &f.CheckedAt, &f.SizeBytes, &f.Served)
+		COALESCE(CASE WHEN json_valid(media_json) THEN json_extract(media_json, '$.size_bytes') END, 0), source = 'debrid',
+		source = 'debrid' AND EXISTS (SELECT 1 FROM debrid_bring_back b WHERE b.kind = 'movie' AND b.row_id = movies.id)
+		FROM movies WHERE id = ?`, movieID).Scan(&hasFile, &f.State, &f.CheckedAt, &f.SizeBytes, &f.Served, &f.BringingBack)
 	if errors.Is(err, sql.ErrNoRows) {
 		return out, ErrNotFound
 	}
@@ -133,7 +137,8 @@ func (s *Service) MovieFiles(ctx context.Context, movieID int64) (TitleFiles, er
 		out.Files = append(out.Files, f)
 	}
 	out.KeepLocal = s.KeepLocal(ctx, MediaMovie, movieID)
-	rows, err := s.DB.QueryContext(ctx, `SELECT id, label, cache_state, cache_checked_at, size_bytes, source = 'debrid'
+	rows, err := s.DB.QueryContext(ctx, `SELECT id, label, cache_state, cache_checked_at, size_bytes, source = 'debrid',
+		source = 'debrid' AND EXISTS (SELECT 1 FROM debrid_bring_back b WHERE b.kind = 'version' AND b.row_id = movie_versions.id)
 		FROM movie_versions WHERE movie_id = ? AND has_file = 1 AND file_path != '' ORDER BY id`, movieID)
 	if err != nil {
 		return out, err
@@ -141,7 +146,7 @@ func (s *Service) MovieFiles(ctx context.Context, movieID int64) (TitleFiles, er
 	defer rows.Close()
 	for rows.Next() {
 		var v FileCache
-		if err := rows.Scan(&v.VersionID, &v.Label, &v.State, &v.CheckedAt, &v.SizeBytes, &v.Served); err != nil {
+		if err := rows.Scan(&v.VersionID, &v.Label, &v.State, &v.CheckedAt, &v.SizeBytes, &v.Served, &v.BringingBack); err != nil {
 			return out, err
 		}
 		out.Files = append(out.Files, v)
@@ -162,7 +167,8 @@ func (s *Service) SeriesFiles(ctx context.Context, seriesID int64) (TitleFiles, 
 		return out, err
 	}
 	out.KeepLocal = s.KeepLocal(ctx, MediaSeries, seriesID)
-	rows, err := s.DB.QueryContext(ctx, `SELECT season_number, episode_number, cache_state, cache_checked_at, size_bytes, source = 'debrid'
+	rows, err := s.DB.QueryContext(ctx, `SELECT season_number, episode_number, cache_state, cache_checked_at, size_bytes, source = 'debrid',
+		source = 'debrid' AND EXISTS (SELECT 1 FROM debrid_bring_back b WHERE b.kind = 'episode' AND b.row_id = episodes.id)
 		FROM episodes WHERE series_id = ? AND has_file = 1 AND file_path != '' ORDER BY season_number, episode_number`, seriesID)
 	if err != nil {
 		return out, err
@@ -170,7 +176,7 @@ func (s *Service) SeriesFiles(ctx context.Context, seriesID int64) (TitleFiles, 
 	defer rows.Close()
 	for rows.Next() {
 		var e FileCache
-		if err := rows.Scan(&e.Season, &e.Episode, &e.State, &e.CheckedAt, &e.SizeBytes, &e.Served); err != nil {
+		if err := rows.Scan(&e.Season, &e.Episode, &e.State, &e.CheckedAt, &e.SizeBytes, &e.Served, &e.BringingBack); err != nil {
 			return out, err
 		}
 		out.Files = append(out.Files, e)

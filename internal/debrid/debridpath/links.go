@@ -264,6 +264,11 @@ func parseTemp(name string) (time.Time, string, bool) {
 		rest = name[len(tempUnlinkPrefix):]
 	case strings.HasPrefix(name, tempXchgPrefix):
 		rest = name[len(tempXchgPrefix):]
+	case strings.HasPrefix(name, tempOffloadPrefix):
+		// A Delete (Locally)'s link made but never swapped in (offload.go). Only a link is
+		// ever swept: the local file an interrupted swap left at this name is a regular file,
+		// which SweepTemps never touches (the debrid service's recovery puts it back).
+		rest = name[len(tempOffloadPrefix):]
 	default:
 		return time.Time{}, "", false
 	}

@@ -62,6 +62,13 @@ func RecycleFile(recycleDir, path string) (string, error) {
 	if gone, err := debridpath.RemoveLink(path); gone || err != nil {
 		return "", err
 	}
+	return recycleFileAs(recycleDir, path, path)
+}
+
+// recycleFileAs is RecycleFile for a file at path that belongs at orig: it's named and
+// recorded (the sidecar a restore reads) as orig. Only Delete (Locally) differs: its local
+// file has been set aside under a temp name beside its library path (RemoveToBinAs).
+func recycleFileAs(recycleDir, path, orig string) (string, error) {
 	// An empty recycleDir means the bin is switched off. Without this guard filepath.Join
 	// produced a RELATIVE destination, so the file was moved into the process working
 	// directory and reported as successfully recycled — losing it on the next container
@@ -72,17 +79,17 @@ func RecycleFile(recycleDir, path string) (string, error) {
 	if _, err := os.Stat(path); os.IsNotExist(err) {
 		return "", nil
 	}
-	dstDir := filepath.Join(recycleDir, filepath.Base(filepath.Dir(path)))
+	dstDir := filepath.Join(recycleDir, filepath.Base(filepath.Dir(orig)))
 	if err := os.MkdirAll(dstDir, 0o755); err != nil {
 		return "", err
 	}
-	dst := filepath.Join(dstDir, filepath.Base(path))
+	dst := filepath.Join(dstDir, filepath.Base(orig))
 	for i := 1; ; i++ {
 		if _, err := os.Stat(dst); os.IsNotExist(err) {
 			break
 		}
-		ext := filepath.Ext(path)
-		dst = filepath.Join(dstDir, strings.TrimSuffix(filepath.Base(path), ext)+fmt.Sprintf(".%d", i)+ext)
+		ext := filepath.Ext(orig)
+		dst = filepath.Join(dstDir, strings.TrimSuffix(filepath.Base(orig), ext)+fmt.Sprintf(".%d", i)+ext)
 	}
 	now := time.Now()
 	stamp := func() {
@@ -98,7 +105,7 @@ func RecycleFile(recycleDir, path string) (string, error) {
 				slog.Warn("recycle: stamping deletion time failed — retention will age from content mtime", "dst", dst, "err", err)
 			}
 		}
-		b, err := json.Marshal(RecycleMeta{Orig: path, Deleted: now.Unix()})
+		b, err := json.Marshal(RecycleMeta{Orig: orig, Deleted: now.Unix()})
 		if err == nil {
 			err = os.WriteFile(dst+RecycleMetaExt, b, 0o644)
 		}
@@ -274,6 +281,45 @@ func RemoveToBin(bin Bin, path string) (string, error) {
 		}
 	}
 	return "", &binError{name: filepath.Base(path), err: err}
+}
+
+// RemoveToBinAs is RemoveToBin for a library file that was moved aside to path, in its own
+// folder, from its library path orig: it goes to orig's bin, named and recorded as orig, so
+// the bin lists it as that file and a restore puts it back there. Delete (Locally) uses it:
+// by the time its local file goes, the TorBox link has taken its name (internal/debrid,
+// offload.go). path must be a regular file; anything else is refused and left as it is.
+// Like RemoveToBin, only a bin that is deliberately off deletes it for good.
+func RemoveToBinAs(bin Bin, path, orig string) (string, error) {
+	if bin == nil {
+		bin = SingleBin("")
+	}
+	fi, err := os.Lstat(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if !fi.Mode().IsRegular() {
+		return "", fmt.Errorf("%s isn't a regular file; nothing was deleted", filepath.Base(path))
+	}
+	if filepath.Dir(filepath.Clean(path)) != filepath.Dir(filepath.Clean(orig)) {
+		return "", fmt.Errorf("%s isn't beside %s; nothing was deleted", filepath.Base(path), filepath.Base(orig))
+	}
+	dir, err := bin.For(orig)
+	if errors.Is(err, ErrRecycleDisabled) {
+		if rerr := removeFn(path); rerr != nil && !os.IsNotExist(rerr) {
+			return "", rerr
+		}
+		return "", nil
+	}
+	if err == nil {
+		var dst string
+		if dst, err = recycleFileAs(dir, path, orig); err == nil {
+			return dst, nil
+		}
+	}
+	return "", &binError{name: filepath.Base(orig), err: err}
 }
 
 // CheckBin is the pre-flight for a delete that moves several files: it makes sure the bin

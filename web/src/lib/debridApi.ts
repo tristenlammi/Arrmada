@@ -85,7 +85,32 @@ export interface DebridFile {
   size_bytes?: number;
   /** The file is a link to TorBox, not on local disk. */
   served?: boolean;
+  /** An admin asked for it on local disk again; its link stays until the download imports. */
+  bringing_back?: boolean;
 }
+
+/** One file's Delete (Locally) outcome. */
+export interface LocalDeleteResult {
+  label: string;
+  version_id?: number;
+  season?: number;
+  episode?: number;
+  done: boolean;
+  /** Why it stayed local. */
+  reason?: string;
+  bytes?: number;
+}
+
+/** A Delete (Locally) run's outcome, file by file (the job's result). */
+export interface LocalDeleteSummary {
+  results: LocalDeleteResult[];
+  moved: number;
+  stayed: number;
+  freed_bytes: number;
+}
+
+/** What a Delete (Locally) or Bring back covers: a film's tracks, or a show's episode, season or all. */
+export type OffloadScope = { versionIds?: number[] } | { season?: number; episode?: number };
 
 export interface DebridTitleFiles {
   files: DebridFile[];
@@ -149,7 +174,32 @@ export const debridApi = {
   /** Keep a title local (never TorBox), or let it use TorBox again; answers its panel. */
   keepLocal: (kind: "movie" | "series", id: number, keep: boolean) =>
     req<DebridTitleFiles>(`/api/v1/debrid/${kind === "movie" ? "movies" : "series"}/${id}/keep-local`, { method: "PUT", body: JSON.stringify({ keep_local: keep }) }),
+  /** Delete (Locally): admin only, while on. Runs as a job whose result is a LocalDeleteSummary. */
+  deleteLocal: (kind: "movie" | "series", id: number, scope: OffloadScope) =>
+    req<{ job_id?: number; existing?: boolean }>(`/api/v1/debrid/${kind === "movie" ? "movies" : "series"}/${id}/delete-local`, { method: "POST", body: JSON.stringify(scopeBody(scope)) }),
+  /** Bring back locally: marks the files and starts the title's search; answers its panel. */
+  bringBack: (kind: "movie" | "series", id: number, scope: OffloadScope) =>
+    req<{ marked: number; job_id?: number; files: DebridTitleFiles }>(`/api/v1/debrid/${kind === "movie" ? "movies" : "series"}/${id}/bring-back`, { method: "POST", body: JSON.stringify(scopeBody(scope)) }),
 };
+
+function scopeBody(scope: OffloadScope): Record<string, unknown> {
+  if ("versionIds" in scope) return scope.versionIds ? { version_ids: scope.versionIds } : {};
+  const out: Record<string, unknown> = {};
+  if ("season" in scope && scope.season !== undefined) out.season = scope.season;
+  if ("episode" in scope && scope.episode) out.episode = scope.episode;
+  return out;
+}
+
+/** The Delete (Locally) confirmation, as DEBRID.md words it. */
+export const DELETE_LOCALLY_BODY = "These files will be deleted from disk. The title stays in your library and plays from TorBox from now on. If TorBox loses it, it will need downloading again.";
+
+/** "2 files deleted locally (3.1 GB freed). 1 stayed local." */
+export function offloadSummaryLine(s: LocalDeleteSummary): string {
+  const parts: string[] = [];
+  if (s.moved > 0) parts.push(`${s.moved} file${s.moved === 1 ? "" : "s"} deleted locally (${debridSize(s.freed_bytes)} freed).`);
+  if (s.stayed > 0) parts.push(`${s.stayed} stayed local.`);
+  return parts.join(" ") || "Nothing to delete locally.";
+}
 
 /** The switch is on or paused: the indicator shows. */
 export function debridActive(s?: DebridState | string | null): boolean {

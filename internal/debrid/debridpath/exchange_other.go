@@ -7,3 +7,6 @@ package debridpath
 func exchange(a, b string) error { return exchangeFallback(a, b) }
 
 func renameNoReplace(a, b string) error { return noReplaceFallback(a, b) }
+
+// ForceFallbackForTest does nothing off Linux: the fallbacks are all there is. Tests only.
+func ForceFallbackForTest() (restore func()) { return func() {} }

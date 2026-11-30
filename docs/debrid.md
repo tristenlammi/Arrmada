@@ -203,3 +203,23 @@ few seconds.
   login is wrong. `rclone lsd arrmada:` on the host shows the error.
 - A file plays in Arrmada's container but not Plex's: the container path isn't
   `/mnt/debrid`, or its access mode isn't Slave.
+
+## Delete (Locally) and Bring back locally
+
+For admins, with TorBox **On**. A film or episode whose file TorBox has cached exactly
+(the "TorBox" badge) gets **Delete (Locally)** next to its Delete file (a season next to
+Delete files, an episode in its menu). It deletes the file from your disk and keeps the
+title in your library, playing from TorBox. If TorBox ever loses it, it needs downloading
+again.
+
+Before anything is deleted, each file is checked: TorBox still has it cached, its copy is
+the same size, it shows up in `/mnt/debrid/arrmada`, and ffprobe reads the same streams
+and length through the link as from your file. Then the link takes the file's place (same
+path, same name: Plex and Jellyfin see no change) and the file goes the way Delete file
+sends it: to the recycle bin when it's on. If any check fails, the file stays on disk,
+untouched, and the summary says why. A season runs file by file. The rclone mounts must be
+running (step 3), or every file stays local.
+
+**Bring back locally** on a file served from TorBox downloads it again the normal way. It
+keeps playing from TorBox until the download is imported; then the local file replaces the
+link. It works while TorBox is Paused too.

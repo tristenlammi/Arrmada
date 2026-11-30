@@ -741,6 +741,8 @@ func (c *Coordinator) SearchMissing(ctx context.Context) {
 		return
 	}
 	pace := newPacer(marked, func(ctx context.Context, id int64) error { return c.movies.SetSearchPaced(ctx, id, false) }, c.log, "movie")
+	// Films with tracks an admin is bringing back from TorBox (Off: none, nothing read).
+	all = c.bringBackMovies(ctx, all)
 	var outage outageTally
 	defer outage.report(c.log, "movie search sweep")
 	for _, m := range all {
@@ -1342,7 +1344,9 @@ func (c *Coordinator) missingVersions(ctx context.Context, movieID int64) []movi
 	}
 	var want []movies.Version
 	for _, v := range versions {
-		if v.Monitored && !v.HasFile {
+		// A track served from TorBox that an admin is bringing back locally is wanted too:
+		// its link stays until the local file's import replaces it (debrid_offload.go).
+		if v.Monitored && (!v.HasFile || c.bringBackVersion(ctx, movieID, v)) {
 			want = append(want, v)
 		}
 	}

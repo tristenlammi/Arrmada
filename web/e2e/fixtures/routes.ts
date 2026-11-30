@@ -9,6 +9,7 @@ import * as audio from "./audio";
 import * as seriesDetail from "./seriesDetail";
 import * as debrid from "./debrid";
 import * as debridRequests from "./debridRequests";
+import * as debridOffload from "./debridOffload";
 import { NOW } from "./clock";
 
 export interface MockRoute {
@@ -317,5 +318,6 @@ export function routes(p: PersonaInfo): MockRoute[] {
     // Debrid (TorBox): off, no key (Settings → Connections → Download clients, admin).
     ...debrid.routes(),
     ...debridRequests.routes(),
+    ...debridOffload.routes(),
   ];
 }

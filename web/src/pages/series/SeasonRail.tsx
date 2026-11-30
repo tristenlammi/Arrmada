@@ -17,6 +17,7 @@ import { Button, ConfirmDialog, IconButton, StatusChip } from "../../ui";
 import { scrollDelta } from "../../ui/Tabs";
 import { EpisodeCard, type EpisodeDialog } from "./EpisodeCard";
 import { SeasonCacheChip, useDebridTitle } from "../../components/DebridPanel";
+import { TorBoxSeasonButtons } from "../../components/TorBoxActions";
 import { DeleteSeasonDialog } from "./DeleteSeasonDialog";
 import { useEpisodeSubs, useSeenOnce } from "./EpisodeSubs";
 import { LazySubtitleDrawer } from "../../components/subtitles/LazySubtitleDrawer";
@@ -242,6 +243,7 @@ export function SeasonPanel({ series, season, fits, onChange, flash }: { series:
               Delete files…
             </Button>
           )}
+          {c.have > 0 && <TorBoxSeasonButtons seriesId={series.id} season={season.season_number} onChanged={onChange} />}
         </div>
       </div>
       <LeftOutChip target={leftOut} excluded={isExcluded(exclusions.data, leftOut)} flash={flash} className="mt-1" />
@@ -269,6 +271,7 @@ export function SeasonPanel({ series, season, fits, onChange, flash }: { series:
               subs={subs.bySxE?.get(`${e.season_number}:${e.episode_number}`)}
               onSubs={() => setSubsFor(e)}
               cache={cache?.files.find((f) => f.season === e.season_number && f.episode === e.episode_number)?.state}
+              torbox={cache?.files.find((f) => f.season === e.season_number && f.episode === e.episode_number)}
             />
           ))}
         </div>

@@ -201,6 +201,22 @@ func (s *Service) LinkFile(ctx context.Context, req LinkRequest) (LinkResult, er
 // recordLink upserts the item and file rows and marks the film or episode row as served
 // from TorBox, returning the debrid_files id.
 func recordLink(ctx context.Context, tx *sql.Tx, table string, req LinkRequest, now int64) (int64, error) {
+	fileRow, err := recordItemFile(ctx, tx, req, now)
+	if err != nil {
+		return 0, err
+	}
+	up, err := tx.ExecContext(ctx, `UPDATE `+table+` SET source = 'debrid', debrid_file_id = ? WHERE id = ?`, fileRow, req.ID)
+	if err != nil {
+		return 0, err
+	}
+	if n, _ := up.RowsAffected(); n != 1 {
+		return 0, fmt.Errorf("%w: no %s with id %d", ErrBadLink, req.Kind, req.ID)
+	}
+	return fileRow, nil
+}
+
+// recordItemFile upserts req's item and file rows, returning the debrid_files id.
+func recordItemFile(ctx context.Context, tx *sql.Tx, req LinkRequest, now int64) (int64, error) {
 	var itemRow int64
 	var status string
 	var owned int
@@ -242,13 +258,6 @@ func recordLink(ctx context.Context, tx *sql.Tx, table string, req LinkRequest, 
 	}
 	if err != nil {
 		return 0, err
-	}
-	up, err := tx.ExecContext(ctx, `UPDATE `+table+` SET source = 'debrid', debrid_file_id = ? WHERE id = ?`, fileRow, req.ID)
-	if err != nil {
-		return 0, err
-	}
-	if n, _ := up.RowsAffected(); n != 1 {
-		return 0, fmt.Errorf("%w: no %s with id %d", ErrBadLink, req.Kind, req.ID)
 	}
 	return fileRow, nil
 }

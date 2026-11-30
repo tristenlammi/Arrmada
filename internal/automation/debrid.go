@@ -153,8 +153,8 @@ func (c *Coordinator) debridMovie(ctx context.Context, m movies.Movie, v movies.
 	if !c.debridRequests(ctx) || c.movies == nil || decision.Winner == nil {
 		return indexer.Release{}, false
 	}
-	if c.debrid.KeepLocal(ctx, debrid.MediaMovie, m.ID) {
-		return indexer.Release{}, false
+	if c.debrid.KeepLocal(ctx, debrid.MediaMovie, m.ID) || c.bringBackVersion(ctx, m.ID, v) {
+		return indexer.Release{}, false // kept local, or being brought back locally
 	}
 	policy := c.debrid.Policy(ctx, profile)
 	if policy == debrid.PolicyNever {
@@ -184,7 +184,7 @@ func (c *Coordinator) debridMovieUpgrade(ctx context.Context, m movies.Movie, v 
 	if !c.debrid.RowServed(ctx, kind, id, v.FilePath) {
 		return false
 	}
-	if c.debrid.KeepLocal(ctx, debrid.MediaMovie, m.ID) {
+	if c.debrid.KeepLocal(ctx, debrid.MediaMovie, m.ID) || c.bringBackVersion(ctx, m.ID, v) {
 		return false
 	}
 	policy := c.debrid.Policy(ctx, profile)
@@ -566,8 +566,8 @@ func (c *Coordinator) debridSeason(ctx context.Context, s series.Series, profile
 		return indexer.Release{}, false
 	}
 	pr := parser.Parse(rel.Title)
-	if !seasonLevel(pr) || c.debrid.KeepLocal(ctx, debrid.MediaSeries, s.ID) {
-		return indexer.Release{}, false
+	if !seasonLevel(pr) || c.debrid.KeepLocal(ctx, debrid.MediaSeries, s.ID) || c.seriesBringingBack(ctx, s.ID) {
+		return indexer.Release{}, false // kept local, or episodes being brought back locally
 	}
 	policy := c.debrid.Policy(ctx, profile)
 	if policy == debrid.PolicyNever {
