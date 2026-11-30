@@ -76,6 +76,10 @@ type Service struct {
 	// equivalents is the indexer search behind a title check's equivalent state (Phase 3,
 	// SetEquivalentFinder); nil = equivalents aren't looked for.
 	equivalents EquivalentFinder
+
+	// pausedUntil is when the request path may ask TorBox again after a failed call (unix
+	// seconds; outagePause), so a sweep doesn't wait on a dead TorBox for every title.
+	pausedUntil atomic.Int64
 }
 
 // ErrBusy is a check that waited for a running library check and gave up.

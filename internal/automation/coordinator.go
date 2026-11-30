@@ -1462,9 +1462,9 @@ func (c *Coordinator) grabMissingTitlesExcept(ctx context.Context, m movies.Movi
 		}
 		// TorBox first, when it's On and has a release the profile allows cached: served at
 		// once, no download (debrid.go). Anything else grabs as always.
-		if took, ok := c.debridMovie(ctx, m, v, profile, decision, byName); ok {
-			grabbed[winner.DownloadURL] = true
-			titles = append(titles, took)
+		if took, ok := c.debridMovie(ctx, m, v, profile, decision, byName, grabbed); ok {
+			grabbed[took.DownloadURL] = true
+			titles = append(titles, took.Title)
 			continue
 		}
 		if !c.diskOKFor(ctx, winner.Indexer, grabbedGB+decision.Winner.Candidate.SizeGB) {

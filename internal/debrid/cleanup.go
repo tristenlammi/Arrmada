@@ -140,7 +140,7 @@ func (s *Service) fileForTarget(ctx context.Context, target string) (int64, bool
 		// TorBox's mount is by name: two recorded files at one name can't be told apart,
 		// and then it's not known which one went.
 		rows, err := s.DB.QueryContext(ctx, `SELECT f.id FROM debrid_files f JOIN debrid_items i ON i.id = f.item_id
-			WHERE f.path = ? OR (i.name || '/' || f.path) = ? LIMIT 2`, r, r)
+			WHERE i.provider = 'torbox' AND (f.path = ? OR (i.name || '/' || f.path) = ?) LIMIT 2`, r, r)
 		if err != nil {
 			return 0, false
 		}
@@ -247,13 +247,24 @@ func (s *Service) deleteItem(itemID int64) error {
 	ctx, cancel := bookkeeping()
 	s.cleanupMu.Lock()
 	var remote, name, status string
-	var left int
-	err := s.DB.QueryRowContext(ctx, `SELECT remote_id, name, status, (SELECT COUNT(*) FROM debrid_files WHERE item_id = ?) FROM debrid_items WHERE id = ?`,
-		itemID, itemID).Scan(&remote, &name, &status, &left)
+	var left, owned int
+	err := s.DB.QueryRowContext(ctx, `SELECT remote_id, name, status, owned, (SELECT COUNT(*) FROM debrid_files WHERE item_id = ?) FROM debrid_items WHERE id = ?`,
+		itemID, itemID).Scan(&remote, &name, &status, &owned, &left)
 	s.cleanupMu.Unlock()
 	cancel()
 	if err != nil || status != itemDeleting || left > 0 {
 		return nil // gone, done, or used again
+	}
+	if owned == 0 {
+		// Not Arrmada's: it was in the account before a request used it. Its rows are
+		// forgotten; the item stays in the account, whatever path got here.
+		ctx, cancel := bookkeeping()
+		defer cancel()
+		s.cleanupMu.Lock()
+		defer s.cleanupMu.Unlock()
+		s.log().Info("debrid: forgot a TorBox item Arrmada didn't add; it stays in the account", "torrent_id", remote)
+		_, err := s.DB.ExecContext(ctx, `UPDATE debrid_items SET status = ?, last_seen_at = ? WHERE id = ? AND status = ?`, itemDeleted, s.now().Unix(), itemID, itemDeleting)
+		return err
 	}
 
 	// Each TorBox call has its own deadline.

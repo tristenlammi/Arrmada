@@ -353,3 +353,121 @@ func TestEquivalentOnDemand(t *testing.T) {
 		t.Fatal("the title's own check kept an equivalent it no longer found")
 	}
 }
+
+// An item Arrmada didn't add (it was in the account when a request found it) is never
+// removed from the account: deleting its link forgets its rows and leaves it there. The
+// same torrent added again by Arrmada later (a new id) is Arrmada's, and is removed.
+func TestUnownedItemIsNeverRemoved(t *testing.T) {
+	ctx := context.Background()
+	f, p := newReqFixture(t)
+	p.account["300"] = Item{ID: "300", Hash: sintelHash, Name: "Sintel", State: "cached",
+		Files: []File{{ID: "1", Name: "Sintel/Sintel.mkv", Size: 4096}}}
+	acq, err := f.s.Acquire(ctx, sintelHash)
+	if err != nil || acq.Added || acq.Item.ID != "300" {
+		t.Fatalf("acquire: %+v %v", acq, err)
+	}
+	lib := filepath.Join(f.lib, "movies", "Sintel (2010)", "Sintel (2010).mkv")
+	if _, err := f.s.LinkFile(ctx, LinkRequest{Kind: RowMovie, ID: 1, LibraryPath: lib, Item: acq.Item, File: acq.Item.Files[0], Reused: !acq.Added}); err != nil {
+		t.Fatal(err)
+	}
+	exec(t, f.s.DB, `UPDATE movies SET has_file = 1, movie_file_path = ? WHERE id = 1`, lib)
+	f.s.Discard(acq) // a no-op for an item Arrmada didn't add
+	if gone, err := debridpath.RemoveLink(lib); !gone || err != nil {
+		t.Fatalf("remove: %v %v", gone, err)
+	}
+	f.s.WaitCleanup()
+	if d := p.deletes(); len(d) != 0 {
+		t.Fatalf("an item Arrmada didn't add was removed from the account: %v", d)
+	}
+	var files int
+	_ = f.s.DB.QueryRow(`SELECT COUNT(*) FROM debrid_files`).Scan(&files)
+	if files != 0 {
+		t.Fatalf("its rows weren't forgotten: %d files", files)
+	}
+
+	// Gone from the account (purged); Arrmada adds it again: that one is Arrmada's.
+	delete(p.account, "300")
+	again, err := f.s.Acquire(ctx, sintelHash)
+	if err != nil || !again.Added {
+		t.Fatalf("re-add: %+v %v", again, err)
+	}
+	if _, err := f.s.LinkFile(ctx, LinkRequest{Kind: RowMovie, ID: 1, LibraryPath: lib, Item: again.Item, File: again.Item.Files[0], Reused: !again.Added}); err != nil {
+		t.Fatal(err)
+	}
+	if gone, err := debridpath.RemoveLink(lib); !gone || err != nil {
+		t.Fatalf("remove: %v %v", gone, err)
+	}
+	f.s.WaitCleanup()
+	if d := p.deletes(); len(d) != 1 || d[0] != again.Item.ID {
+		t.Fatalf("deletes %v, want the re-added %s", d, again.Item.ID)
+	}
+}
+
+// Unlink of a relink (LinkFile over an earlier TorBox link at the same path) points the
+// link back and gives the row its old file again.
+func TestUnlinkRestoresARelink(t *testing.T) {
+	ctx := context.Background()
+	f, _ := newReqFixture(t)
+	lib, old := f.movieLink(t)
+	acq, err := f.s.Acquire(ctx, sintelHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := f.s.LinkFile(ctx, LinkRequest{Kind: RowMovie, ID: 1, LibraryPath: lib, Item: acq.Item, File: acq.Item.Files[0]})
+	if err != nil || !res.Replaced || res.Previous != old.Target || res.PrevFileID != old.FileID {
+		t.Fatalf("relink: %+v %v", res, err)
+	}
+	f.s.Unlink(ctx, UnlinkRequest{Kind: RowMovie, ID: 1, LibraryPath: lib, Target: res.Target, FileID: res.FileID, Previous: res.Previous, PrevFileID: res.PrevFileID})
+	f.s.WaitCleanup()
+	if got, _ := os.Readlink(lib); got != old.Target {
+		t.Fatalf("link -> %q, want it back at %q", got, old.Target)
+	}
+	var source string
+	var fid int64
+	_ = f.s.DB.QueryRow(`SELECT source, debrid_file_id FROM movies WHERE id = 1`).Scan(&source, &fid)
+	if source != "debrid" || fid != old.FileID {
+		t.Fatalf("row %s %d, want debrid %d", source, fid, old.FileID)
+	}
+}
+
+// After a failed TorBox call the request path leaves TorBox alone for five minutes:
+// every grab downloads as before without asking.
+func TestOutagePausesRequests(t *testing.T) {
+	ctx := context.Background()
+	s, p, _, _ := newService(t)
+	turnOn(t, s)
+	now := time.Unix(1_800_000_000, 0)
+	s.Now = func() time.Time { return now }
+	rel := []Release{{Key: "x", Hash: strings.Repeat("a", 40)}}
+	p.cacheErr = errors.New("TorBox answered 502")
+	if _, err := s.PickCached(ctx, PolicyPrefer, rel); err == nil {
+		t.Fatal("a failed cache check picked something")
+	}
+	p.cacheErr = nil
+	before := p.callCount()
+	if _, err := s.PickCached(ctx, PolicyPrefer, rel); !errors.Is(err, ErrNotAvailable) || p.callCount() != before {
+		t.Fatalf("during the pause: %v, %d calls", err, p.callCount()-before)
+	}
+	if _, err := s.Acquire(ctx, rel[0].Hash); !errors.Is(err, ErrNotAvailable) {
+		t.Fatalf("acquire during the pause: %v", err)
+	}
+	now = now.Add(outagePause + time.Second)
+	if _, err := s.PickCached(ctx, PolicyPrefer, rel); err != nil || p.callCount() == before {
+		t.Fatalf("after the pause: %v", err)
+	}
+}
+
+// A policy that can't be read is Never; only no saved row is Prefer.
+func TestPolicyUnreadableIsNever(t *testing.T) {
+	ctx := context.Background()
+	s, _, db, _ := newService(t)
+	turnOn(t, s)
+	exec(t, db, `INSERT INTO debrid_policies (profile, policy) VALUES ('odd', 'sometimes')`)
+	if got := s.Policy(ctx, "odd"); got != PolicyNever {
+		t.Fatalf("an unknown stored policy read as %q", got)
+	}
+	exec(t, db, `DROP TABLE debrid_policies`)
+	if got := s.Policy(ctx, "custom:1"); got != PolicyNever {
+		t.Fatalf("an unreadable policy read as %q", got)
+	}
+}

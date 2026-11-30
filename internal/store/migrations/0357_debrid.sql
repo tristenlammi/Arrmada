@@ -15,7 +15,11 @@ CREATE TABLE debrid_items (
     added_at     INTEGER NOT NULL DEFAULT 0, -- unix seconds
     last_seen_at INTEGER NOT NULL DEFAULT 0, -- unix seconds
     status       TEXT NOT NULL DEFAULT 'ok', -- ok | missing | lost
-    pinned       INTEGER NOT NULL DEFAULT 0  -- kept in permanent storage (AirLock)
+    pinned       INTEGER NOT NULL DEFAULT 0, -- kept in permanent storage (AirLock)
+    -- owned: Arrmada added it to the account (createtorrent). An item that was already in
+    -- the account (the owner added it on torbox.app) is 0: Arrmada forgets its rows but
+    -- never removes it from the account.
+    owned        INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX idx_debrid_items_hash ON debrid_items(info_hash);
 

@@ -58,6 +58,10 @@ type LinkRequest struct {
 	// file inside it (ID, Name: its path inside the item as mylist lists it, Size).
 	Item Item
 	File File
+	// Reused: the item was already in the account when a request found it (not added by
+	// Arrmada). A new item row records it as not Arrmada's, so nothing ever removes it from
+	// the account; an item row that exists keeps what it says.
+	Reused bool
 }
 
 // LinkResult says what was made.
@@ -65,6 +69,11 @@ type LinkResult struct {
 	FileID   int64  `json:"file_id"` // debrid_files.id
 	Target   string `json:"target"`  // where the link points
 	Replaced bool   `json:"replaced"`
+	// Previous is where a replaced link pointed, and PrevFileID the debrid_files row the
+	// film or episode row was served by before (0: it was local), so a caller whose own
+	// record then fails can put both back (Unlink).
+	Previous   string `json:"previous,omitempty"`
+	PrevFileID int64  `json:"prev_file_id,omitempty"`
 }
 
 // Errors linking answers with.
@@ -134,13 +143,18 @@ func (s *Service) LinkFile(ctx context.Context, req LinkRequest) (LinkResult, er
 		prev = t
 	}
 
-	// The row must exist before anything is made.
-	var one int
-	if err := s.DB.QueryRowContext(ctx, `SELECT 1 FROM `+table+` WHERE id = ?`, req.ID).Scan(&one); err != nil {
+	// The row must exist before anything is made; what serves it now is kept so a failed
+	// record above can be put back.
+	var prevSource string
+	var prevFile int64
+	if err := s.DB.QueryRowContext(ctx, `SELECT source, debrid_file_id FROM `+table+` WHERE id = ?`, req.ID).Scan(&prevSource, &prevFile); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return res, fmt.Errorf("%w: no %s with id %d", ErrBadLink, req.Kind, req.ID)
 		}
 		return res, err
+	}
+	if prevSource != "debrid" {
+		prevFile = 0
 	}
 
 	// The link first, then the record. If the record can't be written the link is taken
@@ -179,7 +193,7 @@ func (s *Service) LinkFile(ctx context.Context, req LinkRequest) (LinkResult, er
 		return res, err
 	}
 	s.log().Info("debrid: linked a file served from TorBox", "path", lib, "torrent_id", req.Item.ID, "relinked", prev != "")
-	return LinkResult{FileID: fileRow, Target: target, Replaced: prev != ""}, nil
+	return LinkResult{FileID: fileRow, Target: target, Replaced: prev != "", Previous: prev, PrevFileID: prevFile}, nil
 }
 
 // recordLink upserts the item and file rows and marks the film or episode row as served
@@ -199,8 +213,8 @@ func recordLink(ctx context.Context, tx *sql.Tx, table string, req LinkRequest, 
 			req.Item.Hash, normHash(req.Item.Hash), req.Item.Name, req.Item.Name, now, itemRow)
 	case errors.Is(err, sql.ErrNoRows):
 		var r sql.Result
-		r, err = tx.ExecContext(ctx, `INSERT INTO debrid_items (provider, remote_id, info_hash, name, added_at, last_seen_at, status)
-			VALUES ('torbox', ?, ?, ?, ?, ?, 'ok')`, req.Item.ID, normHash(req.Item.Hash), req.Item.Name, now, now)
+		r, err = tx.ExecContext(ctx, `INSERT INTO debrid_items (provider, remote_id, info_hash, name, added_at, last_seen_at, status, owned)
+			VALUES ('torbox', ?, ?, ?, ?, ?, 'ok', ?)`, req.Item.ID, normHash(req.Item.Hash), req.Item.Name, now, now, boolInt(!req.Reused))
 		if err == nil {
 			itemRow, err = r.LastInsertId()
 		}
@@ -267,4 +281,11 @@ func twinCandidates(root, itemName, fileName string) []string {
 		out = append(out, filepath.Join(root, itemName, name))
 	}
 	return out
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }

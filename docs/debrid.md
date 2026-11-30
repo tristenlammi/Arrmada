@@ -8,6 +8,10 @@ Nothing on this page is needed unless you turn TorBox on under Settings → Conn
 Download clients → **Debrid (TorBox)**. Arrmada never deletes a local file because of
 TorBox. The design is in [roadmap/DEBRID.md](roadmap/DEBRID.md).
 
+> **Testing a pre-release `feat/debrid` build:** its database change (migration 0357)
+> grew while it was unreleased. A test database that already ran an earlier 0357 doesn't
+> get the newer parts, so start that test install from a fresh database.
+
 > This needs FUSE and mount propagation between containers. Unraid has both. Docker
 > Desktop (Windows, macOS) doesn't, and neither does a media server on another machine.
 
@@ -173,6 +177,10 @@ few seconds.
 - Requests and Activity → History say **From TorBox** for these.
 - **Check TorBox** on a title also searches your indexers for a similar cached release and
   marks those files "Similar release cached". The daily check never searches.
+
+- **Items you added yourself** on torbox.app are never removed from your account by
+  Arrmada, even when a request used one and the title is later deleted. Only items Arrmada
+  added are removed once nothing uses them.
 
 ## What to expect
 

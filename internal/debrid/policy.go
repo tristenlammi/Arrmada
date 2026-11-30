@@ -45,18 +45,25 @@ const (
 // ErrBadPolicy is a policy that isn't prefer, best or never.
 var ErrBadPolicy = errors.New("unknown policy; use prefer, best or never")
 
-// Policy is profile's policy: PolicyPrefer when none is saved. Off, it's PolicyNever and
-// nothing is read.
+// Policy is profile's policy: PolicyPrefer when none is saved, PolicyNever when it can't be
+// read. Off, it's PolicyNever and nothing is read.
 func (s *Service) Policy(ctx context.Context, profile string) Policy {
 	if !s.Active(ctx) {
 		return PolicyNever
 	}
 	var raw string
 	err := s.DB.QueryRowContext(ctx, `SELECT policy FROM debrid_policies WHERE profile = ?`, profile).Scan(&raw)
-	if err != nil {
+	if errors.Is(err, sql.ErrNoRows) {
 		return PolicyPrefer
 	}
-	p, _ := ParsePolicy(raw)
+	if err != nil {
+		// An unreadable answer is Never: nothing new goes to TorBox on a guess.
+		return PolicyNever
+	}
+	p, ok := ParsePolicy(raw)
+	if !ok {
+		return PolicyNever
+	}
 	return p
 }
 

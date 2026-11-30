@@ -70,6 +70,7 @@ type tbAccount struct {
 	addErr   error
 	noFiles  bool // items never list their files
 	deleted  []string
+	panics   bool // Account panics (a bug on the TorBox path)
 }
 
 func newTBAccount() *tbAccount {
@@ -109,6 +110,9 @@ func (a *tbAccount) cache(title string, files ...debrid.CachedFile) string {
 
 func (a *tbAccount) Account(context.Context) (debrid.Account, error) {
 	a.note("account")
+	if a.panics {
+		panic("boom")
+	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.account, nil
@@ -823,6 +827,159 @@ func TestDebridSeasonKeepsABetterLocalEpisode(t *testing.T) {
 	for e := 2; e <= 4; e++ {
 		if eps[e][2] != "debrid" {
 			t.Errorf("E%02d: %v", e, eps[e])
+		}
+	}
+}
+
+// failRecords makes the film's import record fail (MarkImported writes the path).
+func (r *tbRig) failRecords(t *testing.T) {
+	t.Helper()
+	if _, err := r.c.db.Exec(`CREATE TRIGGER tb_fail BEFORE UPDATE OF movie_file_path ON movies BEGIN SELECT RAISE(ABORT, 'record failed'); END`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The record fails after the link was made: everything is put back. An item Arrmada
+// added is removed from the account; one that was already there stays.
+func TestDebridRecordFailsUndoes(t *testing.T) {
+	for _, reused := range []bool{false, true} {
+		t.Run(fmt.Sprintf("reused=%v", reused), func(t *testing.T) {
+			r := newTBRig(t, debrid.StateOn)
+			h := r.tb.cache(heatHD, tbFile(heatHD+".mkv", 12<<30))
+			if reused {
+				r.tb.items["300"] = debrid.Item{ID: "300", Hash: h, Name: heatHD, State: "cached",
+					Files: []debrid.File{{ID: "0", Name: heatHD + ".mkv", Size: 12 << 30}}}
+			}
+			r.failRecords(t)
+			if n := r.grabHeat(t); n != 1 || r.qbitAdds() != 1 {
+				t.Fatalf("grabbed %d, qbit adds %d; want the usual download", n, r.qbitAdds())
+			}
+			r.d.WaitCleanup()
+			has, path, source, fid := r.movieRow(t)
+			if has != 0 || path != "" || source != "local" || fid != 0 {
+				t.Errorf("film row: %d %q %s %d", has, path, source, fid)
+			}
+			assertNoLinks(t, r.movies)
+			r.tb.mu.Lock()
+			_, still := r.tb.items["300"]
+			deleted := append([]string(nil), r.tb.deleted...)
+			left := len(r.tb.items)
+			r.tb.mu.Unlock()
+			if reused {
+				if !still || len(deleted) != 0 {
+					t.Errorf("an item Arrmada didn't add was removed: still=%v deleted=%v", still, deleted)
+				}
+			} else if left != 0 || len(deleted) != 1 {
+				t.Errorf("the added item stayed: %d left, deleted %v", left, deleted)
+			}
+		})
+	}
+}
+
+// A relink over the film's TorBox link whose record then fails points the link back at
+// the file it served, and the film keeps that record.
+func TestDebridRelinkRecordFailsRestores(t *testing.T) {
+	r := newTBRig(t, debrid.StateOn)
+	r.tb.cache(heatHD, tbFile(heatHD+".mkv", 12<<30))
+	other := "Heat.1995.1080p.BluRay.x264-CCC"
+	r.tb.cache(other, tbFile(heatHD+".mkv", 12<<30)) // the same file name: the same library path
+	m, _ := r.c.movies.Get(r.ctx, r.movieID)
+	vs, _ := r.c.movies.VersionRows(r.ctx, r.movieID)
+	profile := r.c.effectiveProfile(r.ctx, vs[0].QualityProfile, quality.MediaMovie)
+	if _, ok := r.c.debridMovieFrom(r.ctx, m, vs[0], profile, debrid.PolicyBest, []indexer.Release{{Title: heatHD, Indexer: "Fake", DownloadURL: magnetFor(heatHD)}}); !ok {
+		t.Fatal("first import")
+	}
+	_, path, _, oldFile := r.movieRow(t)
+	oldTarget, _ := os.Readlink(path)
+	r.failRecords(t)
+	vs, _ = r.c.movies.VersionRows(r.ctx, r.movieID)
+	if _, ok := r.c.debridMovieFrom(r.ctx, m, vs[0], profile, debrid.PolicyBest, []indexer.Release{{Title: other, Indexer: "Fake", DownloadURL: magnetFor(other)}}); ok {
+		t.Fatal("a failed record was taken")
+	}
+	r.d.WaitCleanup()
+	if got, _ := os.Readlink(path); got != oldTarget {
+		t.Errorf("link -> %q, want it back at %q", got, oldTarget)
+	}
+	has, p2, source, fid := r.movieRow(t)
+	if has != 1 || p2 != path || source != "debrid" || fid != oldFile {
+		t.Errorf("film row: %d %q %s %d, want the old file %d", has, p2, source, fid, oldFile)
+	}
+}
+
+// Two tracks of one film never take the same cached release in one pass.
+func TestDebridTwoTracksDontShareARelease(t *testing.T) {
+	r := newTBRig(t, debrid.StateOn)
+	if _, err := r.c.db.Exec(`INSERT INTO movie_versions (id, movie_id, label, monitored) VALUES (5, ?, 'Second', 1)`, r.movieID); err != nil {
+		t.Fatal(err)
+	}
+	r.tb.cache(heatHD, tbFile(heatHD+".mkv", 12<<30))
+	r.grabHeat(t)
+	if r.tb.count("add") != 1 {
+		t.Errorf("TorBox adds %d, want 1", r.tb.count("add"))
+	}
+	var n int
+	_ = r.c.db.QueryRow(`SELECT (SELECT COUNT(*) FROM movies WHERE source = 'debrid') + (SELECT COUNT(*) FROM movie_versions WHERE source = 'debrid')`).Scan(&n)
+	if n != 1 {
+		t.Errorf("%d tracks served by the one release", n)
+	}
+}
+
+// A track that's gone by the time the pick is recorded is refused, never routed to
+// another track by resolution.
+func TestDebridVanishedTrackRefused(t *testing.T) {
+	r := newTBRig(t, debrid.StateOn)
+	r.tb.cache(heatHD, tbFile(heatHD+".mkv", 12<<30))
+	m, _ := r.c.movies.Get(r.ctx, r.movieID)
+	gone := movies.Version{ID: 999, Label: "Gone", Monitored: true}
+	profile := r.c.effectiveProfile(r.ctx, "", quality.MediaMovie)
+	if _, ok := r.c.debridMovieFrom(r.ctx, m, gone, profile, debrid.PolicyBest, []indexer.Release{{Title: heatHD, Indexer: "Fake", DownloadURL: magnetFor(heatHD)}}); ok {
+		t.Fatal("a pick for a track that's gone was recorded")
+	}
+	r.d.WaitCleanup()
+	has, _, source, _ := r.movieRow(t)
+	if has != 0 || source != "local" {
+		t.Errorf("the default track took it: %d %s", has, source)
+	}
+	assertNoLinks(t, r.movies)
+}
+
+// A panic on the TorBox path is the usual download, not a crash.
+func TestDebridPanicFallsBack(t *testing.T) {
+	r := newTBRig(t, debrid.StateOn)
+	r.tb.cache(heatUHD, tbFile(heatUHD+".mkv", 60<<30))
+	r.tb.panics = true
+	if n := r.grabHeat(t); n != 1 || r.qbitAdds() != 1 {
+		t.Fatalf("grabbed %d, qbit adds %d", n, r.qbitAdds())
+	}
+}
+
+// A season-pack upgrade of episodes served from TorBox is taken from TorBox before the
+// free-space check: a full disk doesn't stop a link swap.
+func TestDebridSeriesUpgradeBeforeDiskCheck(t *testing.T) {
+	r := newTBRig(t, debrid.StateOn)
+	createDefault(t, r.c.quality, quality.StoredProfile{MediaType: quality.MediaSeries, Name: "Upgrading TV", UpgradesEnabled: true})
+	s := r.addShow(t)
+	old := "Lights.S01.720p.HDTV.x264-OLD"
+	var files []debrid.CachedFile
+	for e := 1; e <= 4; e++ {
+		files = append(files, debrid.CachedFile{Name: fmt.Sprintf("%s/Lights.S01E%02d.720p.HDTV.x264-OLD.mkv", old, e), Size: 1 << 30})
+	}
+	r.tb.cache(old, files...)
+	if n, _ := r.c.grabSeriesFrom(r.ctx, s, []indexer.Release{{Title: old, Indexer: "Fake", DownloadURL: magnetFor(old), SizeBytes: 4 << 30}}); n != 1 {
+		t.Fatalf("first season: %d", n)
+	}
+	r.tb.cache(lightsPack, lightsFiles()...)
+	r.ix.offer(lightsPack)
+	r.c.freeGBFn = func(string) (float64, bool) { return 0, true } // a full disk
+	if err := r.c.upgradeSeries(r.ctx, s.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	if r.qbitAdds() != 0 || r.tb.count("add") != 2 {
+		t.Fatalf("qbit adds %d, TorBox adds %d; want the upgrade from TorBox", r.qbitAdds(), r.tb.count("add"))
+	}
+	for e, ep := range r.episodes(t, s.ID) {
+		if ep[2] != "debrid" || !strings.Contains(ep[1], "1080p") {
+			t.Errorf("E%02d after the upgrade: %v", e, ep)
 		}
 	}
 }

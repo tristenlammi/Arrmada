@@ -8,8 +8,9 @@ package automation
 // grab does: the hash read from its magnet, the cache check, the add, the wait for the
 // files, the link at the film's library path, the import record. It then reads the film's
 // first bytes and a ranged seek through Arrmada's own WebDAV, deletes the link the way a
-// delete does, and checks the cleanup queue removed the item from the account. Big Buck
-// Bunny (torrent 159523006) is never touched: the provider refuses to delete it.
+// delete does, and checks the cleanup queue removed the item from the account. If Sintel
+// was already in the account, Arrmada didn't add it and the test checks it stays there.
+// Big Buck Bunny (torrent 159523006) is never touched: the provider refuses to delete it.
 //
 // With DEBRID_WEBDAV_URL, DEBRID_USER and DEBRID_PASS set and ARRMADA_TORBOX_WEBDAV_WAIT
 // (minutes, e.g. 20), it also waits for TorBox's own WebDAV to list the item and logs its
@@ -113,7 +114,7 @@ func TestLiveRequestFromTorBox(t *testing.T) {
 	for _, it := range before {
 		if it.Hash == liveSintelHash {
 			hadSintel = true
-			t.Logf("Sintel is already in the account as %s; it will be used and left there", it.ID)
+			t.Logf("Sintel is already in the account as %s; it will be used and left there (Arrmada didn't add it)", it.ID)
 		}
 	}
 	// Whatever happens, an item this test added is removed again (never Big Buck Bunny).
@@ -188,7 +189,7 @@ func TestLiveRequestFromTorBox(t *testing.T) {
 	if !ok {
 		t.Fatalf("the cached branch didn't take Sintel; log:\n%s", scrub(logs.String()))
 	}
-	t.Logf("served %q from TorBox in %s", took, time.Since(start).Round(time.Millisecond))
+	t.Logf("served %q from TorBox in %s", took.Title, time.Since(start).Round(time.Millisecond))
 	var lib, source string
 	var fileID int64
 	if err := st.DB().QueryRow(`SELECT movie_file_path, source, debrid_file_id FROM movies WHERE id = ?`, m.ID).Scan(&lib, &source, &fileID); err != nil {
@@ -245,32 +246,39 @@ func TestLiveRequestFromTorBox(t *testing.T) {
 		liveWebDAVMapping(ctx, t, itemName, filePath, wait, scrub)
 	}
 
-	// Deleted the way a delete does: only the link goes, and the cleanup queue removes the
-	// item from the account once nothing uses it.
+	// Deleted the way a delete does: only the link goes. An item this test added is then
+	// removed from the account by the cleanup queue; one that was there before (Arrmada
+	// didn't add it) is forgotten and left in the account.
 	if gone, err := debridpath.RemoveLink(lib); !gone || err != nil {
 		t.Fatalf("remove link: %v %v", gone, err)
 	}
 	svc.WaitCleanup()
-	if hadSintel {
-		t.Log("Sintel was in the account before: the cleanup removed what Arrmada linked (it was Arrmada's to remove)")
-	}
 	after, err := client.List(ctx)
 	if err != nil {
 		t.Fatalf("mylist after: %s", scrub(err.Error()))
 	}
-	keep := false
+	keep, still := false, false
 	for _, it := range after {
 		if it.ID == itemID {
-			t.Errorf("item %s is still in the account after its link was deleted", itemID)
+			still = true
 		}
 		if it.ID == liveKeepItem {
 			keep = true
 		}
 	}
+	switch {
+	case hadSintel && !still:
+		t.Errorf("Sintel was in the account before the test and was removed (%s)", itemID)
+	case hadSintel:
+		t.Logf("Sintel was in the account before: its rows were forgotten and it was left there")
+	case still:
+		t.Errorf("item %s is still in the account after its link was deleted", itemID)
+	default:
+		t.Logf("item %s removed from the account by the cleanup queue", itemID)
+	}
 	if !keep {
 		t.Errorf("Big Buck Bunny (%s) isn't in the account any more", liveKeepItem)
 	}
-	t.Logf("item %s removed from the account; Big Buck Bunny kept", itemID)
 }
 
 // liveWebDAVMapping waits (up to wait minutes) for TorBox's own WebDAV to list the item and

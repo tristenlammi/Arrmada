@@ -94,10 +94,14 @@ func (s *Service) PickCached(ctx context.Context, policy Policy, rels []Release)
 	default:
 		return nil, nil
 	}
+	if s.outage() {
+		return nil, ErrNotAvailable
+	}
 	ctx, cancel := context.WithTimeout(ctx, pickTimeout)
 	defer cancel()
 	acct, err := s.Provider.Account(ctx)
 	if err != nil {
+		s.tripOutage(err)
 		return nil, fmt.Errorf("TorBox account check: %w", err)
 	}
 	if !acct.Paid {
@@ -117,6 +121,7 @@ func (s *Service) PickCached(ctx context.Context, policy Policy, rels []Release)
 	}
 	cached, err := s.Provider.CheckCached(ctx, hashes)
 	if err != nil {
+		s.tripOutage(err)
 		return nil, fmt.Errorf("TorBox cache check: %w", err)
 	}
 	var out []Pick
@@ -157,6 +162,22 @@ func (s *Service) CachedAmong(ctx context.Context, hashes []string) (map[string]
 	ctx, cancel := context.WithTimeout(ctx, pickTimeout)
 	defer cancel()
 	return s.Provider.CheckCached(ctx, clean)
+}
+
+// outagePause is how long the request path leaves TorBox alone after a failed call.
+const outagePause = 5 * time.Minute
+
+// outage reports whether a recent failed call pauses the request path.
+func (s *Service) outage() bool { return s.now().Unix() < s.pausedUntil.Load() }
+
+// tripOutage pauses the request path for outagePause after a failed TorBox call (a
+// timeout, a network error, an error answer): until then every grab downloads as before
+// without asking TorBox. The cache indicator and serving aren't affected.
+func (s *Service) tripOutage(err error) {
+	until := s.now().Add(outagePause).Unix()
+	if old := s.pausedUntil.Swap(until); old < s.now().Unix() {
+		s.log().Warn("debrid: TorBox call failed; new downloads skip TorBox for 5 minutes", "err", err)
+	}
 }
 
 // coolingDown reports whether the account says it may not add yet. An unreadable time is
@@ -202,8 +223,12 @@ func (s *Service) Acquire(ctx context.Context, hash string) (Acquired, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, acquireTimeout)
 	defer cancel()
+	if s.outage() {
+		return Acquired{}, ErrNotAvailable
+	}
 	items, err := s.Provider.List(ctx)
 	if err != nil {
+		s.tripOutage(err)
 		return Acquired{}, fmt.Errorf("TorBox list: %w", err)
 	}
 	var acq Acquired
@@ -216,6 +241,7 @@ func (s *Service) Acquire(ctx context.Context, hash string) (Acquired, error) {
 	if acq.Item.ID == "" {
 		added, err := s.Provider.Add(ctx, "magnet:?xt=urn:btih:"+hash)
 		if err != nil {
+			s.tripOutage(err)
 			return Acquired{}, fmt.Errorf("TorBox add: %w", err)
 		}
 		if added.ID == "" {
@@ -343,36 +369,56 @@ type UnlinkRequest struct {
 	Kind        RowKind
 	ID          int64
 	LibraryPath string
-	Target      string // where LinkFile pointed it
-	FileID      int64  // the debrid_files row LinkFile recorded
+	// Target is where LinkFile pointed the link ("" leaves the link alone: another row
+	// still uses it, and only this row's record is put back).
+	Target string
+	FileID int64 // the debrid_files row LinkFile recorded
+	// Previous and PrevFileID are LinkResult's: where a replaced link pointed, and the file
+	// the row was served by before (0: it was local).
+	Previous   string
+	PrevFileID int64
 }
 
-// Unlink takes back a link LinkFile made for a request whose import failed: the link goes
-// (only when it's still the one made, never anything else at the path), the row is local
-// again, and the TorBox file and item are forgotten and removed once nothing uses them.
-// A link that replaced an earlier debrid link (a relink) is pointed back by the caller's
-// own bookkeeping, not here: this is for a path that had no link before.
+// Unlink takes back what LinkFile did for a request whose import failed:
+//   - the link: a new one is removed, a relinked one pointed back at Previous, and only
+//     while it's still the link LinkFile made (never anything else at the path);
+//   - the row's record: back to the file it was served by, or local;
+//   - the TorBox file and item, forgotten once nothing uses them, and the item removed
+//     from the account only when Arrmada added it (deleteItem).
 func (s *Service) Unlink(ctx context.Context, u UnlinkRequest) {
 	table, ok := u.Kind.table()
 	if !ok {
 		return
 	}
 	lib := filepath.Clean(u.LibraryPath)
-	unlock := debridpath.Lock(lib)
-	if t, err := os.Readlink(lib); err == nil && t == u.Target {
-		if err := os.Remove(lib); err != nil {
-			s.log().Warn("debrid: couldn't take back a link", "path", lib, "err", err)
+	if u.Target != "" {
+		unlock := debridpath.Lock(lib)
+		if t, err := os.Readlink(lib); err == nil && t == u.Target {
+			var err error
+			if u.Previous != "" && u.Previous != u.Target {
+				err = debridpath.SwapLinkLocked(lib, u.Target, u.Previous)
+			} else if u.Previous == "" {
+				err = os.Remove(lib)
+			}
+			if err != nil {
+				s.log().Warn("debrid: couldn't take back a link", "path", lib, "err", err)
+			}
 		}
+		unlock()
 	}
-	unlock()
 	ctx, cancel := bookkeeping()
 	defer cancel()
 	s.cleanupMu.Lock()
 	defer s.cleanupMu.Unlock()
-	if _, err := s.DB.ExecContext(ctx, `UPDATE `+table+` SET source = 'local', debrid_file_id = 0 WHERE id = ? AND debrid_file_id = ?`, u.ID, u.FileID); err != nil {
+	source := "local"
+	if u.PrevFileID > 0 {
+		source = "debrid"
+	}
+	if _, err := s.DB.ExecContext(ctx, `UPDATE `+table+` SET source = ?, debrid_file_id = ? WHERE id = ? AND debrid_file_id = ?`,
+		source, u.PrevFileID, u.ID, u.FileID); err != nil {
 		s.log().Warn("debrid: couldn't undo a link's record", "path", lib, "err", err)
 	}
-	if u.FileID > 0 {
+	if u.FileID > 0 && u.FileID != u.PrevFileID {
 		if err := s.dropUnusedFileLocked(ctx, u.FileID); err != nil {
 			s.log().Warn("debrid: couldn't forget an unused TorBox file", "err", err)
 		}

@@ -146,26 +146,27 @@ func isLocalFile(path string) bool {
 // ---- Films ----
 
 // debridMovie tries TorBox for film track v before decision's winner goes to the download
-// client. It reports the release title it took from TorBox, or ok false to grab as
-// always.
-func (c *Coordinator) debridMovie(ctx context.Context, m movies.Movie, v movies.Version, profile string, decision quality.Decision, byName map[string]indexer.Release) (string, bool) {
+// client. It reports the release it took from TorBox, or ok false to grab as always.
+// grabbed is the releases this pass took already (by download URL), for the film's other
+// tracks: none of them is offered again.
+func (c *Coordinator) debridMovie(ctx context.Context, m movies.Movie, v movies.Version, profile string, decision quality.Decision, byName map[string]indexer.Release, grabbed map[string]bool) (indexer.Release, bool) {
 	if !c.debridRequests(ctx) || c.movies == nil || decision.Winner == nil {
-		return "", false
+		return indexer.Release{}, false
 	}
 	if c.debrid.KeepLocal(ctx, debrid.MediaMovie, m.ID) {
-		return "", false
+		return indexer.Release{}, false
 	}
 	policy := c.debrid.Policy(ctx, profile)
 	if policy == debrid.PolicyNever {
-		return "", false
+		return indexer.Release{}, false
 	}
 	// The release Arrmada would pick first, then (Prefer cached) the rest that meet the
 	// profile, best first.
 	ranked := []indexer.Release{byName[decision.Winner.Candidate.Name]}
 	if policy == debrid.PolicyPrefer {
 		for _, ev := range decision.Eligible {
-			if ev.Candidate.Name != decision.Winner.Candidate.Name {
-				ranked = append(ranked, byName[ev.Candidate.Name])
+			if rel := byName[ev.Candidate.Name]; ev.Candidate.Name != decision.Winner.Candidate.Name && !grabbed[rel.DownloadURL] {
+				ranked = append(ranked, rel)
 			}
 		}
 	}
@@ -194,6 +195,15 @@ func (c *Coordinator) debridMovieUpgrade(ctx context.Context, m movies.Movie, v 
 	return ok
 }
 
+// debridRecover turns a panic on the TorBox path into "not from TorBox": the grab goes on
+// the usual way and the coordinator keeps running.
+func (c *Coordinator) debridRecover(what string, ok *bool) {
+	if r := recover(); r != nil {
+		c.log.Error("debrid: the TorBox path failed; downloading as usual", "title", what, "panic", fmt.Sprint(r))
+		*ok = false
+	}
+}
+
 func movieRow(m movies.Movie, v movies.Version) (debrid.RowKind, int64) {
 	if v.IsDefault || v.ID == 0 {
 		return debrid.RowMovie, m.ID
@@ -201,19 +211,20 @@ func movieRow(m movies.Movie, v movies.Version) (debrid.RowKind, int64) {
 	return debrid.RowVersion, v.ID
 }
 
-func (c *Coordinator) debridMovieFrom(ctx context.Context, m movies.Movie, v movies.Version, profile string, policy debrid.Policy, ranked []indexer.Release) (string, bool) {
+func (c *Coordinator) debridMovieFrom(ctx context.Context, m movies.Movie, v movies.Version, profile string, policy debrid.Policy, ranked []indexer.Release) (took indexer.Release, ok bool) {
+	defer c.debridRecover(m.Title, &ok)
 	// The current file must not be local: an upgrade of a local file never goes to TorBox.
 	if v.HasFile && isLocalFile(v.FilePath) {
-		return "", false
+		return took, false
 	}
 	offer, byKey := c.debridOffer(ctx, ranked)
 	if len(offer) == 0 {
-		return "", false
+		return took, false
 	}
 	picks, err := c.debrid.PickCached(ctx, policy, offer)
 	if err != nil {
 		c.log.Info("debrid: not using TorBox for this grab", "movie", m.Title, "err", err)
-		return "", false
+		return took, false
 	}
 	for i, p := range picks {
 		if i >= debridTries {
@@ -224,9 +235,9 @@ func (c *Coordinator) debridMovieFrom(ctx context.Context, m movies.Movie, v mov
 			c.log.Info("debrid: TorBox pick not used; downloading as usual", "movie", m.Title, "release", rel.Title, "err", err)
 			continue
 		}
-		return rel.Title, true
+		return rel, true
 	}
-	return "", false
+	return took, false
 }
 
 // errNotForTorBox is a pick that can't be used, found before anything was added.
@@ -277,25 +288,38 @@ func (c *Coordinator) importDebridMovie(ctx context.Context, m movies.Movie, v m
 		c.debrid.Discard(acq)
 		return err
 	}
+	// A failed record puts everything back: the link (removed, or pointed back where it
+	// was), the row's record, and the item, removed from the account only if Arrmada added
+	// it.
 	undo := func() {
-		if !link.Replaced {
-			c.debrid.Unlink(ctx, debrid.UnlinkRequest{Kind: kind, ID: rowID, LibraryPath: target, Target: link.Target, FileID: link.FileID})
-		}
+		c.debrid.Unlink(ctx, debrid.UnlinkRequest{Kind: kind, ID: rowID, LibraryPath: target, Target: link.Target,
+			FileID: link.FileID, Previous: link.Previous, PrevFileID: link.PrevFileID})
 		c.debrid.Discard(acq)
 	}
-	// Again, right before the record: the track's file must still not be local (an import
-	// could have landed meanwhile). MarkImported recycles a replaced file; only a TorBox
-	// link may be replaced here.
-	if versions, verr := c.movies.VersionRows(ctx, m.ID); verr == nil {
-		for _, o := range versions {
-			if o.ID == v.ID && o.HasFile && o.FilePath != target && isLocalFile(o.FilePath) {
-				undo()
-				return fmt.Errorf("%w: the track has a local file now", errNotForTorBox)
-			}
-		}
-	} else {
+	// Again, right before the record: the track must still be there (a track removed
+	// meanwhile would have MarkImported route the file to another one by resolution, whose
+	// file this never looked at), and its file must still not be local (an import could
+	// have landed). MarkImported recycles a replaced file; only a TorBox link may be
+	// replaced here.
+	versions, verr := c.movies.VersionRows(ctx, m.ID)
+	if verr != nil {
 		undo()
 		return verr
+	}
+	found := false
+	for _, o := range versions {
+		if o.ID != v.ID {
+			continue
+		}
+		found = true
+		if o.HasFile && o.FilePath != target && isLocalFile(o.FilePath) {
+			undo()
+			return fmt.Errorf("%w: the track has a local file now", errNotForTorBox)
+		}
+	}
+	if !found {
+		undo()
+		return fmt.Errorf("%w: the film's track %d is gone", errNotForTorBox, v.ID)
 	}
 	rec := library.ImportRecord{Hash: p.Hash, TargetPath: target, Title: m.Title, Year: m.Year, SizeBytes: file.Size,
 		ReleaseName: rel.Title, MovieID: m.ID, VersionID: v.ID}
@@ -305,7 +329,7 @@ func (c *Coordinator) importDebridMovie(ctx context.Context, m movies.Movie, v m
 	}
 	// An upgrade that renamed: the old link was removed by MarkImported; make sure the
 	// track is still recorded as served by the new file.
-	c.ensureDebridRecord(ctx, debrid.LinkRequest{Kind: kind, ID: rowID, LibraryPath: target, Item: acq.Item, File: file}, link.FileID)
+	c.ensureDebridRecord(ctx, debrid.LinkRequest{Kind: kind, ID: rowID, LibraryPath: target, Item: acq.Item, File: file, Reused: !acq.Added}, link.FileID)
 
 	c.clearRemovedImport(ctx, p.Hash)
 	replaces := ""
@@ -331,7 +355,7 @@ func (c *Coordinator) importDebridMovie(ctx context.Context, m movies.Movie, v m
 // the item it was in (debrid.ErrItemRemoved). It answers the item linked (the new one
 // after a re-add).
 func (c *Coordinator) linkDebrid(ctx context.Context, req debrid.LinkRequest, acq debrid.Acquired) (debrid.LinkResult, debrid.Acquired, error) {
-	req.Item = acq.Item
+	req.Item, req.Reused = acq.Item, !acq.Added
 	res, err := c.debrid.LinkFile(ctx, req)
 	if !errors.Is(err, debrid.ErrItemRemoved) {
 		return res, acq, err
@@ -345,7 +369,7 @@ func (c *Coordinator) linkDebrid(ctx context.Context, req debrid.LinkRequest, ac
 		c.debrid.Discard(again)
 		return res, acq, fmt.Errorf("%w: the re-added torrent lists other files", errNotForTorBox)
 	}
-	req.Item, req.File = again.Item, f
+	req.Item, req.File, req.Reused = again.Item, f, !again.Added
 	res, err = c.debrid.LinkFile(ctx, req)
 	return res, again, err
 }
@@ -439,7 +463,8 @@ func sameSeasons(a, b parser.Release) bool {
 
 // debridSeason tries TorBox for a season-level release the plan chose for show s (alts:
 // the other releases that meet the profile, best first). It reports the release taken.
-func (c *Coordinator) debridSeason(ctx context.Context, s series.Series, profile string, rel indexer.Release, alts []indexer.Release, upgrade bool) (indexer.Release, bool) {
+func (c *Coordinator) debridSeason(ctx context.Context, s series.Series, profile string, rel indexer.Release, alts []indexer.Release, upgrade bool) (_ indexer.Release, ok bool) {
+	defer c.debridRecover(s.Title, &ok)
 	if !c.debridRequests(ctx) || c.series == nil {
 		return indexer.Release{}, false
 	}
@@ -699,20 +724,17 @@ func (c *Coordinator) linkSeasonFile(ctx context.Context, s series.Series, imp *
 			failed = append(failed, d)
 			continue
 		}
-		c.ensureDebridRecord(ctx, debrid.LinkRequest{Kind: debrid.RowEpisode, ID: d.id, LibraryPath: target, Item: acq.Item, File: file}, d.link.FileID)
+		c.ensureDebridRecord(ctx, debrid.LinkRequest{Kind: debrid.RowEpisode, ID: d.id, LibraryPath: target, Item: acq.Item, File: file, Reused: !acq.Added}, d.link.FileID)
 		placed = append(placed, d.ref)
 	}
-	// Episodes whose record failed are local again. The link goes only when no episode
-	// was placed with it and it wasn't a relink of an earlier TorBox link (that one stays
-	// recorded as it was swapped).
-	fresh := len(done) > 0 && !done[0].link.Replaced
+	// Episodes whose record failed get their old record back (local, or the TorBox file
+	// they were served by). The link itself is put back only when no episode was placed
+	// with it: removed when it was new, pointed back when it replaced an earlier TorBox
+	// link at that path.
 	for _, d := range failed {
-		if !fresh {
-			continue
-		}
-		u := debrid.UnlinkRequest{Kind: debrid.RowEpisode, ID: d.id, LibraryPath: target, FileID: d.link.FileID}
-		if len(placed) == 0 {
-			u.Target = d.link.Target
+		u := debrid.UnlinkRequest{Kind: debrid.RowEpisode, ID: d.id, LibraryPath: target, FileID: d.link.FileID, PrevFileID: d.link.PrevFileID}
+		if len(placed) == 0 && d.id == done[0].id {
+			u.Target, u.Previous = d.link.Target, d.link.Previous
 		}
 		c.debrid.Unlink(ctx, u)
 	}
