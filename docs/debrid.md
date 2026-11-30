@@ -217,9 +217,12 @@ the same size, it shows up in `/mnt/debrid/arrmada`, and ffprobe reads the same 
 and length through the link as from your file. Then the link takes the file's place (same
 path, same name: Plex and Jellyfin see no change) and the file goes the way Delete file
 sends it: to the recycle bin when it's on. If any check fails, the file stays on disk,
-untouched, and the summary says why. A season runs file by file. The rclone mounts must be
-running (step 3), or every file stays local.
+untouched, and the summary says why. A season runs file by file; two episodes in one file
+go together or not at all. The rclone mounts must be running (step 3), or every file stays
+local. A file a torrent client is still seeding has another copy on disk: deleting it
+locally frees no space until the torrent is removed.
 
-**Bring back locally** on a file served from TorBox downloads it again the normal way. It
-keeps playing from TorBox until the download is imported; then the local file replaces the
-link. It works while TorBox is Paused too.
+**Bring back locally** on a file served from TorBox downloads it again the normal way (the
+file must be monitored, and a show's searching on). It keeps playing from TorBox until the
+download is imported; then the local file replaces the link, whatever its quality. It works
+while TorBox is Paused too.

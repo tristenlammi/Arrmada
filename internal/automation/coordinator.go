@@ -1489,7 +1489,13 @@ func (c *Coordinator) grabMissingTitlesExcept(ctx context.Context, m movies.Movi
 		}
 		titles = append(titles, winner.Title)
 		grabbedGB += decision.Winner.Candidate.SizeGB
-		c.recordGrab(ctx, m.ID, v.ID, winner.Title, winner.Indexer, profile, c.quality.StallMinutes(ctx, profile), hash)
+		if c.bringBackVersion(ctx, m.ID, v) {
+			// Bringing back a track served from TorBox: its link is still at its path, so the
+			// grab replaces that file, and only a different one at the track counts as landed.
+			c.recordGrabReplacing(ctx, m.ID, v.ID, winner.Title, winner.Indexer, profile, c.quality.StallMinutes(ctx, profile), hash, v.FilePath)
+		} else {
+			c.recordGrab(ctx, m.ID, v.ID, winner.Title, winner.Indexer, profile, c.quality.StallMinutes(ctx, profile), hash)
+		}
 		detail := winner.Title + " · " + winner.Indexer
 		if !v.IsDefault {
 			detail += " → " + v.Label
@@ -2896,6 +2902,11 @@ func (c *Coordinator) AttachMovieImport(ctx context.Context, rec library.ImportR
 // file, so it is spent exactly when it is taken.
 func (c *Coordinator) movieReplaceJudge(ctx context.Context, m movies.Movie, rec library.ImportRecord) movies.ReplaceJudge {
 	return func(v movies.Version, cmp int) (ok, escape bool) {
+		// A track served from TorBox that an admin is bringing back: the local copy is what
+		// was asked for, whatever its quality next to TorBox's (as episodeGate does).
+		if c.bringBackLinked(ctx, m.ID, v) {
+			return true, false
+		}
 		lower := cmp == movies.ImportLower
 		if v.UpgradeHold || c.quality == nil {
 			// Kept as it is: nothing lower replaces it on the importer's own initiative.

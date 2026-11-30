@@ -1361,7 +1361,7 @@ function FilePanel({ file, movieId, title, audio, onChange, onCleared }: { file:
         </div>
         <div className="flex flex-none flex-col items-end gap-1.5">
           <button onClick={() => setConfirming(true)} className="rounded-lg px-3 py-1.5 text-sm font-semibold" style={file.missing ? { border: "1px solid var(--line)", color: "var(--ink)" } : { border: "1px solid var(--reject)", color: "var(--reject-text)" }}>{file.missing ? "Clear record" : "Delete file"}</button>
-          <div className="flex flex-wrap justify-end gap-1.5"><TorBoxTrackButtons movieId={movieId} versionId={0} onChanged={onChange} /></div>
+          <TorBoxTrackButtons movieId={movieId} versionId={0} onChanged={onChange} className="flex flex-wrap justify-end gap-1.5" />
           {!file.missing && (
             <button onClick={() => setSmaller(true)} title="Search your indexers for a smaller release of this film that keeps what this file has"
               className="rounded-lg px-2.5 py-1 text-xs font-semibold" style={{ border: "1px solid var(--line)", color: "var(--ink-dim)" }}>

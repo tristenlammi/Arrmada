@@ -30,6 +30,9 @@ test.describe("off (the default)", () => {
     await api.quiet();
     await expect(page.getByTestId("delete-locally")).toHaveCount(0);
     await expect(page.getByTestId("bring-back")).toHaveCount(0);
+    // The file's buttons are exactly main's: nothing added, not even an empty wrapper.
+    const column = page.getByRole("button", { name: "Delete file" }).first().locator("xpath=..");
+    await expect(column.locator("xpath=./*")).toHaveCount(2);
 
     await page.goto("/series/1?season=1");
     await expect(page.getByRole("region", { name: "Season 1" })).toBeVisible();

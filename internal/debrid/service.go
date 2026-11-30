@@ -82,6 +82,10 @@ type Service struct {
 	pauseMu     sync.Mutex
 	pausedUntil time.Time
 
+	// RemoveLocal is the normal delete (the library's recycle bin) for a local file an
+	// interrupted Delete (Locally) left beside its path when another file has taken the
+	// path since (library.RemoveToBinAs; nil: such a file is left where it is).
+	RemoveLocal func(aside, orig string) error
 	// Probe reads a file's layout for Delete (Locally)'s check (nil: ffprobe).
 	Probe func(ctx context.Context, path string) (Layout, error)
 	// Delete (Locally)'s swaps in flight (offload.go).

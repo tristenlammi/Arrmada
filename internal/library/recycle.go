@@ -57,12 +57,40 @@ var (
 // it was recycled, not when the content was last modified) and writes a sidecar with the
 // original path so the bin can restore it.
 func RecycleFile(recycleDir, path string) (string, error) {
-	// A file served from TorBox (a debrid link) has nothing local to keep: only the link
-	// goes, never into the bin, and nothing under the mount is touched. Off, nothing is one.
-	if gone, err := debridpath.RemoveLink(path); gone || err != nil {
-		return "", err
+	var dst string
+	err := localFile(path, func() error {
+		var err error
+		dst, err = recycleFileAs(recycleDir, path, path)
+		return err
+	})
+	return dst, err
+}
+
+// localFile runs fn, which moves or removes the local file at path, after taking away a
+// debrid link there (only the link goes, never into the bin, and nothing under the mount is
+// touched). While debrid is in use fn runs under the path's lock and only while the path
+// still isn't a link, so a Delete (Locally) swapping a link in at that moment never has its
+// link taken for the file. Off, nothing is a link and no lock is taken: as before.
+func localFile(path string, fn func() error) error {
+	for tries := 0; ; tries++ {
+		if gone, err := debridpath.RemoveLink(path); gone || err != nil {
+			return err
+		}
+		if !debridpath.Active() {
+			return fn()
+		}
+		unlock := debridpath.Lock(path)
+		if debridpath.IsLink(path) {
+			unlock()
+			if tries < 3 {
+				continue // a link was swapped in meanwhile: it goes the link's way
+			}
+			return fmt.Errorf("%s keeps changing; nothing was deleted", filepath.Base(path))
+		}
+		err := fn()
+		unlock()
+		return err
 	}
-	return recycleFileAs(recycleDir, path, path)
 }
 
 // recycleFileAs is RecycleFile for a file at path that belongs at orig: it's named and
@@ -269,10 +297,12 @@ func RemoveToBin(bin Bin, path string) (string, error) {
 	}
 	dir, err := bin.For(path)
 	if errors.Is(err, ErrRecycleDisabled) {
-		if rerr := os.Remove(path); rerr != nil && !os.IsNotExist(rerr) {
-			return "", rerr
-		}
-		return "", nil
+		return "", localFile(path, func() error {
+			if rerr := os.Remove(path); rerr != nil && !os.IsNotExist(rerr) {
+				return rerr
+			}
+			return nil
+		})
 	}
 	if err == nil {
 		var dst string

@@ -2269,7 +2269,10 @@ func pickMediaFile(contentPath string, strict bool) (string, int64, error) {
 }
 
 func isVideo(p string) bool {
-	return videoExts[strings.ToLower(filepath.Ext(p))]
+	// Never one of Arrmada's own temp names (a TorBox link being swapped, a local file set
+	// aside by Delete (Locally)): no scan, listing or import takes one for a video. Such names
+	// only exist while TorBox is on or after it was used.
+	return videoExts[strings.ToLower(filepath.Ext(p))] && !debridpath.IsTempName(filepath.Base(p))
 }
 
 // IsVideoFile reports whether p has a video file's extension.
@@ -2567,12 +2570,13 @@ func (im *Importer) linkOrCopy(src, dst string) (string, error) {
 		// can't swap a link back over it. The link is only set aside: if the file can't be
 		// placed it's put back, and only once it is does TorBox hear the file is unused.
 		unlock := debridpath.Lock(dst)
-		defer unlock()
 		d, err := debridpath.Detach(dst)
 		if err != nil {
+			unlock()
 			return "", fmt.Errorf("%w (%v)", ErrReplacementRefused, err)
 		}
 		if d != nil {
+			defer unlock()
 			how, err := linkOrCopyReport(src, dst, im.copyReport)
 			if err != nil {
 				if rerr := d.Restore(); rerr != nil {
@@ -2586,6 +2590,7 @@ func (im *Importer) linkOrCopy(src, dst string) (string, error) {
 			im.log.Info("replaced a file served from TorBox", "target", dst)
 			return how, nil
 		}
+		unlock() // the recycle below takes the path's lock itself
 		// A real file took the link's place meanwhile: it's a local file now, and goes the
 		// normal way below (compared, and binned before it's replaced).
 	}

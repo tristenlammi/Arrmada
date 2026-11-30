@@ -278,48 +278,53 @@ func (s *Service) Acquire(ctx context.Context, hash string) (Acquired, error) {
 		}
 	}
 	if acq.Item.ID != "" {
-		// Already in the account. It's Arrmada's only when an add of Arrmada's left it there
-		// (an "adding" row for the hash: the answer was lost, or Arrmada stopped before
-		// linking it); then this Acquire takes it over, still Arrmada's.
-		owned, err := s.claimAdding(hash, acq.Item.ID)
+		// Already in the account. It's Arrmada's only when an add of Arrmada's got that very
+		// torrent id back from TorBox (an "adding" row with the id, not linked yet); then this
+		// Acquire takes it over, still Arrmada's. A row without an id never claims anything.
+		owned, err := s.claimAdding(acq.Item.ID)
 		if err != nil {
 			return Acquired{}, fmt.Errorf("read what Arrmada added: %w", err)
 		}
 		acq.Added = owned
 	} else {
+		// An earlier add of this hash that never got an id back proves nothing and isn't
+		// needed: it goes before the new one starts.
+		s.dropNoIDAdding(hash)
 		row, err := s.startAdding(hash)
 		if err != nil {
 			return Acquired{}, fmt.Errorf("record the add: %w", err)
 		}
 		added, err := s.Provider.Add(ctx, "magnet:?xt=urn:btih:"+hash)
-		if err != nil {
-			// TorBox not answering (a network error, a timeout, a 5xx) may be an add whose
-			// answer was lost: the "adding" row stays, so the sweep (or the next Acquire of
-			// this hash) finds a listed item and treats it as Arrmada's. A refusal (any other
-			// answer) added nothing, and the row goes.
-			if !mayHaveAdded(err) {
-				s.dropAdding(row)
+		if err != nil || added.ID == "" {
+			// No id came back, so Arrmada can't prove what (if anything) it added: the row
+			// goes. If the add did land with its answer lost, the item stays in the account
+			// as the owner's (a leak, never a removal of someone else's item).
+			s.dropAdding(row)
+			if err != nil {
+				s.tripOutage(parent, err)
+				return Acquired{}, fmt.Errorf("TorBox add: %w", err)
 			}
-			s.tripOutage(parent, err)
-			return Acquired{}, fmt.Errorf("TorBox add: %w", err)
-		}
-		if added.ID == "" {
 			return Acquired{}, errors.New("TorBox add: no torrent id in the answer")
 		}
-		// An id the account already listed (TorBox answering an add with the item it has),
-		// or one ever recorded as not Arrmada's, wasn't added by Arrmada.
-		unowned, err := s.everUnowned(added.ID)
-		if err != nil {
-			// Unreadable: the item may be Arrmada's new one. It's given the id and removed
-			// through the cleanup queue (which never removes an item recorded as someone
-			// else's), and the request downloads as before.
-			s.finishAdding(row, added.ID, true)
-			s.Discard(Acquired{Item: Item{ID: added.ID, Hash: hash}, Added: true})
-			return Acquired{}, fmt.Errorf("read the item's owner: %w", err)
+		// An id the account already listed is TorBox answering an add with the item it has:
+		// reused, never Arrmada's, never discarded.
+		if listed[added.ID] {
+			s.finishAdding(row, added.ID, false)
+			acq.Item = Item{ID: added.ID, Hash: hash}
+		} else {
+			// One ever recorded as not Arrmada's isn't Arrmada's either.
+			unowned, err := s.everUnowned(added.ID)
+			if err != nil {
+				// Unreadable: the id TorBox gave this add is Arrmada's new item. It's removed
+				// through the cleanup queue (which never removes an item recorded as someone
+				// else's), and the request downloads as before.
+				s.finishAdding(row, added.ID, true)
+				s.Discard(Acquired{Item: Item{ID: added.ID, Hash: hash}, Added: true})
+				return Acquired{}, fmt.Errorf("read the item's owner: %w", err)
+			}
+			s.finishAdding(row, added.ID, !unowned)
+			acq.Item, acq.Added = Item{ID: added.ID, Hash: hash}, !unowned
 		}
-		mine := !listed[added.ID] && !unowned
-		s.finishAdding(row, added.ID, mine)
-		acq.Item, acq.Added = Item{ID: added.ID, Hash: hash}, mine
 		if acq.Added {
 			s.log().Info("debrid: added a cached torrent to the TorBox account", "torrent_id", added.ID, "hash", hash)
 		}
@@ -406,14 +411,7 @@ func (s *Service) finishAdding(row int64, remote string, mine bool) {
 	}
 }
 
-// mayHaveAdded reports whether a failed add may still have added the item: TorBox didn't
-// answer (a transient error) or the call ran out of time.
-func mayHaveAdded(err error) bool {
-	var tr transient
-	return (errors.As(err, &tr) && tr.Transient()) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
-}
-
-// dropAdding removes an "adding" row whose add certainly added nothing.
+// dropAdding removes an "adding" row whose add got no id back.
 func (s *Service) dropAdding(row int64) {
 	ctx, cancel := bookkeeping()
 	defer cancel()
@@ -424,17 +422,17 @@ func (s *Service) dropAdding(row int64) {
 	}
 }
 
-// claimAdding reports whether listed item remote with hash was added by Arrmada: an
-// "adding" row for the hash exists (with that id, or none yet) and the id was never
-// recorded as someone else's. The row is given the id.
-func (s *Service) claimAdding(hash, remote string) (bool, error) {
+// claimAdding reports whether listed item remote was added by Arrmada: an "adding" row
+// carries that very id (TorBox gave it to Arrmada's add) and the id was never recorded as
+// someone else's. The row's clock starts again (it's in use).
+func (s *Service) claimAdding(remote string) (bool, error) {
 	ctx, cancel := bookkeeping()
 	defer cancel()
 	s.cleanupMu.Lock()
 	defer s.cleanupMu.Unlock()
 	var row int64
-	err := s.DB.QueryRowContext(ctx, `SELECT id FROM debrid_items WHERE provider = 'torbox' AND status = ? AND info_hash = ?
-		AND (remote_id = '' OR remote_id = ?) ORDER BY remote_id = ? DESC, id LIMIT 1`, itemAdding, hash, remote, remote).Scan(&row)
+	err := s.DB.QueryRowContext(ctx, `SELECT id FROM debrid_items WHERE provider = 'torbox' AND status = ? AND remote_id = ? ORDER BY id LIMIT 1`,
+		itemAdding, remote).Scan(&row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -448,81 +446,62 @@ func (s *Service) claimAdding(hash, remote string) (bool, error) {
 	if unowned > 0 {
 		return false, nil
 	}
-	_, err = s.DB.ExecContext(ctx, `UPDATE debrid_items SET remote_id = ? WHERE id = ?`, remote, row)
+	_, err = s.DB.ExecContext(ctx, `UPDATE debrid_items SET added_at = ? WHERE id = ?`, s.now().Unix(), row)
 	return err == nil, err
 }
 
-// sweepAdding tidies "adding" rows older than addingStale (an Acquire that ended without a
-// link or a discard: a crash, a lost answer): one with a torrent id is removed from the
-// account as Arrmada's; one without is matched by hash against the account's complete
-// list, and the item found removed the same way, or the row dropped when there's none. A
-// failed listing leaves them for the next sweep.
-func (s *Service) sweepAdding(ctx context.Context) {
-	type row struct {
-		id           int64
-		remote, hash string
+// dropNoIDAdding forgets earlier adds of hash that never got an id back.
+func (s *Service) dropNoIDAdding(hash string) {
+	ctx, cancel := bookkeeping()
+	defer cancel()
+	s.cleanupMu.Lock()
+	defer s.cleanupMu.Unlock()
+	if _, err := s.DB.ExecContext(ctx, `DELETE FROM debrid_items WHERE status = ? AND remote_id = '' AND info_hash = ?`, itemAdding, hash); err != nil {
+		s.log().Warn("debrid: couldn't forget an unfinished add", "err", err)
 	}
-	var rows []row
-	func() {
-		s.cleanupMu.Lock()
-		defer s.cleanupMu.Unlock()
-		q, err := s.DB.QueryContext(ctx, `SELECT id, remote_id, info_hash FROM debrid_items WHERE status = ? AND added_at < ?`,
-			itemAdding, s.now().Add(-addingStale).Unix())
-		if err != nil {
-			return
-		}
-		defer q.Close()
-		for q.Next() {
-			var r row
-			if q.Scan(&r.id, &r.remote, &r.hash) == nil {
-				rows = append(rows, r)
-			}
-		}
-	}()
-	if len(rows) == 0 {
+}
+
+// sweepAdding tidies "adding" rows older than addingStale (an Acquire that ended without a
+// link or a discard: a crash, a panic). Arrmada removes an item only by the id TorBox gave
+// its own add:
+//   - a row with that id is removed from the account as Arrmada's (the cleanup queue, which
+//     never removes an id ever recorded as someone else's). When another row records the
+//     same id (it's linked, or reused) only the stale row goes;
+//   - a row with no id is simply dropped. It's never matched by hash to anything listed: if
+//     the add did land with its answer lost, the item stays in the account as the owner's.
+func (s *Service) sweepAdding(ctx context.Context) {
+	s.cleanupMu.Lock()
+	defer s.cleanupMu.Unlock()
+	cut := s.now().Add(-addingStale).Unix()
+	if _, err := s.DB.ExecContext(ctx, `DELETE FROM debrid_items WHERE status = ? AND remote_id = '' AND added_at < ?`, itemAdding, cut); err != nil {
 		return
 	}
-	var items []Item
-	listed := false
-	for _, r := range rows {
-		if r.remote == "" && !listed {
-			if s.Provider == nil {
-				return
-			}
-			lctx, cancel := context.WithTimeout(context.Background(), s.callTimeout())
-			got, err := s.Provider.List(lctx)
-			cancel()
-			if err != nil {
-				return
-			}
-			items, listed = got, true
+	if _, err := s.DB.ExecContext(ctx, `DELETE FROM debrid_items WHERE status = ? AND added_at < ?
+		AND EXISTS (SELECT 1 FROM debrid_items o WHERE o.provider = debrid_items.provider AND o.remote_id = debrid_items.remote_id AND o.id <> debrid_items.id)`,
+		itemAdding, cut); err != nil {
+		return
+	}
+	rows, err := s.DB.QueryContext(ctx, `SELECT id, remote_id FROM debrid_items WHERE status = ? AND remote_id <> '' AND added_at < ?`, itemAdding, cut)
+	if err != nil {
+		return
+	}
+	type row struct {
+		id     int64
+		remote string
+	}
+	var stale []row
+	for rows.Next() {
+		var r row
+		if rows.Scan(&r.id, &r.remote) == nil {
+			stale = append(stale, r)
 		}
-		func() {
-			unlock := s.lockHash(r.hash) // not while an Acquire of the hash is running
-			defer unlock()
-			s.cleanupMu.Lock()
-			defer s.cleanupMu.Unlock()
-			remote := r.remote
-			if remote == "" {
-				for _, it := range items {
-					if normHash(it.Hash) == r.hash {
-						remote = it.ID
-						break
-					}
-				}
-				if remote == "" {
-					_, _ = s.DB.ExecContext(ctx, `DELETE FROM debrid_items WHERE id = ? AND status = ?`, r.id, itemAdding)
-					return
-				}
-				if _, err := s.DB.ExecContext(ctx, `UPDATE debrid_items SET remote_id = ? WHERE id = ? AND status = ?`, remote, r.id, itemAdding); err != nil {
-					return
-				}
-			}
-			s.log().Info("debrid: removing a TorBox item Arrmada added but never used", "torrent_id", remote)
-			if err := s.markForDeleteLocked(ctx, r.id); err != nil {
-				s.log().Warn("debrid: couldn't queue an unused TorBox item's removal", "torrent_id", remote, "err", err)
-			}
-		}()
+	}
+	rows.Close()
+	for _, r := range stale {
+		s.log().Info("debrid: removing a TorBox item Arrmada added but never used", "torrent_id", r.remote)
+		if err := s.markForDeleteLocked(ctx, r.id); err != nil {
+			s.log().Warn("debrid: couldn't queue an unused TorBox item's removal", "torrent_id", r.remote, "err", err)
+		}
 	}
 }
 
@@ -672,8 +651,9 @@ func (s *Service) Unlink(_ context.Context, u UnlinkRequest) {
 		return
 	}
 	lib := filepath.Clean(u.LibraryPath)
-	// The path's lock first, then cleanupMu: LinkFile's order. cleanupMu is held only for
-	// the database, never across the library's filesystem calls.
+	// The path's lock first, then cleanupMu: LinkFile's order. cleanupMu isn't held while
+	// the link is put back or removed below; it's taken again for the record (and for the
+	// one removal a late re-check needs, still under the path's lock).
 	if u.Target != "" {
 		unlock := debridpath.Lock(lib)
 		defer unlock()
@@ -724,9 +704,12 @@ func (s *Service) Unlink(_ context.Context, u UnlinkRequest) {
 			switch {
 			case u.Previous == "":
 				err = os.Remove(lib)
-			case u.Previous == u.Target:
 			case u.PrevFileID > 0 && !ok:
+				// The earlier file is gone or going away: whatever the target, the link
+				// would point at an item that's leaving, and the row becomes local.
 				err = os.Remove(lib)
+			case u.Previous == u.Target:
+				restored = true // it's the earlier link already (looked at again below)
 			default:
 				err = debridpath.SwapLinkLocked(lib, u.Target, u.Previous)
 				restored = err == nil

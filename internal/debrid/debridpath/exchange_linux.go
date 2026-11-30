@@ -2,7 +2,12 @@
 
 package debridpath
 
-import "golang.org/x/sys/unix"
+import (
+	"io/fs"
+	"syscall"
+
+	"golang.org/x/sys/unix"
+)
 
 // renameat2 is unix.Renameat2 (tests force a filesystem that refuses its flags).
 var renameat2 = unix.Renameat2
@@ -35,4 +40,12 @@ func ForceFallbackForTest() (restore func()) {
 	orig := renameat2
 	renameat2 = func(int, string, int, string, uint) error { return unix.EINVAL }
 	return func() { renameat2 = orig }
+}
+
+// LinkCount is how many names a file has (1 when it can't tell).
+func LinkCount(fi fs.FileInfo) uint64 {
+	if st, ok := fi.Sys().(*syscall.Stat_t); ok && st.Nlink > 0 {
+		return uint64(st.Nlink)
+	}
+	return 1
 }

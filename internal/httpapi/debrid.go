@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/tristenlammi/arrmada/internal/auth"
+	"github.com/tristenlammi/arrmada/internal/automation"
 	"github.com/tristenlammi/arrmada/internal/debrid"
 	"github.com/tristenlammi/arrmada/internal/jobs"
 	"github.com/tristenlammi/arrmada/internal/movies"
@@ -571,6 +572,10 @@ func (a *api) handleDebridBringBackSeries(w http.ResponseWriter, r *http.Request
 func (a *api) debridBringBackErr(w http.ResponseWriter, err error) {
 	if errors.Is(err, movies.ErrNotFound) || errors.Is(err, series.ErrNotFound) {
 		a.writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	if errors.Is(err, automation.ErrNotMonitored) {
+		a.writeError(w, http.StatusConflict, err.Error())
 		return
 	}
 	a.debridAnswer(w, nil, err)

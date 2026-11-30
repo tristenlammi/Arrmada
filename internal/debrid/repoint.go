@@ -108,14 +108,14 @@ func (s *Service) Repoint(ctx context.Context) (RepointReport, error) {
 	for d := range dirs {
 		debridpath.SweepTemps(d, time.Hour)
 	}
-	// TorBox files no film or episode uses any more (a title deleted while its link wasn't
-	// at its recorded path): forgotten, their items removed from the account.
 	// A Delete (Locally) a crash interrupted: the local file goes back (offload.go).
 	s.RecoverOffloads(ctx)
 	// Rows still recorded as served from TorBox whose file is a local one now, and
 	// bring-back marks that are done (bringback.go).
 	s.settleLocal(ctx)
 	s.PruneBringBack(ctx)
+	// TorBox files no film or episode uses any more (a title deleted while its link wasn't
+	// at its recorded path): forgotten, their items removed from the account.
 	s.pruneOrphans(ctx)
 	// Items Arrmada added but never linked or discarded (a crash, a lost answer).
 	s.sweepAdding(ctx)

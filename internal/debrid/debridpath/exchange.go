@@ -28,11 +28,38 @@ func unsupported(err error) bool {
 var fallbackOnce sync.Once
 
 // Test seams: midExchange runs between the fallback exchange's two renames; linkFn is
-// os.Link (a filesystem without hard links makes it fail).
+// os.Link (a filesystem without hard links makes it fail); fault, when set, can fail a step
+// of the fallbacks ("remove-after-link", "final-rename") once.
 var (
 	midExchange func(b string)
 	linkFn      = os.Link
+	faultMu     sync.Mutex
+	fault       string
 )
+
+// SetFallbackFaultForTest makes the next fallback step named step fail once: "remove-after-
+// link" (removing the old name after a hard link) or "final-rename" (the exchange's last
+// rename). Tests only.
+func SetFallbackFaultForTest(step string) (restore func()) {
+	faultMu.Lock()
+	fault = step
+	faultMu.Unlock()
+	return func() {
+		faultMu.Lock()
+		fault = ""
+		faultMu.Unlock()
+	}
+}
+
+func faultAt(step string) error {
+	faultMu.Lock()
+	defer faultMu.Unlock()
+	if fault == step {
+		fault = ""
+		return fmt.Errorf("injected failure at %s", step)
+	}
+	return nil
+}
 
 func noteFallback(op, path string, err error) {
 	fallbackOnce.Do(func() {
@@ -62,6 +89,9 @@ func exchangeFallback(a, b string) error {
 		}
 		return err
 	}
+	if err := faultAt("final-rename"); err != nil {
+		return err
+	}
 	return os.Rename(held, a) // a's name was freed by the step above
 }
 
@@ -69,6 +99,9 @@ func exchangeFallback(a, b string) error {
 // then removing a; where hard links aren't allowed, a check then a rename.
 func noReplaceFallback(a, b string) error {
 	if err := linkFn(a, b); err == nil {
+		if ferr := faultAt("remove-after-link"); ferr != nil {
+			return ferr
+		}
 		return os.Remove(a)
 	} else if errors.Is(err, fs.ErrExist) {
 		return err

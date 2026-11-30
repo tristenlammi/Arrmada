@@ -566,8 +566,8 @@ func (c *Coordinator) debridSeason(ctx context.Context, s series.Series, profile
 		return indexer.Release{}, false
 	}
 	pr := parser.Parse(rel.Title)
-	if !seasonLevel(pr) || c.debrid.KeepLocal(ctx, debrid.MediaSeries, s.ID) || c.seriesBringingBack(ctx, s.ID) {
-		return indexer.Release{}, false // kept local, or episodes being brought back locally
+	if !seasonLevel(pr) || c.debrid.KeepLocal(ctx, debrid.MediaSeries, s.ID) || c.seasonsBringingBack(ctx, s, pr.Complete, pr.Seasons) {
+		return indexer.Release{}, false // kept local, or a season with episodes being brought back locally
 	}
 	policy := c.debrid.Policy(ctx, profile)
 	if policy == debrid.PolicyNever {

@@ -132,7 +132,7 @@ export function OffloadResults({ summary, onClose }: { summary: LocalDeleteSumma
             <li key={i} className="flex flex-wrap items-center gap-2">
               <span className="font-mono text-xs">{r.label}</span>
               {r.done
-                ? <span style={{ color: "var(--good-text)" }}>Deleted locally{r.bytes ? ` · ${debridSize(r.bytes)}` : ""}</span>
+                ? <span style={{ color: "var(--good-text)" }}>Deleted locally{r.note ? `. ${r.note}` : r.bytes ? ` · ${debridSize(r.bytes)}` : ""}</span>
                 : <span className="text-ink-dim">Stayed local: {r.reason}</span>}
             </li>
           ))}
@@ -142,14 +142,17 @@ export function OffloadResults({ summary, onClose }: { summary: LocalDeleteSumma
   );
 }
 
-/** A film track's buttons, next to its Delete file. versionId 0 is the main file. */
-export function TorBoxTrackButtons({ movieId, versionId, onChanged }: { movieId: number; versionId: number; onChanged?: () => void }) {
+/** A film track's buttons, next to its Delete file. versionId 0 is the main file. With
+ * className they come in a div of that class, rendered only when there's something in it
+ * (so with TorBox off the page is exactly as it was). */
+export function TorBoxTrackButtons({ movieId, versionId, onChanged, className }: { movieId: number; versionId: number; onChanged?: () => void; className?: string }) {
   const data = useDebridTitle("movie", movieId);
   const a = useTorBoxActions("movie", movieId, onChanged);
   const f = data?.files.find((x) => (x.version_id ?? 0) === versionId);
   if (!data || !f) return null;
+  if (!((a.canDelete && offloadable(f)) || (a.canBringBack && bringable(f)) || f.bringing_back || a.results)) return null;
   const small = "rounded-lg px-2.5 py-1 text-xs font-semibold disabled:opacity-50";
-  return (
+  const body = (
     <>
       {a.canDelete && offloadable(f) && (
         <button data-testid="delete-locally" className={small} disabled={a.running}
@@ -171,6 +174,7 @@ export function TorBoxTrackButtons({ movieId, versionId, onChanged }: { movieId:
       {a.results && <div className="basis-full"><OffloadResults summary={a.results} onClose={a.clearResults} /></div>}
     </>
   );
+  return className ? <div className={className}>{body}</div> : body;
 }
 
 /** A season's buttons, next to its Delete files. */

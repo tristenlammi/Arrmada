@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sort"
 	"sync"
 
@@ -31,6 +32,10 @@ import (
 // DeletedLocally starts the history line of a file Delete (Locally) swapped for TorBox's.
 const DeletedLocally = "Deleted locally (now from TorBox)"
 
+// ErrNotMonitored is a Bring back locally of a file that isn't searched for: it would
+// never come back.
+var ErrNotMonitored = errors.New("only monitored files are searched for, so this one would never come back")
+
 // ErrLocalDeleteBusy is a Delete (Locally) of a title that already has one running.
 var ErrLocalDeleteBusy = errors.New("a Delete (Locally) is already running for this title")
 
@@ -43,6 +48,8 @@ type LocalDeleteResult struct {
 	Done      bool   `json:"done"`
 	Reason    string `json:"reason,omitempty"` // why it stayed local
 	Bytes     int64  `json:"bytes,omitempty"`  // freed
+	// Note: done, but its space isn't free yet (another copy of the file, still seeding).
+	Note string `json:"note,omitempty"`
 }
 
 // LocalDeleteSummary is a Delete (Locally) run's outcome, file by file.
@@ -57,7 +64,9 @@ func (s *LocalDeleteSummary) add(r LocalDeleteResult) {
 	s.Results = append(s.Results, r)
 	if r.Done {
 		s.Moved++
-		s.FreedBytes += r.Bytes
+		if r.Note == "" {
+			s.FreedBytes += r.Bytes
+		}
 	} else {
 		s.Stayed++
 	}
@@ -208,45 +217,65 @@ func (c *Coordinator) DeleteSeriesLocally(ctx context.Context, seriesID int64, s
 	for _, f := range state.Files {
 		files[[2]int{f.Season, f.Episode}] = f
 	}
-	byPath := map[string]*offloadUnit{}
+	// Every episode file, with every episode recording it (a double episode is two rows at
+	// one path): a file goes with all its episodes or not at all.
+	type group struct {
+		unit    offloadUnit
+		inScope bool // one of its episodes was asked for
+		canGo   bool // one of the asked-for episodes can go
+		why     string
+	}
+	byPath := map[string]*group{}
 	var order []string
 	for _, sn := range s.Seasons {
-		if season >= 0 && sn.SeasonNumber != season {
-			continue
-		}
 		for _, e := range sn.Episodes {
-			if episode > 0 && e.EpisodeNumber != episode {
-				continue
-			}
 			if !e.HasFile || e.FilePath == "" {
 				continue
 			}
-			f := files[[2]int{e.SeasonNumber, e.EpisodeNumber}]
-			why := offloadRefusal(f)
-			if why != "" && episode == 0 {
-				continue // a season or show: only what can go
-			}
-			u := byPath[e.FilePath]
-			if u == nil {
-				u = &offloadUnit{path: e.FilePath, result: LocalDeleteResult{Season: e.SeasonNumber, Episode: e.EpisodeNumber,
-					Label: fmt.Sprintf("S%02dE%02d", e.SeasonNumber, e.EpisodeNumber), Reason: why}}
-				byPath[e.FilePath] = u
+			g := byPath[e.FilePath]
+			if g == nil {
+				g = &group{unit: offloadUnit{path: e.FilePath, result: LocalDeleteResult{Season: e.SeasonNumber, Episode: e.EpisodeNumber,
+					Label: fmt.Sprintf("S%02dE%02d", e.SeasonNumber, e.EpisodeNumber)}}}
+				byPath[e.FilePath] = g
 				order = append(order, e.FilePath)
 			} else {
-				u.result.Label += fmt.Sprintf("-E%02d", e.EpisodeNumber)
+				g.unit.result.Label += fmt.Sprintf("-E%02d", e.EpisodeNumber)
 			}
-			u.rows = append(u.rows, debrid.RowRef{Kind: debrid.RowEpisode, ID: e.ID})
+			g.unit.rows = append(g.unit.rows, debrid.RowRef{Kind: debrid.RowEpisode, ID: e.ID})
+			why := offloadRefusal(files[[2]int{e.SeasonNumber, e.EpisodeNumber}])
+			if why != "" && g.why == "" {
+				g.why = why
+			}
+			if (season < 0 || sn.SeasonNumber == season) && (episode == 0 || e.EpisodeNumber == episode) {
+				g.inScope = true
+				g.canGo = g.canGo || why == ""
+			}
 		}
 	}
-	if len(order) == 0 && episode > 0 {
+	var picked []string
+	for _, p := range order {
+		g := byPath[p]
+		switch {
+		case !g.inScope:
+			continue
+		case episode == 0 && !g.canGo:
+			continue // a season or show: only what can go
+		}
+		if g.why != "" && len(g.unit.rows) > 1 && g.canGo {
+			g.why = "another episode in the same file can't go with it (" + g.why + ")"
+		}
+		g.unit.result.Reason = g.why
+		picked = append(picked, p)
+	}
+	if len(picked) == 0 && episode > 0 {
 		sum.add(LocalDeleteResult{Season: season, Episode: episode, Label: fmt.Sprintf("S%02dE%02d", season, episode), Reason: "no file for that episode"})
 	}
-	sort.SliceStable(order, func(i, j int) bool {
-		a, b := byPath[order[i]].result, byPath[order[j]].result
+	sort.SliceStable(picked, func(i, j int) bool {
+		a, b := byPath[picked[i]].unit.result, byPath[picked[j]].unit.result
 		return a.Season < b.Season || (a.Season == b.Season && a.Episode < b.Episode)
 	})
-	for _, p := range order {
-		u := *byPath[p]
+	for _, p := range picked {
+		u := byPath[p].unit
 		r := c.offloadUnit(ctx, u)
 		if r.Done {
 			c.series.AddEvent(ctx, s.ID, "file.deleted_locally", r.Label+" "+lowerFirst(DeletedLocally))
@@ -270,10 +299,10 @@ func (c *Coordinator) offloadUnit(ctx context.Context, u offloadUnit) LocalDelet
 	if r.Reason != "" {
 		return r
 	}
-	var freed int64
+	var res debrid.OffloadResult
 	err := safego.Call(c.log, "debrid: Delete (Locally)", func() error {
 		var err error
-		freed, err = c.offloadFile(ctx, u)
+		res, err = c.offloadFile(ctx, u)
 		return err
 	})
 	if err != nil {
@@ -281,7 +310,10 @@ func (c *Coordinator) offloadUnit(ctx context.Context, u offloadUnit) LocalDelet
 		c.log.Info("debrid: Delete (Locally) left a file local", "path", u.path, "err", err)
 		return r
 	}
-	r.Done, r.Bytes = true, freed
+	r.Done, r.Bytes = true, res.Freed
+	if res.Shared {
+		r.Note = "No space freed yet: another copy (seeding) still uses it."
+	}
 	return r
 }
 
@@ -290,6 +322,8 @@ func offloadReason(err error) string {
 	switch {
 	case errors.Is(err, debrid.ErrNotExact):
 		return "TorBox doesn't have this exact file cached any more"
+	case errors.Is(err, debrid.ErrSharedFile):
+		return "another episode or track uses the same file and can't go with it"
 	case errors.Is(err, debrid.ErrNotLocal):
 		return "it isn't a local file at its recorded path (it changed meanwhile)"
 	case errors.Is(err, debrid.ErrNotOn):
@@ -299,15 +333,15 @@ func offloadReason(err error) string {
 }
 
 // offloadFile is one file's Delete (Locally): re-check, add, match, swap, delete.
-func (c *Coordinator) offloadFile(ctx context.Context, u offloadUnit) (int64, error) {
+func (c *Coordinator) offloadFile(ctx context.Context, u offloadUnit) (debrid.OffloadResult, error) {
 	pick, err := c.debrid.ExactSource(ctx, u.rows[0])
 	if err != nil {
-		return 0, err
+		return debrid.OffloadResult{}, err
 	}
 	debridStep("offload-checked")
 	acq, err := c.debrid.Acquire(ctx, pick.Hash)
 	if err != nil {
-		return 0, fmt.Errorf("couldn't add it to TorBox: %w", err)
+		return debrid.OffloadResult{}, fmt.Errorf("couldn't add it to TorBox: %w", err)
 	}
 	keep := false
 	defer func() {
@@ -319,11 +353,11 @@ func (c *Coordinator) offloadFile(ctx context.Context, u offloadUnit) (int64, er
 	for try := 0; ; try++ {
 		file, ok := debrid.MatchFile(acq.Item.Files, pick.Size, pick.Name)
 		if !ok {
-			return 0, fmt.Errorf("%w: TorBox's copy lists no file of the same size", debrid.ErrNotExact)
+			return debrid.OffloadResult{}, fmt.Errorf("%w: TorBox's copy lists no file of the same size", debrid.ErrNotExact)
 		}
 		res, err := c.debrid.Offload(ctx, debrid.OffloadRequest{
 			Rows: u.rows, LibraryPath: u.path, Item: acq.Item, File: file, Reused: !acq.Added,
-			RecordedSeconds: u.seconds,
+			RecordedSeconds: u.seconds, Checked: pick.Info,
 			Remove: func(aside, orig string) error {
 				dst, err := library.RemoveToBinAs(c.bin(), aside, orig)
 				if err == nil && dst != "" {
@@ -336,17 +370,17 @@ func (c *Coordinator) offloadFile(ctx context.Context, u offloadUnit) (int64, er
 			// The item is being removed from the account: add the hash again.
 			again, aerr := c.debrid.Acquire(ctx, pick.Hash)
 			if aerr != nil {
-				return 0, aerr
+				return debrid.OffloadResult{}, aerr
 			}
 			c.debrid.Discard(acq)
 			acq = again
 			continue
 		}
 		if err != nil {
-			return 0, err
+			return debrid.OffloadResult{}, err
 		}
 		keep = true
-		return res.Freed, nil
+		return res, nil
 	}
 }
 
@@ -392,6 +426,15 @@ func (c *Coordinator) BringBackMovie(ctx context.Context, movieID int64, version
 			continue
 		}
 		kind, rid := movieRow(m, v)
+		// Only a monitored track is searched for, so an unmonitored one would never come
+		// back (and its mark never clear).
+		if !v.Monitored && c.debrid.RowServed(ctx, kind, rid, v.FilePath) {
+			label := v.Label
+			if v.IsDefault || label == "" {
+				label = "the main file"
+			}
+			return 0, fmt.Errorf("%w: turn monitoring on for %s first", ErrNotMonitored, label)
+		}
 		rows = append(rows, debrid.RowRef{Kind: kind, ID: rid})
 	}
 	n, err := c.debrid.MarkBringBack(ctx, debrid.MediaMovie, movieID, rows)
@@ -419,6 +462,19 @@ func (c *Coordinator) BringBackSeries(ctx context.Context, seriesID int64, seaso
 		for _, e := range sn.Episodes {
 			if episode > 0 && e.EpisodeNumber != episode {
 				continue
+			}
+			served := e.HasFile && c.debrid.RowServed(ctx, debrid.RowEpisode, e.ID, e.FilePath)
+			// Only a monitored episode of a monitored season of a show whose searching is on
+			// is searched for; anything else would never come back (and its mark never clear).
+			if served && (!s.Monitored || !sn.Monitored || !e.Monitored) {
+				what := "the show's searching"
+				switch {
+				case s.Monitored && !sn.Monitored:
+					what = fmt.Sprintf("monitoring for season %d", sn.SeasonNumber)
+				case s.Monitored:
+					what = fmt.Sprintf("monitoring for S%02dE%02d", e.SeasonNumber, e.EpisodeNumber)
+				}
+				return 0, fmt.Errorf("%w: turn %s on first", ErrNotMonitored, what)
 			}
 			rows = append(rows, debrid.RowRef{Kind: debrid.RowEpisode, ID: e.ID})
 		}
@@ -503,12 +559,41 @@ func (c *Coordinator) seriesBringingBack(ctx context.Context, seriesID int64) bo
 	return c.debrid != nil && len(c.debrid.BringBackEpisodes(ctx, seriesID)) > 0
 }
 
+// seasonsBringingBack reports whether any of a release's seasons (every season for a
+// complete-series release) has an episode to bring back.
+func (c *Coordinator) seasonsBringingBack(ctx context.Context, s series.Series, complete bool, seasons []int) bool {
+	if c.debrid == nil {
+		return false
+	}
+	marked := c.debrid.BringBackEpisodes(ctx, s.ID)
+	if len(marked) == 0 {
+		return false
+	}
+	for _, sn := range s.Seasons {
+		if !complete && !slices.Contains(seasons, sn.SeasonNumber) {
+			continue
+		}
+		for _, e := range sn.Episodes {
+			if marked[e.ID] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // episodeBringBack reports whether an episode is to come back locally and its recorded
 // file is still a TorBox link: a local file of it is always welcome (the import gate).
 func (c *Coordinator) episodeBringBack(ctx context.Context, seriesID int64, season, episode int, path string) bool {
-	if c.debrid == nil || !debridpath.IsLink(path) {
+	if c.debrid == nil || !c.debrid.Active(ctx) || !debridpath.IsLink(path) {
 		return false
 	}
 	id, err := c.episodeRowID(ctx, seriesID, season, episode)
 	return err == nil && c.bringingBack(ctx, debrid.RowEpisode, id)
+}
+
+// bringBackLinked reports whether film track v is being brought back and its file is
+// still the TorBox link (the import gate takes any local copy over it).
+func (c *Coordinator) bringBackLinked(ctx context.Context, movieID int64, v movies.Version) bool {
+	return c.bringBackVersion(ctx, movieID, v) && debridpath.IsLink(v.FilePath)
 }

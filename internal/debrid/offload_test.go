@@ -64,7 +64,8 @@ func newOffFixture(t *testing.T, content []byte) offFixture {
 	o := offFixture{serveFixture: f, p: p, bytes: content, bin: filepath.Join(t.TempDir(), "bin")}
 	o.lib = filepath.Join(f.lib, "movies", "Sintel (2010)", "Sintel (2010).mkv")
 	writeBytes(t, o.lib, content)
-	exec(t, f.s.DB, `UPDATE movies SET has_file = 1, movie_file_path = ? WHERE id = 1`, o.lib)
+	exec(t, f.s.DB, `UPDATE movies SET has_file = 1, movie_file_path = ?, media_json = ? WHERE id = 1`, o.lib, fmt.Sprintf(`{"size_bytes": %d}`, len(content)))
+	exec(t, f.s.DB, `UPDATE movies SET cache_state = 'exact' WHERE id = 1`) // the badge, as a check left it
 	o.item = Item{ID: "501", Hash: sintelHash, Name: "Sintel"}
 	o.file = File{ID: "1", Name: "Sintel/Sintel.mkv", Size: int64(len(content))}
 	writeBytes(t, filepath.Join(f.roots.Arrmada, "501", "Sintel", "Sintel.mkv"), content)
@@ -321,7 +322,7 @@ func TestOffloadCrashRecovery(t *testing.T) {
 				if err := debridpath.SwapInLink(o.lib, tmp, target, want); err != nil {
 					t.Fatal(err)
 				}
-				if err := o.s.recordRows(ctx, e.Rows, o.lib, fileRow); err != nil {
+				if err := o.s.recordRows(ctx, e.Rows, o.lib, fileRow, int64(len(o.bytes))); err != nil {
 					t.Fatal(err)
 				}
 			case "mid fallback exchange":
@@ -410,11 +411,13 @@ func TestOffloadRacingAnImport(t *testing.T) {
 		fresh := synthetic(4096, 91)
 		src := filepath.Join(t.TempDir(), "dl.mkv")
 		writeBytes(t, src, fresh)
+		req := o.req()
+		req.Checked, _ = os.Lstat(o.lib) // as the re-check saw it
 		var wg sync.WaitGroup
 		wg.Add(2)
 		go func() {
 			defer wg.Done()
-			_, _ = o.s.Offload(context.Background(), o.req())
+			_, _ = o.s.Offload(context.Background(), req)
 		}()
 		go func() {
 			defer wg.Done()

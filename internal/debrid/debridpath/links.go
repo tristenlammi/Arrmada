@@ -254,6 +254,24 @@ func tempName(prefix, p string) string {
 // nowFn is the clock temp names are stamped with (tests move it).
 var nowFn = time.Now
 
+// IsTempName reports whether name (a base name) is one of the temp names here: a link
+// being swapped or removed, or a local file Delete (Locally) set aside. Scans, listings and
+// imports never take one for a video.
+func IsTempName(name string) bool {
+	for _, p := range []string{tempLinkPrefix, tempUnlinkPrefix, tempXchgPrefix, tempOffloadPrefix} {
+		if strings.HasPrefix(name, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsAsideName reports whether name is where Delete (Locally) or a fallback exchange can
+// leave a local file for a moment (the offload and exchange temp names).
+func IsAsideName(name string) bool {
+	return strings.HasPrefix(name, tempOffloadPrefix) || strings.HasPrefix(name, tempXchgPrefix)
+}
+
 // parseTemp reads a temp name: when it was made, and the library name it belongs to.
 func parseTemp(name string) (time.Time, string, bool) {
 	var rest string

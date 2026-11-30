@@ -93,7 +93,7 @@ func SwapBack(p, aside, target string, size int64, want fs.FileInfo) error {
 	if err != nil {
 		return err
 	}
-	if !fi.Mode().IsRegular() || fi.Size() != size || (want != nil && !os.SameFile(fi, want)) {
+	if !fi.Mode().IsRegular() || fi.Size() != size || (want != nil && !SameFile(fi, want)) {
 		return fmt.Errorf("%s isn't the local file any more: %w", aside, ErrChanged)
 	}
 	switch li, err := os.Lstat(p); {
@@ -110,12 +110,20 @@ func SwapBack(p, aside, target string, size int64, want fs.FileInfo) error {
 	if err := exchange(aside, p); err != nil {
 		return err
 	}
-	// The link is at aside now: only a link is removed, never a file.
+	// Both sides are checked: the file must be at p now, and what came out at aside must be
+	// the very link (a file put at p in the last instant is exchanged straight back). Only a
+	// link is removed, never a file.
 	if err := expectFile(p, fi); err != nil {
 		if xerr := exchange(aside, p); xerr != nil {
 			return fmt.Errorf("%s changed while being put back (the local file is at %s): %w", p, aside, xerr)
 		}
 		return err
+	}
+	if err := expectLink(aside, target); err != nil {
+		if xerr := exchange(aside, p); xerr != nil {
+			return fmt.Errorf("%s changed while being put back (the local file is at %s): %w", p, p, xerr)
+		}
+		return fmt.Errorf("%s: %w", filepath.Base(p), ErrChanged)
 	}
 	return removeOurLink(aside)
 }
@@ -129,10 +137,16 @@ func expectFile(p string, want fs.FileInfo) error {
 	if !fi.Mode().IsRegular() {
 		return fmt.Errorf("%s isn't a regular file: %w", filepath.Base(p), ErrChanged)
 	}
-	if want != nil && !os.SameFile(fi, want) {
+	if want != nil && !SameFile(fi, want) {
 		return fmt.Errorf("%s is another file now: %w", filepath.Base(p), ErrChanged)
 	}
 	return nil
+}
+
+// SameFile reports whether a and b are the same unchanged file: the same inode, size and
+// modification time (an inode reused by a new file, or a file rewritten in place, isn't).
+func SameFile(a, b fs.FileInfo) bool {
+	return a != nil && b != nil && os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
 }
 
 // beforeSwapIn runs in SwapInLink right before the exchange (tests: a file is replaced at

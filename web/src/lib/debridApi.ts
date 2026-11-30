@@ -99,6 +99,8 @@ export interface LocalDeleteResult {
   /** Why it stayed local. */
   reason?: string;
   bytes?: number;
+  /** Done, but no space is free yet: another copy of the file (still seeding) uses it. */
+  note?: string;
 }
 
 /** A Delete (Locally) run's outcome, file by file (the job's result). */

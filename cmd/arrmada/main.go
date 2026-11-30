@@ -1578,6 +1578,12 @@ func main() {
 		}
 		return out
 	}
+	// A local file an interrupted Delete (Locally) left beside its path, when another file
+	// took the path since, goes the normal way: the bins.
+	debridSvc.RemoveLocal = func(aside, orig string) error {
+		_, err := library.RemoveToBinAs(bins, aside, orig)
+		return err
+	}
 	debridSvc.AttachScheduler(context.Background(), sched)
 	// Requests (Phase 3): with the switch On, a grab takes a cached release from TorBox
 	// instead of downloading it; Off or Paused, grabbing is as it always was. A title's
