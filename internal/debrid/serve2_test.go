@@ -65,13 +65,14 @@ func TestFailedItemRemovalIsRetried(t *testing.T) {
 	f := newServeFixture(t)
 	ctx := context.Background()
 	exec(t, f.s.DB, `INSERT INTO debrid_items (id, remote_id, name) VALUES (5, '888', 'Orphan')`)
+	f.p.items = []Item{{ID: "888"}} // still in the account
 	f.s.Provider = failingDelete{f.p}
 	if _, err := f.s.Repoint(ctx); err != nil {
 		t.Fatal(err)
 	}
 	f.s.WaitCleanup()
 	var n int
-	_ = f.s.DB.QueryRow(`SELECT COUNT(*) FROM debrid_items`).Scan(&n)
+	_ = f.s.DB.QueryRow(`SELECT COUNT(*) FROM debrid_items WHERE status <> 'deleted'`).Scan(&n)
 	if n != 1 {
 		t.Fatalf("item rows after a failed removal: %d, want 1", n)
 	}
@@ -80,7 +81,7 @@ func TestFailedItemRemovalIsRetried(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.s.WaitCleanup()
-	_ = f.s.DB.QueryRow(`SELECT COUNT(*) FROM debrid_items`).Scan(&n)
+	_ = f.s.DB.QueryRow(`SELECT COUNT(*) FROM debrid_items WHERE status <> 'deleted'`).Scan(&n)
 	if n != 0 {
 		t.Fatalf("item rows after the retry: %d", n)
 	}

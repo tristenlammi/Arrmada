@@ -481,5 +481,32 @@ func (c *Client) Delete(ctx context.Context, itemID string) error {
 		return fmt.Errorf("not a TorBox torrent id: %q", itemID)
 	}
 	body, _ := json.Marshal(map[string]any{"torrent_id": id, "operation": "delete"})
-	return c.do(ctx, http.MethodPost, "/v1/api/torrents/controltorrent", nil, bytes.NewReader(body), "application/json", nil)
+	err = c.do(ctx, http.MethodPost, "/v1/api/torrents/controltorrent", nil, bytes.NewReader(body), "application/json", nil)
+	if alreadyGone(err) {
+		return nil // not in the account (any more): what a delete wants
+	}
+	return err
+}
+
+// alreadyGone reports TorBox saying the torrent isn't in the account: a 404, or an error
+// code or message saying it wasn't found. The exact shape for an unknown id isn't
+// confirmed live (2026-11-30); this reads every form TorBox's API uses for "not found".
+func alreadyGone(err error) bool {
+	var api *APIError
+	if err == nil || !errors.As(err, &api) {
+		return false
+	}
+	if api.Status == http.StatusNotFound {
+		return true
+	}
+	code, detail := strings.ToUpper(api.Code), strings.ToLower(api.Detail)
+	if strings.Contains(code, "NOT_FOUND") || code == "ITEM_NOT_FOUND" || code == "INVALID_ID" {
+		return true
+	}
+	for _, s := range []string{"not found", "does not exist", "doesn't exist", "no torrent", "not exist"} {
+		if strings.Contains(detail, s) {
+			return true
+		}
+	}
+	return false
 }

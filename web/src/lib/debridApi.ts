@@ -35,12 +35,27 @@ export interface DebridSweep {
   exact_bytes: number;
 }
 
+/** A TorBox item Arrmada couldn't remove from the account. */
+export interface DebridCleanupFailure {
+  torrent_id: string;
+  name: string;
+  attempts: number;
+  error: string;
+  /** Unix seconds of the last try. */
+  at: number;
+  /** Arrmada stopped tracking it; it may still be in the account. */
+  dropped?: boolean;
+}
+
 /** The Settings card. Never the key: only whether one is saved. */
 export interface DebridStatus {
   state: DebridState;
   key_set: boolean;
   check?: DebridCheck;
   last_sweep?: DebridSweep;
+  cleanup_failures?: DebridCleanupFailure[];
+  /** A mount folder overlaps a library, downloads or data folder. */
+  mount_problem?: string;
 }
 
 export interface DebridTitle {

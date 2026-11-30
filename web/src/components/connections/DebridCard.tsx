@@ -183,7 +183,25 @@ export function DebridCard() {
           </Button>
         </div>
       )}
+      {data.state !== "off" && data.mount_problem && (
+        <p role="alert" className="m-0 text-sm" style={{ color: "var(--reject-text)" }}>{data.mount_problem}</p>
+      )}
       {data.state !== "off" && <MountLogin />}
+      {data.state !== "off" && (data.cleanup_failures?.length ?? 0) > 0 && (
+        <div role="alert" aria-label="TorBox removals that failed" className="flex flex-col gap-1 text-sm" style={{ color: "var(--reject-text)" }}>
+          <span className="font-semibold">Couldn&apos;t remove from your TorBox account</span>
+          <ul className="m-0 list-disc pl-5 text-xs">
+            {data.cleanup_failures!.map((f) => (
+              <li key={f.torrent_id}>
+                {f.name || f.torrent_id}: {f.error}.{" "}
+                {f.dropped
+                  ? "Arrmada stopped trying; remove it on torbox.app if it's still there."
+                  : `Tried ${f.attempts} time${f.attempts === 1 ? "" : "s"}; trying again every 5 minutes.`}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {data.state !== "off" && sweep && (
         <p className="m-0 text-xs text-ink-faint">
           Last library check: {sweep.exact.toLocaleString()} of {sweep.files.toLocaleString()} files cached exactly ({debridSize(sweep.exact_bytes)}).

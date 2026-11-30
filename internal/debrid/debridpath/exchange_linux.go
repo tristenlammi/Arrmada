@@ -4,12 +4,27 @@ package debridpath
 
 import "golang.org/x/sys/unix"
 
-// exchange swaps a and b atomically (renameat2 RENAME_EXCHANGE); both must exist.
+// renameat2 is unix.Renameat2 (tests force a filesystem that refuses its flags).
+var renameat2 = unix.Renameat2
+
+// exchange swaps a and b atomically (RENAME_EXCHANGE), or through exchangeFallback on a
+// filesystem that doesn't support it.
 func exchange(a, b string) error {
-	return unix.Renameat2(unix.AT_FDCWD, a, unix.AT_FDCWD, b, unix.RENAME_EXCHANGE)
+	err := renameat2(unix.AT_FDCWD, a, unix.AT_FDCWD, b, unix.RENAME_EXCHANGE)
+	if err != nil && unsupported(err) {
+		noteFallback("exchange", b, err)
+		return exchangeFallback(a, b)
+	}
+	return err
 }
 
-// renameNoReplace renames a to b, failing if b exists (renameat2 RENAME_NOREPLACE).
+// renameNoReplace renames a to b, failing if b exists (RENAME_NOREPLACE), or through
+// noReplaceFallback on a filesystem that doesn't support it.
 func renameNoReplace(a, b string) error {
-	return unix.Renameat2(unix.AT_FDCWD, a, unix.AT_FDCWD, b, unix.RENAME_NOREPLACE)
+	err := renameat2(unix.AT_FDCWD, a, unix.AT_FDCWD, b, unix.RENAME_NOREPLACE)
+	if err != nil && unsupported(err) {
+		noteFallback("rename", b, err)
+		return noReplaceFallback(a, b)
+	}
+	return err
 }

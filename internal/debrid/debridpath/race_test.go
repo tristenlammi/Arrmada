@@ -16,7 +16,12 @@ import (
 // lock) racing a repoint's swap of the same link: the local file always wins, and is never
 // replaced by a link. Before the lock and the checked swap, the repoint's rename could
 // land after the import's placement and silently replace the file.
-func TestImportAndRepointRace(t *testing.T) {
+func TestImportAndRepointRace(t *testing.T) { importRepointRace(t) }
+
+// The same through the fallbacks (a filesystem that refuses renameat2's flags).
+func TestImportAndRepointRaceFallback(t *testing.T) { forceFallback(t); importRepointRace(t) }
+
+func importRepointRace(t *testing.T) {
 	r, lib := setRoots(t)
 	old, twin := filepath.Join(r.Arrmada, "1", "e.mkv"), filepath.Join(r.TorBox, "e.mkv")
 	write(t, old, 1)
@@ -68,7 +73,13 @@ func TestImportAndRepointRace(t *testing.T) {
 
 // A writer that doesn't take the lock at all (a file renamed into place by hand) still
 // never loses its file to a swap: the exchange is checked and undone.
-func TestSwapNeverLosesAFileWithoutTheLock(t *testing.T) {
+func TestSwapNeverLosesAFileWithoutTheLock(t *testing.T) { swapNeverLoses(t) }
+
+// The same through the fallbacks: not atomic, but every step is checked, so the file
+// still always survives.
+func TestSwapNeverLosesAFileFallback(t *testing.T) { forceFallback(t); swapNeverLoses(t) }
+
+func swapNeverLoses(t *testing.T) {
 	r, lib := setRoots(t)
 	old, twin := filepath.Join(r.Arrmada, "1", "e.mkv"), filepath.Join(r.TorBox, "e.mkv")
 	write(t, old, 1)
@@ -102,7 +113,14 @@ func TestSwapNeverLosesAFileWithoutTheLock(t *testing.T) {
 }
 
 // A link deleted between the repoint's look and its swap is not brought back.
-func TestSwapNeverResurrectsADeletedLink(t *testing.T) {
+func TestSwapNeverResurrectsADeletedLink(t *testing.T) { neverResurrects(t) }
+
+func TestSwapNeverResurrectsADeletedLinkFallback(t *testing.T) {
+	forceFallback(t)
+	neverResurrects(t)
+}
+
+func neverResurrects(t *testing.T) {
 	r, lib := setRoots(t)
 	old, twin := filepath.Join(r.Arrmada, "1", "e.mkv"), filepath.Join(r.TorBox, "e.mkv")
 	write(t, old, 1)

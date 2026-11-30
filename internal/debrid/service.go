@@ -130,6 +130,10 @@ type Status struct {
 	KeySet    bool         `json:"key_set"`
 	Check     *CheckResult `json:"check,omitempty"`
 	LastSweep *SweepReport `json:"last_sweep,omitempty"`
+	// CleanupFailures are TorBox items Arrmada couldn't remove from the account.
+	CleanupFailures []CleanupFailure `json:"cleanup_failures,omitempty"`
+	// MountProblem says a mount folder overlaps a library, downloads or data folder.
+	MountProblem string `json:"mount_problem,omitempty"`
 }
 
 // Status reads the card's state.
@@ -142,6 +146,12 @@ func (s *Service) Status(ctx context.Context) Status {
 		}
 	}
 	st.LastSweep = s.lastSweep(ctx)
+	if st.State.Active() {
+		st.CleanupFailures = s.CleanupFailures(ctx)
+		if err := s.CheckRoots(ctx); err != nil {
+			st.MountProblem = err.Error()
+		}
+	}
 	return st
 }
 
@@ -264,6 +274,6 @@ func (s *Service) servedFiles(ctx context.Context) (int, error) {
 		(SELECT COUNT(*) FROM movie_versions WHERE source = 'debrid') +
 		(SELECT COUNT(*) FROM episodes WHERE source = 'debrid') +
 		(SELECT COUNT(*) FROM debrid_files) +
-		(SELECT COUNT(*) FROM debrid_items)`).Scan(&n)
+		(SELECT COUNT(*) FROM debrid_items WHERE status <> 'deleted')`).Scan(&n)
 	return n, err
 }

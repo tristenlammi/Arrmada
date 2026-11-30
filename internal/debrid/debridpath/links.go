@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -69,6 +70,7 @@ func Lock(p string) (unlock func()) {
 const (
 	tempLinkPrefix   = ".arrmada-link-"
 	tempUnlinkPrefix = ".arrmada-unlink-"
+	tempXchgPrefix   = ".arrmada-xchg-" // the fallback exchange's (exchange.go)
 )
 
 // Detached is a debrid link taken away from its library path but not yet deleted: the
@@ -89,12 +91,12 @@ func Detach(p string) (*Detached, error) {
 	if !ok {
 		return nil, nil
 	}
-	aside := filepath.Join(filepath.Dir(p), tempUnlinkPrefix+filepath.Base(p))
-	_ = removeOurLink(aside) // a crash's leftover: only ever one of our own links
+	aside := tempName(tempUnlinkPrefix, p)
 	if h := beforeDetach.Load(); h != nil {
 		(*h)(p)
 	}
-	if err := os.Rename(p, aside); err != nil {
+	// Never over anything already at the temp name.
+	if err := renameNoReplace(p, aside); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, nil
 		}
@@ -128,14 +130,19 @@ func (d *Detached) Restore() error { return renameNoReplace(d.aside, d.p) }
 
 // Done deletes the detached link for good and tells the hook (that TorBox file is no
 // longer used at that path).
+//
+// The hook is told even when the set-aside link can't be removed (tried twice): the
+// library path no longer holds it, so the row must not stay "served from TorBox"; the
+// leftover is swept later (SweepTemps).
 func (d *Detached) Done() error {
-	if err := removeOurLink(d.aside); err != nil {
-		return err
+	err := removeOurLink(d.aside)
+	if err != nil {
+		err = removeOurLink(d.aside)
 	}
 	if h := unlinkHook.Load(); h != nil {
 		(*h)(d.p, d.target)
 	}
-	return nil
+	return err
 }
 
 // removeOurLink removes p only when it's a symlink (never a file or a folder).
@@ -188,8 +195,7 @@ func SwapLinkLocked(p, oldTarget, newTarget string) error {
 	if err := expectLink(p, oldTarget); err != nil {
 		return err
 	}
-	tmp := filepath.Join(filepath.Dir(p), fmt.Sprintf("%s%d-%s", tempLinkPrefix, os.Getpid(), filepath.Base(p)))
-	_ = removeOurLink(tmp) // a crash's leftover: only ever one of our own links
+	tmp := tempName(tempLinkPrefix, p)
 	if err := os.Symlink(newTarget, tmp); err != nil {
 		return err
 	}
@@ -237,8 +243,45 @@ func expectLink(p, target string) error {
 	return nil
 }
 
+// tempName is a temp name beside p that carries when it was made and p's name:
+// "<prefix><unix nanoseconds>-<name>". The time in the name is what SweepTemps ages it by
+// (a rename keeps a link's own modification time, so that can't tell a leftover from a
+// link set aside a moment ago), and the name is how it finds p's lock.
+func tempName(prefix, p string) string {
+	return filepath.Join(filepath.Dir(p), prefix+strconv.FormatInt(nowFn().UnixNano(), 10)+"-"+filepath.Base(p))
+}
+
+// nowFn is the clock temp names are stamped with (tests move it).
+var nowFn = time.Now
+
+// parseTemp reads a temp name: when it was made, and the library name it belongs to.
+func parseTemp(name string) (time.Time, string, bool) {
+	var rest string
+	switch {
+	case strings.HasPrefix(name, tempLinkPrefix):
+		rest = name[len(tempLinkPrefix):]
+	case strings.HasPrefix(name, tempUnlinkPrefix):
+		rest = name[len(tempUnlinkPrefix):]
+	case strings.HasPrefix(name, tempXchgPrefix):
+		rest = name[len(tempXchgPrefix):]
+	default:
+		return time.Time{}, "", false
+	}
+	stamp, base, ok := strings.Cut(rest, "-")
+	if !ok || base == "" {
+		return time.Time{}, "", false
+	}
+	ns, err := strconv.ParseInt(stamp, 10, 64)
+	if err != nil {
+		return time.Time{}, "", false
+	}
+	return time.Unix(0, ns), base, true
+}
+
 // SweepTemps removes a crash's leftovers in dir: our temp links (.arrmada-link-*,
-// .arrmada-unlink-*) older than maxAge that point into a mount. Nothing else is touched.
+// .arrmada-unlink-*) made more than maxAge ago (by the time in their name) that point into
+// a mount. Each is removed under the lock of the library path it belongs to, so a link an
+// import has set aside right now is never touched. Nothing else is.
 func SweepTemps(dir string, maxAge time.Duration) int {
 	es, err := os.ReadDir(dir)
 	if err != nil {
@@ -247,19 +290,19 @@ func SweepTemps(dir string, maxAge time.Duration) int {
 	n := 0
 	for _, e := range es {
 		name := e.Name()
-		if e.Type()&fs.ModeSymlink == 0 || !(strings.HasPrefix(name, tempLinkPrefix) || strings.HasPrefix(name, tempUnlinkPrefix)) {
+		if e.Type()&fs.ModeSymlink == 0 {
+			continue
+		}
+		made, base, ok := parseTemp(name)
+		if !ok || nowFn().Sub(made) < maxAge {
 			continue
 		}
 		p := filepath.Join(dir, name)
-		fi, err := os.Lstat(p)
-		if err != nil || time.Since(fi.ModTime()) < maxAge {
-			continue
-		}
 		if _, ok := Target(p); !ok {
 			continue
 		}
-		unlock := Lock(p)
-		if removeOurLink(p) == nil {
+		unlock := Lock(filepath.Join(dir, base))
+		if _, err := os.Lstat(p); err == nil && removeOurLink(p) == nil {
 			n++
 		}
 		unlock()

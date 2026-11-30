@@ -83,27 +83,8 @@ func (s *Service) SetRoots(ctx context.Context, arrmada, torbox string) error {
 		return ErrOff
 	}
 	a, t := path.Clean(strings.TrimSpace(arrmada)), path.Clean(strings.TrimSpace(torbox))
-	if !path.IsAbs(a) || !path.IsAbs(t) || a == "/" || t == "/" {
-		return errors.New("both mount folders must be full paths, like /mnt/debrid/arrmada")
-	}
-	if overlaps(a, t) {
-		return errors.New("the two mount folders must be separate")
-	}
-	// Never a library folder, a downloads folder or the app's data folder, nor inside or
-	// around one: everything under a mount reads as TorBox's.
-	if s.Protected != nil {
-		for _, p := range s.Protected(ctx) {
-			p = strings.TrimSpace(p)
-			if p == "" {
-				continue
-			}
-			p = path.Clean(strings.ReplaceAll(p, "\\", "/"))
-			for _, m := range []string{a, t} {
-				if overlaps(m, p) {
-					return fmt.Errorf("a mount folder can't be %s or inside or around it: it's one of Arrmada's library, downloads or data folders", p)
-				}
-			}
-		}
+	if err := s.validateRoots(ctx, a, t); err != nil {
+		return err
 	}
 	if err := s.Settings.Set(ctx, KeyMountArrmada, a); err != nil {
 		return err
@@ -113,6 +94,42 @@ func (s *Service) SetRoots(ctx context.Context, arrmada, torbox string) error {
 	}
 	s.syncServing(ctx)
 	return nil
+}
+
+// validateRoots checks two mount folders: full paths, separate, and never a library
+// folder, a downloads folder or the app's data folder, nor inside or around one (everything
+// under a mount reads as TorBox's).
+func (s *Service) validateRoots(ctx context.Context, a, t string) error {
+	if !path.IsAbs(a) || !path.IsAbs(t) || a == "/" || t == "/" {
+		return errors.New("both mount folders must be full paths, like /mnt/debrid/arrmada")
+	}
+	if overlaps(a, t) {
+		return errors.New("the two mount folders must be separate")
+	}
+	if s.Protected == nil {
+		return nil
+	}
+	for _, p := range s.Protected(ctx) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		p = path.Clean(strings.ReplaceAll(p, "\\", "/"))
+		for _, m := range []string{a, t} {
+			if overlaps(m, p) {
+				return fmt.Errorf("the TorBox mount folder %s overlaps %s, one of Arrmada's library, downloads or data folders: change one of them", m, p)
+			}
+		}
+	}
+	return nil
+}
+
+// CheckRoots checks the mount folders in use (the defaults included) against the library,
+// downloads and data folders as they are now. A problem is flagged (the Debrid card shows
+// it, the log says it), never acted on: serving goes on as it was.
+func (s *Service) CheckRoots(ctx context.Context) error {
+	r := s.Roots(ctx)
+	return s.validateRoots(ctx, path.Clean(r.Arrmada), path.Clean(r.TorBox))
 }
 
 // overlaps reports whether a and b are the same folder or one is inside the other.
@@ -159,6 +176,9 @@ func (s *Service) syncServing(ctx context.Context) {
 		return
 	}
 	s.ensureMountPassword(ctx)
+	if err := s.CheckRoots(ctx); err != nil {
+		s.log().Error("debrid: "+err.Error(), "fix", "Settings → Connections → Debrid (TorBox)")
+	}
 	debridpath.Set(s.Roots(ctx))
 	debridpath.SetUnlinkHook(s.onUnlinked)
 }

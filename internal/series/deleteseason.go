@@ -79,7 +79,10 @@ func (s *Service) SeasonDeletePlan(ctx context.Context, seriesID int64, season i
 		plan.Paths = []string{}
 	}
 	for _, p := range own {
-		if fi, err := os.Stat(p); err == nil && !debridpath.IsLink(p) {
+		if debridpath.IsLink(p) {
+			continue // a TorBox link frees nothing local, and its target isn't looked at
+		}
+		if fi, err := os.Stat(p); err == nil {
 			plan.Bytes += fi.Size() // a TorBox link frees nothing local
 		}
 	}
@@ -124,8 +127,11 @@ func (s *Service) DeleteSeasonFiles(ctx context.Context, seriesID int64, season 
 			subs = library.Sidecars(video)
 		}
 		size := int64(0)
-		if fi, err := os.Stat(video); err == nil {
-			size = fi.Size()
+		// A TorBox link frees nothing local, and its target isn't looked at.
+		if !debridpath.IsLink(video) {
+			if fi, err := os.Stat(video); err == nil {
+				size = fi.Size()
+			}
 		}
 		if _, err := library.RemoveToBin(bin, video); err != nil {
 			sum.Failed = append(sum.Failed, filepath.Base(video))

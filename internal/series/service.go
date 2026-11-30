@@ -1645,8 +1645,11 @@ func (s *Service) Delete(ctx context.Context, id int64, deleteFiles bool) (Delet
 	for _, video := range plan.Paths {
 		subs := library.Sidecars(video)
 		size := int64(0)
-		if fi, err := os.Stat(video); err == nil && !debridpath.IsLink(video) {
-			size = fi.Size() // a TorBox link frees nothing local
+		// A TorBox link frees nothing local, and its target isn't looked at.
+		if !debridpath.IsLink(video) {
+			if fi, err := os.Stat(video); err == nil {
+				size = fi.Size()
+			}
 		}
 		if _, err := library.RemoveToBin(bin, video); err != nil {
 			sum.Failed = append(sum.Failed, filepath.Base(video))

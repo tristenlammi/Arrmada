@@ -2,6 +2,7 @@ import { test, expect } from "./mockApi";
 import { dashboard } from "./fixtures/media";
 import * as debrid from "./fixtures/debrid";
 import { personas } from "./fixtures/users";
+import { status } from "./fixtures/system";
 
 // Debrid serving (Phase 2): the mount login on the Debrid card, fetched only when asked
 // for, and the dashboard's "served from TorBox" line, which is never local disk space.
@@ -41,5 +42,34 @@ test.describe("dashboard", () => {
     await expect(page.getByText("Storage").first()).toBeVisible();
     await api.quiet();
     await expect(page.getByText(/Served from TorBox/)).toHaveCount(0);
+  });
+});
+
+test.describe("admin, on, with trouble", () => {
+  test.use({ persona: "admin" });
+
+  test("the card lists TorBox removals that failed and a mount folder that overlaps", async ({ page }) => {
+    await page.route("**/api/v1/status", (route) =>
+      route.fulfill({ contentType: "application/json", body: JSON.stringify({ ...status(personas.admin), debrid: "on" }) }));
+    await page.route("**/api/v1/debrid", (route) =>
+      route.request().method() === "GET"
+        ? route.fulfill({
+            contentType: "application/json",
+            body: JSON.stringify({
+              ...debrid.statusOn,
+              mount_problem: "the TorBox mount folder /media overlaps /media/movies",
+              cleanup_failures: [
+                { torrent_id: "888", name: "Stuck Item", attempts: 2, error: "TorBox is down", at: 1_790_000_000 },
+                { torrent_id: "999", name: "Given Up", attempts: 5, error: "TorBox is down", at: 1_790_000_100, dropped: true },
+              ],
+            }),
+          })
+        : route.fallback());
+    await page.goto("/settings/connections#debrid");
+    const card = page.locator("#debrid");
+    await expect(card.getByText(/overlaps \/media\/movies/)).toBeVisible();
+    const failures = card.getByRole("alert", { name: "TorBox removals that failed" });
+    await expect(failures).toContainText("Stuck Item: TorBox is down. Tried 2 times");
+    await expect(failures).toContainText("Given Up: TorBox is down. Arrmada stopped trying");
   });
 });

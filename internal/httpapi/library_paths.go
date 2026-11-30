@@ -340,6 +340,7 @@ func (a *api) handleSetLibraryPaths(w http.ResponseWriter, r *http.Request) {
 			})})
 	}
 	a.recheckHealth(r, "library", "recycle.drive")
+	a.recheckDebridRoots(r)
 	a.handleGetLibraryPaths(w, r)
 }
 

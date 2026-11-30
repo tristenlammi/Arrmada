@@ -291,3 +291,15 @@ func (a *api) debridAnswer(w http.ResponseWriter, out any, err error) {
 		a.writeError(w, http.StatusBadGateway, err.Error())
 	}
 }
+
+// recheckDebridRoots checks the TorBox mount folders against the library folders after
+// they changed: an overlap is logged and shown on the Debrid card (never acted on). Off,
+// nothing is read.
+func (a *api) recheckDebridRoots(r *http.Request) {
+	if !a.debridState(r.Context()).Active() {
+		return
+	}
+	if err := a.deps.Debrid.CheckRoots(r.Context()); err != nil {
+		a.deps.Log.Error("debrid: "+err.Error(), "fix", "Settings → Connections → Debrid (TorBox)")
+	}
+}

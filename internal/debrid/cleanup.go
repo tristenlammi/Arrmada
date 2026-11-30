@@ -3,7 +3,10 @@ package debrid
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"sort"
+	"strconv"
 	"time"
 
 	"github.com/tristenlammi/arrmada/internal/safego"
@@ -12,10 +15,43 @@ import (
 // Tidying up after a debrid link is deleted (debridpath's unlink hook): the films and
 // episodes recorded at that path become local again (with no file, which the delete itself
 // records), a TorBox file nothing uses is forgotten, and its item is removed from the
-// TorBox account once none of its files is used. The account call runs in the background,
-// never inside the request that deleted the link; until it succeeds the item's row stays
-// (so the switch can't be turned Off with an item still in the account) and the next
-// repoint sweep tries again (pruneOrphans).
+// TorBox account once none of its files is used.
+//
+// An item's removal goes: 'ok' -> 'deleting' (marked under cleanupMu, so LinkFile refuses
+// it from then on) -> the TorBox call, in the background and without the lock -> 'deleted'
+// once TorBox confirms or says it hasn't got it. A 'deleted' row is a tombstone for a day,
+// so a LinkFile holding that torrent id from just before can't record it as if it were
+// still in the account. A removal that keeps failing is retried by every repoint sweep, and
+// after MaxDeleteAttempts (or as soon as the account's list no longer has it) the row is
+// dropped anyway; the Debrid card lists those failures so the admin can remove the item on
+// torbox.app.
+
+// Item statuses besides the 'ok' | 'missing' | 'lost' of the schema.
+const (
+	itemDeleting = "deleting"
+	itemDeleted  = "deleted"
+)
+
+// MaxDeleteAttempts is how many failed removals of an item it takes to stop tracking it.
+const MaxDeleteAttempts = 5
+
+// keyCleanup holds removals that failed (JSON, no secrets).
+const keyCleanup = "debrid.cleanup_failures"
+
+// ErrItemRemoved is a link to a TorBox item Arrmada is removing (or just removed) from the
+// account: add it to the account again first.
+var ErrItemRemoved = errors.New("that TorBox item is being removed from the account; add it again first")
+
+// CleanupFailure is a TorBox item Arrmada couldn't remove from the account.
+type CleanupFailure struct {
+	TorrentID string `json:"torrent_id"`
+	Name      string `json:"name"`
+	Attempts  int    `json:"attempts"`
+	Error     string `json:"error"`
+	At        int64  `json:"at"` // unix seconds of the last try
+	// Dropped: Arrmada stopped tracking it (too many tries); it may still be in the account.
+	Dropped bool `json:"dropped,omitempty"`
+}
 
 // onUnlinked hears that the debrid link at libPath was deleted for good.
 func (s *Service) onUnlinked(libPath, _ string) {
@@ -28,6 +64,8 @@ func (s *Service) onUnlinked(libPath, _ string) {
 }
 
 func (s *Service) forgetLink(ctx context.Context, libPath string) error {
+	s.cleanupMu.Lock()
+	defer s.cleanupMu.Unlock()
 	refs := []struct{ table, col string }{{"movies", "movie_file_path"}, {"movie_versions", "file_path"}, {"episodes", "file_path"}}
 	fileIDs := map[int64]bool{}
 	for _, r := range refs {
@@ -47,7 +85,7 @@ func (s *Service) forgetLink(ctx context.Context, libPath string) error {
 		}
 	}
 	for id := range fileIDs {
-		if err := s.dropUnusedFile(ctx, id); err != nil {
+		if err := s.dropUnusedFileLocked(ctx, id); err != nil {
 			return err
 		}
 	}
@@ -64,9 +102,10 @@ func (s *Service) fileInUse(ctx context.Context, id int64) (bool, error) {
 	return n > 0, err
 }
 
-// dropUnusedFile forgets a debrid file nothing uses, and queues its item's removal from the
-// TorBox account once none of the item's files is used.
-func (s *Service) dropUnusedFile(ctx context.Context, id int64) error {
+// dropUnusedFileLocked forgets a debrid file nothing uses and, once its item has no files
+// left, marks the item 'deleting' and queues its removal. The caller holds cleanupMu, which
+// LinkFile's record also takes, so a link can't be recorded between the check and the mark.
+func (s *Service) dropUnusedFileLocked(ctx context.Context, id int64) error {
 	used, err := s.fileInUse(ctx, id)
 	if err != nil || used {
 		return err
@@ -82,46 +121,151 @@ func (s *Service) dropUnusedFile(ctx context.Context, id int64) error {
 	if _, err := s.DB.ExecContext(ctx, `DELETE FROM debrid_files WHERE id = ?`, id); err != nil {
 		return err
 	}
-	s.queueItemDelete(itemID)
+	return s.markForDeleteLocked(ctx, itemID)
+}
+
+// markForDeleteLocked marks an item with no files 'deleting' and queues its removal.
+func (s *Service) markForDeleteLocked(ctx context.Context, itemID int64) error {
+	res, err := s.DB.ExecContext(ctx, `UPDATE debrid_items SET status = ? WHERE id = ? AND status <> ?
+		AND NOT EXISTS (SELECT 1 FROM debrid_files WHERE item_id = ?)`, itemDeleting, itemID, itemDeleted, itemID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		s.queueItemDelete(itemID)
+	}
 	return nil
 }
 
 // queueItemDelete removes item row itemID's torrent from the TorBox account in the
-// background, then its row, but only while it still has no files (a new link to it in
-// between keeps it). A failure leaves the row for the next try.
+// background.
 func (s *Service) queueItemDelete(itemID int64) {
 	s.cleanupWG.Add(1)
 	go func() {
 		defer s.cleanupWG.Done()
-		_ = safego.Call(s.log(), "debrid: remove an unused TorBox item", func() error {
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-			defer cancel()
-			s.cleanupMu.Lock() // one at a time, so a relink can't race the row's removal
-			defer s.cleanupMu.Unlock()
-			var remote string
-			var left int
-			if err := s.DB.QueryRowContext(ctx, `SELECT remote_id, (SELECT COUNT(*) FROM debrid_files WHERE item_id = ?) FROM debrid_items WHERE id = ?`, itemID, itemID).Scan(&remote, &left); err != nil || left > 0 {
-				return nil // gone already, or used again
-			}
-			if remote != "" && s.Provider != nil {
-				if err := s.Provider.Delete(ctx, remote); err != nil {
-					s.log().Warn("debrid: couldn't remove an unused item from the TorBox account; trying again later", "torrent_id", remote, "err", err)
-					return nil
-				}
-				s.log().Info("debrid: removed an item no file uses from the TorBox account", "torrent_id", remote)
-			}
-			_, err := s.DB.ExecContext(ctx, `DELETE FROM debrid_items WHERE id = ? AND NOT EXISTS (SELECT 1 FROM debrid_files WHERE item_id = ?)`, itemID, itemID)
-			return err
-		})
+		_ = safego.Call(s.log(), "debrid: remove an unused TorBox item", func() error { return s.deleteItem(itemID) })
 	}()
+}
+
+// deleteItem is one removal attempt. The lock is held only to read and write the row,
+// never across the call to TorBox.
+func (s *Service) deleteItem(itemID int64) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	s.cleanupMu.Lock()
+	var remote, name, status string
+	var left int
+	err := s.DB.QueryRowContext(ctx, `SELECT remote_id, name, status, (SELECT COUNT(*) FROM debrid_files WHERE item_id = ?) FROM debrid_items WHERE id = ?`,
+		itemID, itemID).Scan(&remote, &name, &status, &left)
+	if err != nil || status != itemDeleting || left > 0 {
+		s.cleanupMu.Unlock()
+		return nil // gone, done, or used again
+	}
+	s.cleanupMu.Unlock()
+
+	var derr error
+	if remote != "" && s.Provider != nil {
+		derr = s.Provider.Delete(ctx, remote)
+		if derr != nil && s.notInAccount(ctx, remote) {
+			derr = nil // it isn't in the account anyway
+		}
+	}
+
+	s.cleanupMu.Lock()
+	defer s.cleanupMu.Unlock()
+	now := s.now().Unix()
+	if derr == nil {
+		s.log().Info("debrid: removed an item no file uses from the TorBox account", "torrent_id", remote)
+		s.setFailure(ctx, itemID, nil)
+		_, err := s.DB.ExecContext(ctx, `UPDATE debrid_items SET status = ?, last_seen_at = ? WHERE id = ? AND status = ?`, itemDeleted, now, itemID, itemDeleting)
+		return err
+	}
+	f := s.failure(ctx, itemID)
+	f.TorrentID, f.Name, f.Error, f.At = remote, name, derr.Error(), now
+	f.Attempts++
+	if f.Attempts >= MaxDeleteAttempts {
+		f.Dropped = true
+		_, _ = s.DB.ExecContext(ctx, `UPDATE debrid_items SET status = ?, last_seen_at = ? WHERE id = ? AND status = ?`, itemDeleted, now, itemID, itemDeleting)
+		s.log().Warn("debrid: gave up removing an item from the TorBox account; remove it on torbox.app", "torrent_id", remote, "attempts", f.Attempts, "err", derr)
+	} else {
+		s.log().Warn("debrid: couldn't remove an unused item from the TorBox account; trying again later", "torrent_id", remote, "attempts", f.Attempts, "err", derr)
+	}
+	s.setFailure(ctx, itemID, &f)
+	return nil
+}
+
+// notInAccount reports whether the account's list (one call) doesn't have torrent remote.
+// An error reading the list says nothing: false.
+func (s *Service) notInAccount(ctx context.Context, remote string) bool {
+	items, err := s.Provider.List(ctx)
+	if err != nil {
+		return false
+	}
+	for _, it := range items {
+		if it.ID == remote {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Service) failures(ctx context.Context) map[string]CleanupFailure {
+	out := map[string]CleanupFailure{}
+	if s.Settings == nil {
+		return out
+	}
+	if raw := s.Settings.Get(ctx, keyCleanup, ""); raw != "" {
+		_ = json.Unmarshal([]byte(raw), &out)
+	}
+	return out
+}
+
+func (s *Service) failure(ctx context.Context, itemID int64) CleanupFailure {
+	return s.failures(ctx)[strconv.FormatInt(itemID, 10)]
+}
+
+// setFailure records (or, with nil, clears) an item's failed removals.
+func (s *Service) setFailure(ctx context.Context, itemID int64, f *CleanupFailure) {
+	m := s.failures(ctx)
+	k := strconv.FormatInt(itemID, 10)
+	if f == nil {
+		if _, ok := m[k]; !ok {
+			return
+		}
+		delete(m, k)
+	} else {
+		m[k] = *f
+	}
+	raw := ""
+	if len(m) > 0 {
+		b, _ := json.Marshal(m)
+		raw = string(b)
+	}
+	if err := s.Settings.Set(ctx, keyCleanup, raw); err != nil {
+		s.log().Warn("debrid: couldn't save a failed removal", "err", err)
+	}
+}
+
+// CleanupFailures is the failed removals for the Debrid card, newest first.
+func (s *Service) CleanupFailures(ctx context.Context) []CleanupFailure {
+	m := s.failures(ctx)
+	out := make([]CleanupFailure, 0, len(m))
+	for _, f := range m {
+		out = append(out, f)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].At > out[j].At })
+	return out
 }
 
 // WaitCleanup waits for queued TorBox removals (tests, shutdown).
 func (s *Service) WaitCleanup() { s.cleanupWG.Wait() }
 
 // pruneOrphans forgets TorBox files no film or episode uses (a title deleted while its
-// link wasn't at its recorded path) and queues the removal of items with no files left.
+// link wasn't at its recorded path), retries removals of items with no files left, and
+// clears day-old tombstones.
 func (s *Service) pruneOrphans(ctx context.Context) {
+	s.cleanupMu.Lock()
+	defer s.cleanupMu.Unlock()
 	rows, err := s.DB.QueryContext(ctx, `SELECT f.id FROM debrid_files f WHERE
 		NOT EXISTS (SELECT 1 FROM movies WHERE source = 'debrid' AND debrid_file_id = f.id) AND
 		NOT EXISTS (SELECT 1 FROM movie_versions WHERE source = 'debrid' AND debrid_file_id = f.id) AND
@@ -138,25 +282,34 @@ func (s *Service) pruneOrphans(ctx context.Context) {
 	}
 	rows.Close()
 	for _, id := range ids {
-		if err := s.dropUnusedFile(ctx, id); err != nil {
+		if err := s.dropUnusedFileLocked(ctx, id); err != nil {
 			s.log().Warn("debrid: couldn't forget an unused TorBox file", "err", err)
 		}
 	}
-	irows, err := s.DB.QueryContext(ctx, `SELECT id FROM debrid_items i WHERE NOT EXISTS (SELECT 1 FROM debrid_files WHERE item_id = i.id)`)
+	irows, err := s.DB.QueryContext(ctx, `SELECT id, status FROM debrid_items i WHERE status <> ? AND NOT EXISTS (SELECT 1 FROM debrid_files WHERE item_id = i.id)`, itemDeleted)
 	if err != nil {
 		return
 	}
-	var items []int64
+	type it struct {
+		id     int64
+		status string
+	}
+	var items []it
 	for irows.Next() {
-		var id int64
-		if irows.Scan(&id) == nil {
-			items = append(items, id)
+		var x it
+		if irows.Scan(&x.id, &x.status) == nil {
+			items = append(items, x)
 		}
 	}
 	irows.Close()
-	for _, id := range items {
-		s.queueItemDelete(id)
+	for _, x := range items {
+		if x.status == itemDeleting {
+			s.queueItemDelete(x.id) // a retry
+		} else if err := s.markForDeleteLocked(ctx, x.id); err != nil {
+			s.log().Warn("debrid: couldn't queue an unused TorBox item's removal", "err", err)
+		}
 	}
+	_, _ = s.DB.ExecContext(ctx, `DELETE FROM debrid_items WHERE status = ? AND last_seen_at < ?`, itemDeleted, s.now().Add(-24*time.Hour).Unix())
 	if len(ids) > 0 || len(items) > 0 {
 		s.bumpDAV()
 	}

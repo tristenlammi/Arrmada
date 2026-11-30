@@ -99,6 +99,13 @@ func (s *Service) LinkFile(ctx context.Context, req LinkRequest) (LinkResult, er
 		return res, fmt.Errorf("%w: the library path is inside a TorBox mount", ErrBadLink)
 	}
 
+	// Where the link will point, decided before taking the lock: looking at TorBox's mount
+	// can be slow, and nothing else may wait on the path for it.
+	target := filepath.Join(roots.Arrmada, filepath.FromSlash(rel))
+	if twin, ok := torboxTwin(roots.TorBox, req.Item.Name, req.File.Name, req.File.Size); ok {
+		target = twin // TorBox's WebDAV already lists it: no need to depend on Arrmada at all
+	}
+
 	// Everything from the look at the library path to the record is done under its lock:
 	// no repoint, delete or import changes it in between (debridpath.Lock).
 	unlock := debridpath.Lock(lib)
@@ -125,11 +132,6 @@ func (s *Service) LinkFile(ctx context.Context, req LinkRequest) (LinkResult, er
 			return res, fmt.Errorf("%s: %w", filepath.Base(lib), ErrForeignLink)
 		}
 		prev = t
-	}
-
-	target := filepath.Join(roots.Arrmada, filepath.FromSlash(rel))
-	if twin, ok := torboxTwin(roots.TorBox, req.Item.Name, req.File.Name, req.File.Size); ok {
-		target = twin // TorBox's WebDAV already lists it: no need to depend on Arrmada at all
 	}
 
 	// The row must exist before anything is made.
@@ -184,8 +186,13 @@ func (s *Service) LinkFile(ctx context.Context, req LinkRequest) (LinkResult, er
 // from TorBox, returning the debrid_files id.
 func recordLink(ctx context.Context, tx *sql.Tx, table string, req LinkRequest, now int64) (int64, error) {
 	var itemRow int64
-	err := tx.QueryRowContext(ctx, `SELECT id FROM debrid_items WHERE provider = 'torbox' AND remote_id = ?`, req.Item.ID).Scan(&itemRow)
+	var status string
+	err := tx.QueryRowContext(ctx, `SELECT id, status FROM debrid_items WHERE provider = 'torbox' AND remote_id = ?`, req.Item.ID).Scan(&itemRow, &status)
 	switch {
+	case err == nil && (status == itemDeleting || status == itemDeleted):
+		// Being removed from the account (or just removed): this torrent id may be gone
+		// any moment. The caller adds it again and links the new one.
+		return 0, ErrItemRemoved
 	case err == nil:
 		_, err = tx.ExecContext(ctx, `UPDATE debrid_items SET info_hash = CASE WHEN ? <> '' THEN ? ELSE info_hash END,
 			name = CASE WHEN ? <> '' THEN ? ELSE name END, last_seen_at = ?, status = 'ok' WHERE id = ?`,

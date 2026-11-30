@@ -18,6 +18,13 @@ type serveProvider struct {
 	mu      sync.Mutex
 	deleted []string
 	linked  int
+	items   []Item // what List answers
+}
+
+func (p *serveProvider) List(context.Context) ([]Item, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]Item(nil), p.items...), nil
 }
 
 func (p *serveProvider) Link(_ context.Context, item, file string) (SecretURL, error) {
@@ -296,7 +303,7 @@ func TestDeleteRemovesLinkAndUnusedItem(t *testing.T) {
 		t.Fatalf("TorBox deletes: %v, want [600]", d)
 	}
 	var n int
-	_ = f.s.DB.QueryRow(`SELECT (SELECT COUNT(*) FROM debrid_items) + (SELECT COUNT(*) FROM debrid_files)`).Scan(&n)
+	_ = f.s.DB.QueryRow(`SELECT (SELECT COUNT(*) FROM debrid_items WHERE status <> 'deleted') + (SELECT COUNT(*) FROM debrid_files)`).Scan(&n)
 	if n != 0 {
 		t.Errorf("%d debrid rows left", n)
 	}
