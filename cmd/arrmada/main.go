@@ -1562,7 +1562,7 @@ func main() {
 		DB: st.DB(), Settings: settingsSvc, Keys: keyStore,
 		Provider: torbox.New(keyStore.Func(debrid.KeyID)),
 		ForKey:   func(key string) debrid.Provider { return torbox.NewWithKey(key) },
-		Log:      modLog(log, "debrid"),
+		Log:      modLog(log, "download"), // under Download clients; a module tag of its own would change the Logs filter while off
 	}
 	var debridSweepOnce sync.Once
 	registerDebridSweep := func() {
