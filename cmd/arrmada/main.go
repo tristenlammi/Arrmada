@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 
@@ -38,6 +39,8 @@ import (
 	"github.com/tristenlammi/arrmada/internal/config"
 	"github.com/tristenlammi/arrmada/internal/connstatus"
 	"github.com/tristenlammi/arrmada/internal/convert"
+	"github.com/tristenlammi/arrmada/internal/debrid"
+	"github.com/tristenlammi/arrmada/internal/debrid/torbox"
 	"github.com/tristenlammi/arrmada/internal/displaytitle"
 	"github.com/tristenlammi/arrmada/internal/download"
 	"github.com/tristenlammi/arrmada/internal/eventbus"
@@ -1550,6 +1553,30 @@ func main() {
 		}
 		return err
 	}, scheduler.Label("Tidy the import outbox"), scheduler.Description("Removes finished import follow-ups older than a week; failed ones stay until retried."))
+	// Debrid (TorBox, docs/roadmap/DEBRID.md): off by default. Its cache sweep is only
+	// registered once it's On or Paused (here at boot when it already is, or the moment an
+	// admin turns it on), so an install that never uses it has no extra task, makes no
+	// TorBox call and reads no debrid column. The sweep only writes cache states; it never
+	// touches a file.
+	debridSvc := &debrid.Service{
+		DB: st.DB(), Settings: settingsSvc, Keys: keyStore,
+		Provider: torbox.New(keyStore.Func(debrid.KeyID)),
+		ForKey:   func(key string) debrid.Provider { return torbox.NewWithKey(key) },
+		Log:      modLog(log, "debrid"),
+	}
+	var debridSweepOnce sync.Once
+	registerDebridSweep := func() {
+		debridSweepOnce.Do(func() {
+			sched.Register("debrid-cache-sweep", time.Hour, true, debridSvc.SweepIfDue,
+				scheduler.Label("Check the library against TorBox"),
+				scheduler.Description("Once a day, asks TorBox which of the torrents your films and episodes came from it has cached, and marks the files it holds exactly. Information only: it never downloads, links or deletes anything. Does nothing while TorBox is switched off."))
+		})
+	}
+	debridSvc.OnActive = registerDebridSweep
+	if debridSvc.Active(context.Background()) {
+		registerDebridSweep()
+	}
+
 	// The scheduler starts last: every task above, and the import sweeps in particular,
 	// must only run once the outbox has its consumers.
 	sched.Start(runCtx)
@@ -1663,6 +1690,7 @@ func main() {
 		Jellyfin:     media.Jellyfin,
 		JellyfinScan: media.JellyfinScan,
 		MediaServers: media.Registry,
+		Debrid:       debridSvc,
 		HomeServer:   homeServer(authSvc), // whose Watch link a person sees first
 		// Everything else reads the folders live; the bundled qBittorrent's default save
 		// path is the one thing that has to be told. Same retries as at boot — the client

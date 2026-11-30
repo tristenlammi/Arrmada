@@ -1,6 +1,6 @@
 # Debrid (TorBox) as an optional second source
 
-Status: design, not started (2026-11-30). Based on `main` (highest migration 0356). Feasibility was tested in a separate spike (`C:\Projects\PlexStremio`: README "Live TorBox results" and "TorBox slot test", `analysis/tv-cache.csv`).
+Status: Phases 0 and 1 built on `feat/debrid` (2026-11-30); the rest is design. Based on `main` (highest migration 0356). Feasibility was tested in a separate spike (`C:\Projects\PlexStremio`: README "Live TorBox results" and "TorBox slot test", `analysis/tv-cache.csv`).
 
 **Optional, off by default.** With the switch off Arrmada behaves exactly as today: no TorBox calls, no extra UI, no extra columns read. Turning it on adds a second place a file can come from; turning it off again never touches a local file.
 
@@ -119,14 +119,14 @@ Requirement: **a debrid-backed title must keep playing when Arrmada is down.** T
 ## Tasks
 
 Phase 0: switch and client
-- [ ] Setting `debrid.enabled` + states (Off/On/Paused) + connection check (`user/me`, plan shown, free plan refused).
-- [ ] `internal/debrid` interface, TorBox client (rate limit, batching, secret handling, redaction tests).
-- [ ] Migration `0357_debrid` (tables, columns with local/unchecked defaults).
-- [ ] Settings card; everything else hidden while off (UI tests both ways).
+- [x] Setting `debrid.enabled` + states (Off/On/Paused) + connection check (`user/me`, plan shown, free plan refused).
+- [x] `internal/debrid` interface, TorBox client (rate limit, batching, secret handling, redaction tests).
+- [x] Migration `0357_debrid` (tables, columns with local/unchecked defaults).
+- [x] Settings card; everything else hidden while off (UI tests both ways).
 
 Phase 1: indicator (read-only, safe to ship alone)
-- [ ] Cache sweep (exact by `imports.download_hash`), per-title on-demand check incl. equivalents.
-- [ ] Badges, "cached on TorBox" filter, "space offloadable" total.
+- [x] Cache sweep (exact by `imports.download_hash`), per-title on-demand check. **Equivalents deferred** (see "As built" below).
+- [x] Badges, "cached on TorBox" filter, "space offloadable" total.
 
 Phase 2: serving
 - [ ] `internal/debrid/dav` (Arrmada's WebDAV over `requestdl`), symlink creation, repoint sweep.
@@ -149,6 +149,16 @@ Phase 5: keeper
 
 Verification
 - [ ] End to end against a real TorBox account with Big Buck Bunny / Sintel (legal test media) plus a synthetic library: request → cached link → play in Plex and Jellyfin; Delete (Locally) → play; delete the item in TorBox → keeper restores; switch off both ways; Arrmada stopped → steady-state links still play.
+
+## As built (Phases 0 and 1)
+- **The switch** is the setting `debrid.enabled` holding `off` | `on` | `paused` (not a bool, since there are three states; anything else reads as off). On and Paused need a saved key that passes the connection check at that moment. Off is refused while any file has `source = 'debrid'` (none can yet; the bring-back-or-drop choice is Phase 5).
+- **The key** is a hidden entry in `internal/apikeys` (`apikey:torbox`, no install-time env var), set only from the Debrid card. It's checked before it's saved, so a typo or a free plan never replaces a working key, and it can only be removed while Off.
+- **Connection check:** `user/me` → `plan` (0 free, 1 Essential, 2 Pro, 3 Standard), `additional_concurrent_slots`, `premium_expires_at`. Slots and permanent storage are derived from the plan number (Essential 3 / 300 GB, Standard 5 / 500 GB, Pro 10 / 1 TB) plus the extra slots. The live field list is still to be confirmed (see the Phase 0/1 report).
+- **Nothing is scheduled while Off.** The daily sweep task (`debrid-cache-sweep`, hourly tick, runs when the last sweep is 23 h old) is registered at boot only when the switch is already On or Paused, or the moment an admin turns it on. `/status` carries `debrid` only for staff and only while On or Paused, so with it Off the payload is unchanged.
+- **Migration 0357** also puts the four columns on `movies` (a film's default track is the movie row, as with `lang_escaped`). `cache_checked_at` is unix seconds, 0 = never.
+- **Exact, as built.** A file's candidate torrents are the import recorded at its path, the imports and grabs recorded for that film track, and for an episode the series' imported grabs whose release covers its season. The cache check asks for the cached torrents' file lists (`list_files=true`), and a file is `exact` only when a cached candidate holds a file of exactly the local file's size; when TorBox lists no files, only the import recorded at the file's own path counts. This keeps a Converted or hand-replaced file from reading as exact. Files with candidates but no match are `none`; **files with no recorded torrent stay `''` with `cache_checked_at = 0`** (they can never be exact; the sweep summary counts them as "no recorded torrent"). A failed check writes nothing.
+- **Equivalents (🟡) are not built.** Finding them means running indexer searches per title and resolving each candidate release to an info hash (many indexers give only a .torrent link). Deferred to its own step; `equivalent` stays reserved in the schema.
+- **Routes:** `GET/PUT /api/v1/debrid`, `PUT/DELETE /api/v1/debrid/key`, `POST /api/v1/debrid/test`, `POST /api/v1/debrid/sweep` (admin); `GET /api/v1/debrid/movies|series[/{id}]`, `POST /api/v1/debrid/movies|series/{id}/check` (staff; 404 while Off).
 
 ## Decisions (2026-11-30)
 - **Arrmada never deletes local files because of debrid.** Freeing disk is the admin's choice, title by title, via **Delete (Locally)**, offered only on `exact` matches. No bulk offload job and no offload retention setting.

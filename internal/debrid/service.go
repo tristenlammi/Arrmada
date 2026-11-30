@@ -1,0 +1,231 @@
+package debrid
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
+	"time"
+)
+
+// SettingStore is the settings persistence (settings.Service).
+type SettingStore interface {
+	Get(ctx context.Context, key, def string) string
+	Set(ctx context.Context, key, value string) error
+}
+
+// KeyStore is where provider credentials live (apikeys.Store).
+type KeyStore interface {
+	Value(ctx context.Context, id string) string
+	Set(ctx context.Context, id, value string) error
+	Clear(ctx context.Context, id string) error
+}
+
+// Settings keys besides the switch. Both hold no secrets.
+const (
+	keyAccount   = "debrid.account"    // the last connection check (JSON)
+	keyLastSweep = "debrid.last_sweep" // the last library cache sweep (JSON)
+)
+
+// Service is the debrid switch, the connection check and the cache indicator.
+type Service struct {
+	DB       *sql.DB
+	Settings SettingStore
+	Keys     KeyStore
+	// Provider is the one client for the saved key (one rate limiter for every call).
+	Provider Provider
+	// ForKey makes a provider for a key typed but not saved, for the connection check.
+	ForKey func(key string) Provider
+	Log    *slog.Logger
+	// OnActive runs after the switch goes from Off to On or Paused (main registers the
+	// sweep then; nothing is scheduled while it stays Off).
+	OnActive func()
+	// Now is the clock (tests pin it).
+	Now func() time.Time
+
+	sweepMu sync.Mutex // one sweep or title check writes at a time
+}
+
+func (s *Service) now() time.Time {
+	if s.Now != nil {
+		return s.Now()
+	}
+	return time.Now()
+}
+
+func (s *Service) log() *slog.Logger {
+	if s.Log != nil {
+		return s.Log
+	}
+	return slog.Default()
+}
+
+// State is the switch as saved.
+func (s *Service) State(ctx context.Context) State {
+	if s == nil || s.Settings == nil {
+		return StateOff
+	}
+	return ParseState(s.Settings.Get(ctx, KeyState, ""))
+}
+
+// Active reports whether the switch is On or Paused.
+func (s *Service) Active(ctx context.Context) bool { return s.State(ctx).Active() }
+
+// KeySet reports whether a TorBox key is saved.
+func (s *Service) KeySet(ctx context.Context) bool {
+	return s.Keys != nil && s.Keys.Value(ctx, KeyID) != ""
+}
+
+// CheckResult is the last connection check, as Settings shows it.
+type CheckResult struct {
+	OK      bool     `json:"ok"`
+	Account *Account `json:"account,omitempty"`
+	Error   string   `json:"error,omitempty"`
+	At      int64    `json:"at"` // unix seconds
+}
+
+// Status is the Settings card's view. It never carries the key.
+type Status struct {
+	State     State        `json:"state"`
+	KeySet    bool         `json:"key_set"`
+	Check     *CheckResult `json:"check,omitempty"`
+	LastSweep *SweepReport `json:"last_sweep,omitempty"`
+}
+
+// Status reads the card's state.
+func (s *Service) Status(ctx context.Context) Status {
+	st := Status{State: s.State(ctx), KeySet: s.KeySet(ctx)}
+	if raw := s.Settings.Get(ctx, keyAccount, ""); raw != "" {
+		var c CheckResult
+		if json.Unmarshal([]byte(raw), &c) == nil {
+			st.Check = &c
+		}
+	}
+	st.LastSweep = s.lastSweep(ctx)
+	return st
+}
+
+// Check runs the connection check (user/me) with the saved key, or with candidate when
+// it isn't empty. A free plan fails it: TorBox gives free accounts no API. A check of
+// the saved key is remembered for the card; a candidate's is not.
+func (s *Service) Check(ctx context.Context, candidate string) (CheckResult, error) {
+	candidate = strings.TrimSpace(candidate)
+	var p Provider
+	switch {
+	case candidate != "":
+		if s.ForKey == nil {
+			return CheckResult{}, errors.New("a typed key can't be tested here")
+		}
+		p = s.ForKey(candidate)
+	case !s.KeySet(ctx):
+		return CheckResult{}, ErrNoKey
+	default:
+		p = s.Provider
+	}
+	res := CheckResult{At: s.now().Unix()}
+	a, err := p.Account(ctx)
+	switch {
+	case err != nil:
+		res.Error = err.Error()
+	case !a.Paid:
+		res.Account, res.Error = &a, ErrFreePlan.Error()
+	default:
+		res.Account, res.OK = &a, true
+	}
+	if candidate == "" {
+		if b, jerr := json.Marshal(res); jerr == nil {
+			if serr := s.Settings.Set(ctx, keyAccount, string(b)); serr != nil {
+				s.log().Warn("debrid: couldn't save the connection check", "err", serr)
+			}
+		}
+	}
+	return res, nil
+}
+
+// SetKey saves the TorBox key. It's checked first: a key TorBox refuses, or a free
+// plan's, isn't saved, so a typo can't replace a working key.
+func (s *Service) SetKey(ctx context.Context, key string) (CheckResult, error) {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return CheckResult{}, errors.New("enter the API key")
+	}
+	res, err := s.Check(ctx, key)
+	if err != nil {
+		return res, err
+	}
+	if !res.OK {
+		return res, nil
+	}
+	if err := s.Keys.Set(ctx, KeyID, key); err != nil {
+		return res, fmt.Errorf("save the key: %w", err)
+	}
+	if b, jerr := json.Marshal(res); jerr == nil {
+		_ = s.Settings.Set(ctx, keyAccount, string(b))
+	}
+	return res, nil
+}
+
+// ClearKey removes the saved key. Only while Off: with it on, the sweep and (later) the
+// keeper would lose their account mid-run.
+func (s *Service) ClearKey(ctx context.Context) error {
+	if s.Active(ctx) {
+		return ErrKeyInUse
+	}
+	if err := s.Keys.Clear(ctx, KeyID); err != nil {
+		return err
+	}
+	return s.Settings.Set(ctx, keyAccount, "")
+}
+
+// SetState moves the switch. On and Paused need a saved key that passes the connection
+// check now. Off never touches a file; while any file is served from TorBox it is
+// refused, because the bring-back-or-drop choice isn't built yet (Phase 5).
+func (s *Service) SetState(ctx context.Context, to State) (CheckResult, error) {
+	from := s.State(ctx)
+	var res CheckResult
+	switch to {
+	case StateOn, StatePaused:
+		r, err := s.Check(ctx, "")
+		if err != nil {
+			return r, err
+		}
+		if !r.OK {
+			return r, errors.New("TorBox stays off: " + r.Error)
+		}
+		res = r
+	case StateOff:
+		if from.Active() {
+			n, err := s.servedFiles(ctx)
+			if err != nil {
+				return res, err
+			}
+			if n > 0 {
+				return res, ErrHasServing
+			}
+		}
+	default:
+		return res, ErrBadState
+	}
+	if err := s.Settings.Set(ctx, KeyState, string(to)); err != nil {
+		return res, err
+	}
+	if !from.Active() && to.Active() && s.OnActive != nil {
+		s.OnActive()
+	}
+	s.log().Info("debrid: switch changed", "from", string(from), "to", string(to))
+	return res, nil
+}
+
+// servedFiles counts films and episodes served from TorBox (source = 'debrid').
+func (s *Service) servedFiles(ctx context.Context) (int, error) {
+	var n int
+	err := s.DB.QueryRowContext(ctx, `SELECT
+		(SELECT COUNT(*) FROM movies WHERE source = 'debrid') +
+		(SELECT COUNT(*) FROM movie_versions WHERE source = 'debrid') +
+		(SELECT COUNT(*) FROM episodes WHERE source = 'debrid')`).Scan(&n)
+	return n, err
+}

@@ -2,6 +2,7 @@ import { Suspense, lazy, useCallback, useEffect, useId, useRef, useState, type R
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { PageHeader } from "../components/PageHeader";
 import { CastRow } from "../components/CastRow";
+import { DebridPanel } from "../components/DebridPanel";
 import { releaseFacts, shownOverview, shownTitle } from "../lib/displayTitle";
 import { formatReleaseDay } from "../lib/format";
 import { availabilityWait } from "../lib/movieAvailability";
@@ -236,6 +237,7 @@ export function MovieDetail() {
       <Page className="pb-10">
         {movie.download && <DownloadBar dl={movie.download} />}
         <VersionsArea movie={movie} onChange={load} flash={say} />
+        <DebridPanel kind="movie" id={movie.id} />
         <CastRow cast={movie.extra?.cast} />
         <BlocklistPanel movieId={movie.id} refreshKey={`${movie.has_file}:${activity}`} />
         <HistoryPanel movieId={movie.id} refreshKey={`${movie.has_file}:${activity}`} />

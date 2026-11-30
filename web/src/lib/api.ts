@@ -34,6 +34,8 @@ export interface Status {
   jellyfin_server_kind?: string;
   /** Whether TMDB browsing works (a key is set). Sent to signed-in callers only. */
   metadata_ready?: boolean;
+  /** Debrid (TorBox) while it's on or paused; absent when off. Staff only. */
+  debrid?: "on" | "paused";
 }
 
 export interface Health {

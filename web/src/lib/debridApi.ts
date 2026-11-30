@@ -1,0 +1,118 @@
+import { req } from "./api";
+
+// Debrid (TorBox), docs/roadmap/DEBRID.md. Off by default: while it's off the only call
+// any page makes is the Settings card's GET /debrid (admins, on Connections). Every other
+// call here is made only once /status says it's on or paused.
+
+export type DebridState = "off" | "on" | "paused";
+
+export interface DebridAccount {
+  plan: number;
+  plan_name: string;
+  paid: boolean;
+  slots: number;
+  /** Permanent storage (AirLock) in bytes; 0 when unknown. */
+  permanent_bytes: number;
+  expires_at?: string;
+}
+
+export interface DebridCheck {
+  ok: boolean;
+  account?: DebridAccount;
+  error?: string;
+  /** Unix seconds. */
+  at: number;
+}
+
+export interface DebridSweep {
+  at: number;
+  files: number;
+  exact: number;
+  none: number;
+  no_hash: number;
+  hashes: number;
+  cached: number;
+  exact_bytes: number;
+}
+
+/** The Settings card. Never the key: only whether one is saved. */
+export interface DebridStatus {
+  state: DebridState;
+  key_set: boolean;
+  check?: DebridCheck;
+  last_sweep?: DebridSweep;
+}
+
+export interface DebridTitle {
+  files: number;
+  exact: number;
+  none: number;
+  exact_bytes: number;
+}
+
+/** A library list's indicator: per title id. */
+export interface DebridLibrary {
+  titles: Record<string, DebridTitle>;
+  exact_bytes: number;
+  last_sweep?: DebridSweep;
+}
+
+/** "exact" | "equivalent" | "none" | "" (unchecked). */
+export type CacheState = "exact" | "equivalent" | "none" | "";
+
+export interface DebridFile {
+  version_id?: number;
+  label?: string;
+  season?: number;
+  episode?: number;
+  state: CacheState;
+  checked_at?: number;
+  size_bytes?: number;
+}
+
+export interface DebridTitleFiles {
+  files: DebridFile[];
+}
+
+export const debridApi = {
+  status: () => req<DebridStatus>("/api/v1/debrid"),
+  setState: (state: DebridState) => req<DebridStatus>("/api/v1/debrid", { method: "PUT", body: JSON.stringify({ state }) }),
+  /** The key is checked first; a key TorBox refuses (or a free plan's) isn't saved. */
+  setKey: (value: string) =>
+    req<{ saved: boolean; check: DebridCheck; status: DebridStatus }>("/api/v1/debrid/key", { method: "PUT", body: JSON.stringify({ value }) }),
+  clearKey: () => req<DebridStatus>("/api/v1/debrid/key", { method: "DELETE" }),
+  test: () => req<DebridCheck>("/api/v1/debrid/test", { method: "POST" }),
+  sweep: () => req<{ job_id?: number }>("/api/v1/debrid/sweep", { method: "POST" }),
+  movies: () => req<DebridLibrary>("/api/v1/debrid/movies"),
+  series: () => req<DebridLibrary>("/api/v1/debrid/series"),
+  movie: (id: number) => req<DebridTitleFiles>(`/api/v1/debrid/movies/${id}`),
+  show: (id: number) => req<DebridTitleFiles>(`/api/v1/debrid/series/${id}`),
+  checkMovie: (id: number) => req<DebridTitleFiles>(`/api/v1/debrid/movies/${id}/check`, { method: "POST" }),
+  checkShow: (id: number) => req<DebridTitleFiles>(`/api/v1/debrid/series/${id}/check`, { method: "POST" }),
+};
+
+/** The switch is on or paused: the indicator shows. */
+export function debridActive(s?: DebridState | string | null): boolean {
+  return s === "on" || s === "paused";
+}
+
+/** "1.4 TB", "820 GB": the "could be served from TorBox" total. */
+export function debridSize(bytes: number): string {
+  if (bytes >= 1024 ** 4) return `${(bytes / 1024 ** 4).toFixed(1)} TB`;
+  if (bytes >= 1024 ** 3) return `${Math.round(bytes / 1024 ** 3)} GB`;
+  if (bytes >= 1024 ** 2) return `${Math.round(bytes / 1024 ** 2)} MB`;
+  return `${bytes} B`;
+}
+
+/** What a title's badge says: every file cached exactly, some of them, or nothing. */
+export function titleCacheLabel(t?: DebridTitle): "all" | "some" | "" {
+  if (!t || t.files === 0 || t.exact === 0) return "";
+  return t.exact >= t.files ? "all" : "some";
+}
+
+export const CACHE_STATE_LABEL: Record<CacheState, string> = {
+  exact: "Cached on TorBox",
+  equivalent: "Similar release cached",
+  none: "Not cached",
+  "": "Not checked",
+};

@@ -13,6 +13,8 @@ import { Menu, StatusChip, useConfirm, type MenuItem, type Tone } from "../../ui
 import { MENU_ITEM, type Flash } from "./HeroActions";
 import { aired, fmtAirDay, sxe } from "./util";
 import { EpisodeSubChip } from "./EpisodeSubs";
+import { CacheChip } from "../../components/DebridPanel";
+import type { CacheState } from "../../lib/debridApi";
 
 // What a card asks its season to open. The dialogs live outside the cards: a card is
 // paint-contained (content-visibility) while off screen, which would clip a fixed overlay.
@@ -52,12 +54,14 @@ export interface EpisodeCardProps {
   subs?: SubFileEntry;
   /** Opens the episode's subtitle drawer. */
   onSubs?: () => void;
+  /** TorBox's cache state for its file; only passed while debrid is on. */
+  cache?: CacheState;
 }
 
 // EpisodeCard is one episode: its still, number and title, air date and runtime, a
 // two-line overview that opens on a tap, the status and fit chips, the live download, and
 // one menu holding every action. The monitored dot is the monitor toggle.
-export function EpisodeCard({ series, ep, seasonMonitored = true, fit, last, onChange, flash, open, selecting = false, selected = false, onToggleSelect, subs, onSubs }: EpisodeCardProps) {
+export function EpisodeCard({ series, ep, seasonMonitored = true, fit, last, onChange, flash, open, selecting = false, selected = false, onToggleSelect, subs, onSubs, cache }: EpisodeCardProps) {
   const confirm = useConfirm();
   const [expanded, setExpanded] = useState(false);
   const [grabJob, setGrabJob] = useState<number | null>(null);
@@ -185,6 +189,7 @@ export function EpisodeCard({ series, ep, seasonMonitored = true, fit, last, onC
           )}
           {ep.has_file && <AudioLangChips langs={ep.audio_langs} fit={ep.audio_lang_fit} />}
           {ep.has_file && subs && onSubs && !selecting && <EpisodeSubChip entry={subs} onOpen={onSubs} />}
+          {ep.has_file && <CacheChip state={cache} />}
         </div>
 
         {ep.overview && (

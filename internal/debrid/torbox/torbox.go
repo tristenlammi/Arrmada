@@ -1,0 +1,465 @@
+// Package torbox is the TorBox implementation of debrid.Provider.
+//
+// The API key is a secret: it never appears in a log line or an error this package
+// returns (redact scrubs both the key and any token= query value), and the links
+// requestdl answers with carry it too, so they come back as debrid.SecretURL.
+//
+// Every call goes through one limiter (at most five a second) and cache checks are sent
+// fifty hashes at a time, TorBox's limit per call.
+package torbox
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/tristenlammi/arrmada/internal/debrid"
+)
+
+// DefaultBaseURL is TorBox's API.
+const DefaultBaseURL = "https://api.torbox.app"
+
+// BatchSize is the most hashes one checkcached call takes.
+const BatchSize = 50
+
+// MinInterval spaces calls so there are at most five a second.
+const MinInterval = 200 * time.Millisecond
+
+// maxBody bounds how much of an answer is read (a big account's list is the largest).
+const maxBody = 64 << 20
+
+// Client talks to the TorBox API with one key.
+type Client struct {
+	base string
+	key  func() string
+	http *http.Client
+
+	mu   sync.Mutex
+	next time.Time // the earliest the next call may start
+	// interval is MinInterval; tests shorten it.
+	interval time.Duration
+}
+
+// Option adjusts a Client.
+type Option func(*Client)
+
+// WithBaseURL points the client at another server (tests).
+func WithBaseURL(u string) Option { return func(c *Client) { c.base = strings.TrimRight(u, "/") } }
+
+// WithHTTPClient swaps the HTTP client.
+func WithHTTPClient(h *http.Client) Option { return func(c *Client) { c.http = h } }
+
+// WithInterval sets the spacing between calls (tests; never below what TorBox allows in production).
+func WithInterval(d time.Duration) Option { return func(c *Client) { c.interval = d } }
+
+// New makes a client that reads its key from key on every call, so a key saved in
+// Settings takes effect at once.
+func New(key func() string, opts ...Option) *Client {
+	c := &Client{base: DefaultBaseURL, key: key, http: &http.Client{Timeout: 60 * time.Second}, interval: MinInterval}
+	for _, o := range opts {
+		o(c)
+	}
+	return c
+}
+
+// NewWithKey is New with a fixed key (a key typed into the connection check).
+func NewWithKey(key string, opts ...Option) *Client {
+	return New(func() string { return key }, opts...)
+}
+
+var _ debrid.Provider = (*Client)(nil)
+
+// envelope is every TorBox answer's wrapper.
+type envelope struct {
+	Success bool            `json:"success"`
+	Error   json.RawMessage `json:"error"`
+	Detail  string          `json:"detail"`
+	Data    json.RawMessage `json:"data"`
+}
+
+// APIError is TorBox refusing a call, or answering with an HTTP error.
+type APIError struct {
+	Status int    // HTTP status
+	Code   string // TorBox's error code ("BAD_TOKEN"), when it gave one
+	Detail string // its message, already redacted
+}
+
+func (e *APIError) Error() string {
+	msg := "TorBox"
+	if e.Status != 0 && e.Status != http.StatusOK {
+		msg += fmt.Sprintf(" answered %d", e.Status)
+	}
+	if e.Code != "" {
+		msg += " (" + e.Code + ")"
+	}
+	if e.Detail != "" {
+		msg += ": " + e.Detail
+	}
+	return msg
+}
+
+// ErrUnauthorized is a key TorBox doesn't accept.
+var ErrUnauthorized = errors.New("TorBox didn't accept the API key")
+
+// wait holds a call until the limiter lets it go.
+func (c *Client) wait(ctx context.Context) error {
+	c.mu.Lock()
+	now := time.Now()
+	start := c.next
+	if start.Before(now) {
+		start = now
+	}
+	c.next = start.Add(c.interval)
+	c.mu.Unlock()
+	if d := time.Until(start); d > 0 {
+		t := time.NewTimer(d)
+		defer t.Stop()
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-t.C:
+		}
+	}
+	return nil
+}
+
+// tokenRe matches a token in a query string, whatever the key.
+var tokenRe = regexp.MustCompile(`(?i)(token=)[^&\s"']+`)
+
+// redactString removes the key, and any token= value, from s.
+func redactString(s, key string) string {
+	if key != "" {
+		s = strings.ReplaceAll(s, key, "REDACTED")
+		if q := url.QueryEscape(key); q != key {
+			s = strings.ReplaceAll(s, q, "REDACTED")
+		}
+	}
+	return tokenRe.ReplaceAllString(s, "${1}REDACTED")
+}
+
+// redactedError is an error whose text has been scrubbed. It keeps the original for
+// errors.Is (a context cancel, ErrUnauthorized) but never prints it.
+type redactedError struct {
+	msg string
+	err error
+}
+
+func (e *redactedError) Error() string { return e.msg }
+func (e *redactedError) Unwrap() error { return e.err }
+
+// redact makes err safe to log or show: no key, no token.
+func (c *Client) redact(err error, key string) error {
+	if err == nil {
+		return nil
+	}
+	var api *APIError
+	if errors.As(err, &api) {
+		api.Detail = redactString(api.Detail, key)
+	}
+	msg := redactString(err.Error(), key)
+	// A url.Error's inner error is what callers match on (context.Canceled); keep it
+	// reachable but never print the URL it carried.
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		return &redactedError{msg: msg, err: ue.Err}
+	}
+	return &redactedError{msg: msg, err: err}
+}
+
+// do makes one call and decodes the envelope's data into out (nil to ignore it).
+func (c *Client) do(ctx context.Context, method, path string, query url.Values, body io.Reader, contentType string, out any) error {
+	key := strings.TrimSpace(c.key())
+	if key == "" {
+		return debrid.ErrNoKey
+	}
+	_, err := c.call(ctx, key, method, path, query, body, contentType, out)
+	return c.redact(err, key)
+}
+
+// call makes one call and decodes the envelope's data into out, handing back the
+// envelope's detail line. Its errors may still carry the key: callers redact them.
+func (c *Client) call(ctx context.Context, key, method, path string, query url.Values, body io.Reader, contentType string, out any) (string, error) {
+	if err := c.wait(ctx); err != nil {
+		return "", err
+	}
+	u := c.base + path
+	if len(query) > 0 {
+		u += "?" + query.Encode()
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u, body)
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+key)
+	req.Header.Set("Accept", "application/json")
+	if contentType != "" {
+		req.Header.Set("Content-Type", contentType)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
+	if err != nil {
+		return "", fmt.Errorf("read TorBox's answer: %w", err)
+	}
+	var env envelope
+	jerr := json.Unmarshal(raw, &env)
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		if jerr == nil && (env.Detail != "" || len(env.Error) > 0) {
+			return "", fmt.Errorf("%w: %w", ErrUnauthorized, apiErr(resp.StatusCode, env))
+		}
+		return "", ErrUnauthorized
+	}
+	if jerr != nil {
+		if resp.StatusCode >= 300 {
+			return "", &APIError{Status: resp.StatusCode}
+		}
+		return "", fmt.Errorf("TorBox's answer wasn't JSON: %w", jerr)
+	}
+	if resp.StatusCode >= 300 || !env.Success {
+		e := apiErr(resp.StatusCode, env)
+		if e.Code == "BAD_TOKEN" || e.Code == "AUTH_ERROR" || e.Code == "NO_AUTH" {
+			return "", fmt.Errorf("%w: %w", ErrUnauthorized, e)
+		}
+		return "", e
+	}
+	if out == nil || len(env.Data) == 0 || string(env.Data) == "null" {
+		return env.Detail, nil
+	}
+	if err := json.Unmarshal(env.Data, out); err != nil {
+		return "", fmt.Errorf("TorBox's answer had an unexpected shape: %w", err)
+	}
+	return env.Detail, nil
+}
+
+func apiErr(status int, env envelope) *APIError {
+	e := &APIError{Status: status, Detail: env.Detail}
+	var code string
+	if json.Unmarshal(env.Error, &code) == nil {
+		e.Code = code
+	}
+	return e
+}
+
+// userMe is the part of user/me Arrmada reads. Everything else it returns (email, ids,
+// settings) is ignored and never stored.
+type userMe struct {
+	Plan             int    `json:"plan"`
+	AdditionalSlots  int    `json:"additional_concurrent_slots"`
+	PremiumExpiresAt string `json:"premium_expires_at"`
+	IsSubscribed     bool   `json:"is_subscribed"`
+}
+
+// plans is TorBox's plan numbers: name, included download slots, permanent storage
+// (AirLock). From TorBox's pricing (2026-11); a plan number Arrmada doesn't know reads
+// as paid with unknown limits.
+var plans = map[int]struct {
+	name      string
+	slots     int
+	permanent int64
+}{
+	0: {"Free", 1, 0},
+	1: {"Essential", 3, 300 << 30},
+	2: {"Pro", 10, 1 << 40},
+	3: {"Standard", 5, 500 << 30},
+}
+
+// Account is GET /v1/api/user/me.
+func (c *Client) Account(ctx context.Context) (debrid.Account, error) {
+	var me userMe
+	if err := c.do(ctx, http.MethodGet, "/v1/api/user/me", nil, nil, "", &me); err != nil {
+		return debrid.Account{}, err
+	}
+	return accountFrom(me), nil
+}
+
+func accountFrom(me userMe) debrid.Account {
+	a := debrid.Account{Plan: me.Plan, Paid: me.Plan != 0, ExpiresAt: me.PremiumExpiresAt}
+	if p, ok := plans[me.Plan]; ok {
+		a.PlanName, a.Slots, a.PermanentBytes = p.name, p.slots+me.AdditionalSlots, p.permanent
+	} else {
+		a.PlanName = "Plan " + strconv.Itoa(me.Plan)
+		a.Slots = me.AdditionalSlots
+	}
+	return a
+}
+
+// cachedEntry is one checkcached answer in list format.
+type cachedEntry struct {
+	Name  string `json:"name"`
+	Size  int64  `json:"size"`
+	Hash  string `json:"hash"`
+	Files []struct {
+		Name string `json:"name"`
+		Size int64  `json:"size"`
+	} `json:"files"`
+}
+
+// CheckCached is GET /v1/api/torrents/checkcached, fifty hashes a call, asking for the
+// file lists so a caller can match a local file by size.
+func (c *Client) CheckCached(ctx context.Context, hashes []string) (map[string]debrid.Cached, error) {
+	out := map[string]debrid.Cached{}
+	clean := normalizeHashes(hashes)
+	for start := 0; start < len(clean); start += BatchSize {
+		end := min(start+BatchSize, len(clean))
+		q := url.Values{}
+		q.Set("hash", strings.Join(clean[start:end], ","))
+		q.Set("format", "list")
+		q.Set("list_files", "true")
+		var entries []cachedEntry
+		if err := c.do(ctx, http.MethodGet, "/v1/api/torrents/checkcached", q, nil, "", &entries); err != nil {
+			return nil, err
+		}
+		for _, e := range entries {
+			h := strings.ToLower(strings.TrimSpace(e.Hash))
+			if h == "" {
+				continue
+			}
+			cd := debrid.Cached{Hash: h, Name: e.Name, Size: e.Size}
+			for _, f := range e.Files {
+				cd.Files = append(cd.Files, debrid.CachedFile{Name: f.Name, Size: f.Size})
+			}
+			out[h] = cd
+		}
+	}
+	return out, nil
+}
+
+// normalizeHashes lower-cases, trims and de-duplicates, keeping the first order.
+func normalizeHashes(hashes []string) []string {
+	seen := make(map[string]bool, len(hashes))
+	out := make([]string, 0, len(hashes))
+	for _, h := range hashes {
+		h = strings.ToLower(strings.TrimSpace(h))
+		if h == "" || seen[h] {
+			continue
+		}
+		seen[h] = true
+		out = append(out, h)
+	}
+	return out
+}
+
+// Add is POST /v1/api/torrents/createtorrent with the magnet, seeding off (seed=3) and
+// no zip.
+func (c *Client) Add(ctx context.Context, magnet string) (debrid.Added, error) {
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	for _, kv := range [][2]string{{"magnet", magnet}, {"seed", "3"}, {"allow_zip", "false"}} {
+		if err := mw.WriteField(kv[0], kv[1]); err != nil {
+			return debrid.Added{}, err
+		}
+	}
+	if err := mw.Close(); err != nil {
+		return debrid.Added{}, err
+	}
+	var res struct {
+		TorrentID json.Number `json:"torrent_id"`
+		Hash      string      `json:"hash"`
+	}
+	// The detail ("Found Cached Torrent. Using Cached Download.") says whether it was
+	// cached.
+	key := strings.TrimSpace(c.key())
+	if key == "" {
+		return debrid.Added{}, debrid.ErrNoKey
+	}
+	detail, err := c.call(ctx, key, http.MethodPost, "/v1/api/torrents/createtorrent", nil, &buf, mw.FormDataContentType(), &res)
+	if err != nil {
+		return debrid.Added{}, c.redact(err, key)
+	}
+	return debrid.Added{ID: res.TorrentID.String(), Hash: strings.ToLower(res.Hash), Cached: strings.Contains(strings.ToLower(detail), "cached")}, nil
+}
+
+// mylistItem is one torrent in mylist.
+type mylistItem struct {
+	ID            json.Number `json:"id"`
+	Hash          string      `json:"hash"`
+	Name          string      `json:"name"`
+	Size          int64       `json:"size"`
+	DownloadState string      `json:"download_state"`
+	Files         []struct {
+		ID   json.Number `json:"id"`
+		Name string      `json:"name"`
+		Size int64       `json:"size"`
+	} `json:"files"`
+}
+
+func (m mylistItem) item() debrid.Item {
+	it := debrid.Item{ID: m.ID.String(), Hash: strings.ToLower(m.Hash), Name: m.Name, Size: m.Size, State: m.DownloadState}
+	for _, f := range m.Files {
+		it.Files = append(it.Files, debrid.File{ID: f.ID.String(), Name: f.Name, Size: f.Size})
+	}
+	return it
+}
+
+// List is GET /v1/api/torrents/mylist?bypass_cache=true: every item, fresh.
+func (c *Client) List(ctx context.Context) ([]debrid.Item, error) {
+	q := url.Values{}
+	q.Set("bypass_cache", "true")
+	var items []mylistItem
+	if err := c.do(ctx, http.MethodGet, "/v1/api/torrents/mylist", q, nil, "", &items); err != nil {
+		return nil, err
+	}
+	out := make([]debrid.Item, 0, len(items))
+	for _, m := range items {
+		out = append(out, m.item())
+	}
+	return out, nil
+}
+
+// Files is one item's files (mylist with its id).
+func (c *Client) Files(ctx context.Context, itemID string) ([]debrid.File, error) {
+	q := url.Values{}
+	q.Set("bypass_cache", "true")
+	q.Set("id", itemID)
+	var m mylistItem
+	if err := c.do(ctx, http.MethodGet, "/v1/api/torrents/mylist", q, nil, "", &m); err != nil {
+		return nil, err
+	}
+	return m.item().Files, nil
+}
+
+// Link is GET /v1/api/torrents/requestdl. TorBox takes the key as a query parameter
+// here, and the link it answers with carries it too: both stay out of logs and errors.
+func (c *Client) Link(ctx context.Context, itemID, fileID string) (debrid.SecretURL, error) {
+	key := strings.TrimSpace(c.key())
+	if key == "" {
+		return debrid.SecretURL{}, debrid.ErrNoKey
+	}
+	q := url.Values{}
+	q.Set("token", key)
+	q.Set("torrent_id", itemID)
+	q.Set("file_id", fileID)
+	var link string
+	if _, err := c.call(ctx, key, http.MethodGet, "/v1/api/torrents/requestdl", q, nil, "", &link); err != nil {
+		return debrid.SecretURL{}, c.redact(err, key)
+	}
+	if link == "" {
+		return debrid.SecretURL{}, errors.New("TorBox gave no link")
+	}
+	return debrid.NewSecretURL(link), nil
+}
+
+// Delete is POST /v1/api/torrents/controltorrent {operation: delete}. It removes the
+// item from the TorBox account only.
+func (c *Client) Delete(ctx context.Context, itemID string) error {
+	id, err := strconv.ParseInt(itemID, 10, 64)
+	if err != nil {
+		return fmt.Errorf("not a TorBox torrent id: %q", itemID)
+	}
+	body, _ := json.Marshal(map[string]any{"torrent_id": id, "operation": "delete"})
+	return c.do(ctx, http.MethodPost, "/v1/api/torrents/controltorrent", nil, bytes.NewReader(body), "application/json", nil)
+}

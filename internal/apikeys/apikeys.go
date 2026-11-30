@@ -112,7 +112,14 @@ var Catalog = []Key{
 	// the server address (internal/jellyfinsvc). An install can set it from the
 	// environment, like the Plex token; it's never sent back to the browser.
 	{ID: Jellyfin, Label: "Jellyfin API key", Purpose: "Jellyfin: Watch links, library updates.", EnvVar: "ARRMADA_JELLYFIN_API_KEY", Secret: true, Hidden: true},
+	// The TorBox (debrid) API key, entered on the Debrid (TorBox) card under Settings →
+	// Connections → Download clients only (internal/debrid). No install-time env var:
+	// TorBox is off until an admin turns it on there. Never sent back to the browser.
+	{ID: TorBox, Label: "TorBox API key", Purpose: "Debrid (TorBox): cache checks.", Secret: true, Hidden: true},
 }
+
+// TorBox is the TorBox API key's id (debrid.KeyID).
+const TorBox = "torbox"
 
 // The outgoing-email credentials' ids.
 const (

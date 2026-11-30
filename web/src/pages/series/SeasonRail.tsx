@@ -16,6 +16,7 @@ import { jobFailed, jobToast, useJob } from "../../lib/useJob";
 import { Button, ConfirmDialog, IconButton, StatusChip } from "../../ui";
 import { scrollDelta } from "../../ui/Tabs";
 import { EpisodeCard, type EpisodeDialog } from "./EpisodeCard";
+import { SeasonCacheChip, useDebridTitle } from "../../components/DebridPanel";
 import { DeleteSeasonDialog } from "./DeleteSeasonDialog";
 import { useEpisodeSubs, useSeenOnce } from "./EpisodeSubs";
 import { LazySubtitleDrawer } from "../../components/subtitles/LazySubtitleDrawer";
@@ -145,6 +146,8 @@ export function SeasonPanel({ series, season, fits, onChange, flash }: { series:
   const grid = useRef<HTMLDivElement>(null);
   const subs = useEpisodeSubs(series.id, useSeenOnce(grid));
   const [subsFor, setSubsFor] = useState<Episode | null>(null);
+  // TorBox's cache indicator (null while debrid is off: nothing fetched or shown).
+  const cache = useDebridTitle("series", series.id);
   const grabbing = useJob(grabJob, {
     onDone: (j) => { setGrabJob(null); if (jobFailed(j)) flash(jobToast(j), true); refreshSearches("series", series.id); onChange(); },
   });
@@ -196,6 +199,7 @@ export function SeasonPanel({ series, season, fits, onChange, flash }: { series:
             the season's own Monitored, so the two don't seem to disagree. */}
         {!series.monitored && season.monitored && <StatusChip tone="faint" title={SEARCHING_OFF_HINT}>{STATUS_LABEL.searchingOff}</StatusChip>}
         <SeasonAudioSummary episodes={eps} />
+        <SeasonCacheChip files={cache?.files} season={season.season_number} />
         {held > 0 && (
           <span className="flex items-center gap-2">
             <StatusChip tone="accent" title={`${held} episode${held === 1 ? "" : "s"} kept as they were when the profile changed`}>Upgrades paused</StatusChip>
@@ -264,6 +268,7 @@ export function SeasonPanel({ series, season, fits, onChange, flash }: { series:
               onToggleSelect={() => toggle(e.id)}
               subs={subs.bySxE?.get(`${e.season_number}:${e.episode_number}`)}
               onSubs={() => setSubsFor(e)}
+              cache={cache?.files.find((f) => f.season === e.season_number && f.episode === e.episode_number)?.state}
             />
           ))}
         </div>
