@@ -1566,6 +1566,18 @@ func main() {
 		ForKey:   func(key string) debrid.Provider { return torboxClient.WithKey(key) },
 		Log:      modLog(log, "download"), // under Download clients; a module tag of its own would change the Logs filter while off
 	}
+	// A mount folder may never be (or be inside, or around) a library, downloads or data
+	// folder: everything under a mount reads as TorBox's.
+	debridSvc.Protected = func(ctx context.Context) []string {
+		out := []string{cfg.DataDir, roots.Downloads(ctx)}
+		for _, r := range roots.Libraries(ctx) {
+			out = append(out, r.Path)
+		}
+		for _, f := range append(libFolders.List(ctx, libfolders.MediaMovie), libFolders.List(ctx, libfolders.MediaSeries)...) {
+			out = append(out, f.Path, f.Downloads)
+		}
+		return out
+	}
 	debridSvc.AttachScheduler(context.Background(), sched)
 	// Serving (Phase 2): the repoint sweep and the mount paths follow the switch the same
 	// way; Arrmada's WebDAV for rclone answers only while it's On or Paused.

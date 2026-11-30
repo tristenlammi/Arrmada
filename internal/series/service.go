@@ -1577,6 +1577,13 @@ func (s *Service) DeletePlan(ctx context.Context, id int64) (DeletePlan, error) 
 				continue
 			}
 			seen[e.FilePath] = true
+			if debridpath.IsLink(e.FilePath) {
+				// Served from TorBox, reachable or not: its link goes (never to the bin),
+				// and it frees no local space.
+				plan.Paths = append(plan.Paths, e.FilePath)
+				plan.Files++
+				continue
+			}
 			fi, err := os.Stat(e.FilePath)
 			if err != nil {
 				continue // already gone from disk: nothing to move
@@ -1604,6 +1611,7 @@ func (s *Service) DeletePlan(ctx context.Context, id int64) (DeletePlan, error) 
 func (s *Service) Delete(ctx context.Context, id int64, deleteFiles bool) (DeleteSummary, error) {
 	sum := DeleteSummary{Moved: []string{}, Failed: []string{}}
 	if !deleteFiles {
+		s.dropDebridLinks(ctx, id)
 		return sum, s.repo.Delete(ctx, id)
 	}
 	seasons, err := s.repo.SeasonsFor(ctx, id)
@@ -1637,8 +1645,8 @@ func (s *Service) Delete(ctx context.Context, id int64, deleteFiles bool) (Delet
 	for _, video := range plan.Paths {
 		subs := library.Sidecars(video)
 		size := int64(0)
-		if fi, err := os.Stat(video); err == nil {
-			size = fi.Size()
+		if fi, err := os.Stat(video); err == nil && !debridpath.IsLink(video) {
+			size = fi.Size() // a TorBox link frees nothing local
 		}
 		if _, err := library.RemoveToBin(bin, video); err != nil {
 			sum.Failed = append(sum.Failed, filepath.Base(video))
@@ -1700,6 +1708,30 @@ func (s *Service) Delete(ctx context.Context, id int64, deleteFiles bool) (Delet
 		return sum, fmt.Errorf("%w: %v", ErrFilesNotRemoved, failure)
 	}
 	return sum, s.repo.Delete(ctx, id)
+}
+
+// dropDebridLinks removes the show's links into TorBox's mounts on a delete that keeps its
+// files: they're TorBox's, not the owner's, and would be left pointing at items nothing
+// keeps any more. The debrid service hears of each (forgets it, and removes the TorBox
+// item once unused). Only links: local files stay. Off, nothing is a debrid link.
+func (s *Service) dropDebridLinks(ctx context.Context, id int64) {
+	if !debridpath.Active() {
+		return
+	}
+	seasons, err := s.repo.SeasonsFor(ctx, id)
+	if err != nil {
+		return
+	}
+	for _, sn := range seasons {
+		for _, e := range sn.Episodes {
+			if e.FilePath == "" {
+				continue
+			}
+			if _, err := debridpath.RemoveLink(e.FilePath); err != nil {
+				s.log.Warn("series delete: couldn't remove a TorBox link", "path", e.FilePath, "err", err)
+			}
+		}
+	}
 }
 
 // pruneEmptyDirs removes folders a delete emptied, deepest first so a season folder goes

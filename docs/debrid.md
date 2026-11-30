@@ -27,7 +27,8 @@ WebDAV lists it with the right size. After that it keeps playing even when Arrma
 stopped.
 
 The paths above are the defaults. You can change them, but every container must use the
-same paths.
+same paths: literally the same, not another path to the same place (no aliases such as a
+second bind of the same folder, and no symlinks or chains of links to reach a mount).
 
 ## 1. Install rclone on the Unraid host
 

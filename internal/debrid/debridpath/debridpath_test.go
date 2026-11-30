@@ -137,7 +137,7 @@ func TestSwapLinkIsAtomicAndNeverReplacesAFile(t *testing.T) {
 	write(t, b, 2)
 	real := filepath.Join(lib, "Real.mkv")
 	write(t, real, 3)
-	if err := SwapLink(real, a); !errors.Is(err, fs.ErrExist) {
+	if err := SwapLink(real, b, a); !errors.Is(err, fs.ErrExist) {
 		t.Fatalf("swap over a regular file: %v", err)
 	}
 	if fi, err := os.Lstat(real); err != nil || !fi.Mode().IsRegular() || fi.Size() != 3 {
@@ -164,11 +164,11 @@ func TestSwapLinkIsAtomicAndNeverReplacesAFile(t *testing.T) {
 		}()
 	}
 	for i := 0; i < 500; i++ {
-		to := a
+		from, to := b, a
 		if i%2 == 0 {
-			to = b
+			from, to = a, b
 		}
-		if err := SwapLink(link, to); err != nil {
+		if err := SwapLink(link, from, to); err != nil {
 			t.Fatal(err)
 		}
 	}

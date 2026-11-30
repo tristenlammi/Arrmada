@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/tristenlammi/arrmada/internal/debrid/debridpath"
 	"github.com/tristenlammi/arrmada/internal/library"
 	"github.com/tristenlammi/arrmada/internal/outbox"
 )
@@ -66,6 +67,8 @@ func (s *Service) DeleteWith(ctx context.Context, id int64, opts DeleteOptions) 
 		if err := s.removeAllFiles(ctx, m, opts.Leftovers); err != nil {
 			return err
 		}
+	} else {
+		s.dropDebridLinks(ctx, m)
 	}
 	// The path the change carries (Plex scans its folder): the default track's file, or —
 	// for a movie whose only files are extra tracks' — the first of those.
@@ -352,6 +355,23 @@ func (s *Service) clearTrack(ctx context.Context, movieID, versionID int64, path
 		s.publish("movie.file_deleted", map[string]any{"id": movieID, "version_id": versionID, "path": path})
 	}
 	return nil
+}
+
+// dropDebridLinks removes the film's links into TorBox's mounts on a delete that keeps its
+// files: they're TorBox's, not the owner's, and would be left pointing at an item nothing
+// keeps any more. The debrid service hears of each (forgets it, and removes the TorBox
+// item once unused). Only links: local files stay. Off, nothing is a debrid link.
+func (s *Service) dropDebridLinks(ctx context.Context, m Movie) {
+	if !debridpath.Active() {
+		return
+	}
+	extras, _ := s.repo.ListVersions(ctx, m.ID)
+	files, _ := trackedFiles(m, extras)
+	for _, f := range files {
+		if _, err := debridpath.RemoveLink(f.path); err != nil {
+			s.log.Warn("delete: couldn't remove a TorBox link", "movie", m.Title, "path", f.path, "err", err)
+		}
+	}
 }
 
 // DeleteVersion removes an extra version track and its file. If the bin refuses the

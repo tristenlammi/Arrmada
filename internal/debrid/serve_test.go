@@ -279,6 +279,7 @@ func TestDeleteRemovesLinkAndUnusedItem(t *testing.T) {
 	if !gone || err != nil {
 		t.Fatalf("remove: %v %v", gone, err)
 	}
+	f.s.WaitCleanup()
 	if d := f.p.deletes(); len(d) != 0 {
 		t.Fatalf("the item was deleted while another file still uses it: %v", d)
 	}
@@ -290,6 +291,7 @@ func TestDeleteRemovesLinkAndUnusedItem(t *testing.T) {
 	if _, err := debridpath.RemoveLink(paths[1]); err != nil {
 		t.Fatal(err)
 	}
+	f.s.WaitCleanup() // the account call runs in the background
 	if d := f.p.deletes(); len(d) != 1 || d[0] != "600" {
 		t.Fatalf("TorBox deletes: %v, want [600]", d)
 	}

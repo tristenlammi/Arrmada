@@ -2541,11 +2541,31 @@ func (im *Importer) linkOrCopy(src, dst string) (string, error) {
 	// never read to compare: that would pull it over the network. Only the link goes, never
 	// to the bin (there's nothing local to keep), as a delete does.
 	if debridpath.IsLink(dst) {
-		if _, err := debridpath.RemoveLink(dst); err != nil {
+		// Under the path's lock from taking the link away to placing the file, so a repoint
+		// can't swap a link back over it. The link is only set aside: if the file can't be
+		// placed it's put back, and only once it is does TorBox hear the file is unused.
+		unlock := debridpath.Lock(dst)
+		defer unlock()
+		d, err := debridpath.Detach(dst)
+		if err != nil {
 			return "", fmt.Errorf("%w (%v)", ErrReplacementRefused, err)
 		}
-		im.log.Info("replaced a file served from TorBox", "target", dst)
-		return linkOrCopyReport(src, dst, im.copyReport)
+		if d != nil {
+			how, err := linkOrCopyReport(src, dst, im.copyReport)
+			if err != nil {
+				if rerr := d.Restore(); rerr != nil {
+					im.log.Warn("couldn't put back the TorBox link after the import failed", "target", dst, "err", rerr)
+				}
+				return "", err
+			}
+			if derr := d.Done(); derr != nil {
+				im.log.Warn("couldn't remove the replaced TorBox link", "target", dst, "err", derr)
+			}
+			im.log.Info("replaced a file served from TorBox", "target", dst)
+			return how, nil
+		}
+		// A real file took the link's place meanwhile: it's a local file now, and goes the
+		// normal way below (compared, and binned before it's replaced).
 	}
 	if si, err := os.Stat(src); err == nil {
 		if di, err := os.Stat(dst); err == nil {
@@ -2646,6 +2666,9 @@ const (
 func sameContent(src, dst string, si, di os.FileInfo) (bool, error) {
 	if os.SameFile(si, di) {
 		return true, nil
+	}
+	if debridpath.IsDebrid(src) || debridpath.IsDebrid(dst) {
+		return false, nil // never read samples from TorBox's file over the network
 	}
 	size := si.Size()
 	if size == 0 || di.Size() != size || !si.Mode().IsRegular() || !di.Mode().IsRegular() {

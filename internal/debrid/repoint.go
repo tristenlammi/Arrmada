@@ -2,9 +2,11 @@ package debrid
 
 import (
 	"context"
+	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/tristenlammi/arrmada/internal/debrid/debridpath"
 )
@@ -84,13 +86,31 @@ func (s *Service) Repoint(ctx context.Context) (RepointReport, error) {
 			rep.Waiting++
 			continue
 		}
-		if err := debridpath.SwapLink(l.lib, twin); err != nil {
+		// Only while it's still the link to Arrmada's mount that was read above: a delete or
+		// an import since leaves it as it is (SwapLink checks under the path's lock).
+		if err := debridpath.SwapLink(l.lib, t, twin); err != nil {
+			if errors.Is(err, debridpath.ErrNotLink) {
+				rep.Links--
+				continue // deleted or replaced since it was read: nothing to do
+			}
 			s.log().Warn("debrid: couldn't move a link to TorBox's mount", "path", l.lib, "err", err)
 			rep.Waiting++
 			continue
 		}
 		rep.Moved++
 	}
+	// A crash's leftover temp links beside the library links (only ours, pointing into a
+	// mount, an hour old).
+	dirs := map[string]bool{}
+	for _, l := range links {
+		dirs[filepath.Dir(l.lib)] = true
+	}
+	for d := range dirs {
+		debridpath.SweepTemps(d, time.Hour)
+	}
+	// TorBox files no film or episode uses any more (a title deleted while its link wasn't
+	// at its recorded path): forgotten, their items removed from the account.
+	s.pruneOrphans(ctx)
 	if rep.Moved > 0 {
 		s.log().Info("debrid: moved links to TorBox's own mount", "moved", rep.Moved, "waiting", rep.Waiting)
 	}

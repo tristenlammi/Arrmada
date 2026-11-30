@@ -65,6 +65,13 @@ type Handler struct {
 
 	mu    sync.Mutex
 	links map[int64]*cachedLink
+
+	// The listing, kept for TreeTTL or until the source says it changed (DAVGen), so a
+	// burst of PROPFINDs and reads doesn't query the database for each.
+	treeMu  sync.Mutex
+	treeAt  time.Time
+	treeGen uint64
+	cached  *tree
 }
 
 type cachedLink struct {
@@ -80,7 +87,9 @@ var defaultClient = &http.Client{
 		ResponseHeaderTimeout: 60 * time.Second,
 		IdleConnTimeout:       90 * time.Second,
 		MaxIdleConnsPerHost:   8,
-		ForceAttemptHTTP2:     true,
+		// A cap on reads at once to TorBox (rclone opens 4 per file being played).
+		MaxConnsPerHost:   32,
+		ForceAttemptHTTP2: true,
 	},
 }
 
@@ -191,7 +200,32 @@ type tree struct {
 	isDir map[string]bool
 }
 
+// TreeTTL is how long a listing is reused when the source can't say it changed.
+const TreeTTL = 5 * time.Second
+
+// generation is a Source that says when its listing changed (debrid.Service.DAVGen).
+type generation interface{ DAVGen() uint64 }
+
 func (h *Handler) tree(ctx context.Context) (*tree, error) {
+	var gen uint64
+	g, hasGen := h.Source.(generation)
+	if hasGen {
+		gen = g.DAVGen()
+	}
+	h.treeMu.Lock()
+	defer h.treeMu.Unlock()
+	if h.cached != nil && gen == h.treeGen && h.now().Sub(h.treeAt) < TreeTTL && h.now().Sub(h.treeAt) >= 0 {
+		return h.cached, nil
+	}
+	t, err := h.buildTree(ctx)
+	if err != nil {
+		return nil, err
+	}
+	h.cached, h.treeAt, h.treeGen = t, h.now(), gen
+	return t, nil
+}
+
+func (h *Handler) buildTree(ctx context.Context) (*tree, error) {
 	files, err := h.Source.DAVFiles(ctx)
 	if err != nil {
 		return nil, err
@@ -427,6 +461,9 @@ func (h *Handler) proxy(w http.ResponseWriter, r *http.Request, f debrid.DAVFile
 		if v := resp.Header.Get(k); v != "" {
 			w.Header().Set(k, v)
 		}
+	}
+	if ct := resp.Header.Get("Content-Type"); strings.HasPrefix(strings.ToLower(ct), "multipart/byteranges") {
+		w.Header().Set("Content-Type", ct) // several ranges: the boundary is TorBox's
 	}
 	w.WriteHeader(resp.StatusCode)
 	if _, err := io.Copy(w, resp.Body); err != nil && ctx.Err() == nil {

@@ -99,6 +99,11 @@ func (s *Service) LinkFile(ctx context.Context, req LinkRequest) (LinkResult, er
 		return res, fmt.Errorf("%w: the library path is inside a TorBox mount", ErrBadLink)
 	}
 
+	// Everything from the look at the library path to the record is done under its lock:
+	// no repoint, delete or import changes it in between (debridpath.Lock).
+	unlock := debridpath.Lock(lib)
+	defer unlock()
+
 	// What's at the library path now: nothing, or a debrid link (relinked). Anything else
 	// stays as it is.
 	prev := ""
@@ -148,23 +153,26 @@ func (s *Service) LinkFile(ctx context.Context, req LinkRequest) (LinkResult, er
 			}
 			return res, err
 		}
-	} else if err := debridpath.SwapLink(lib, target); err != nil {
+	} else if err := debridpath.SwapLinkLocked(lib, prev, target); err != nil {
 		if errors.Is(err, fs.ErrExist) {
 			return res, fmt.Errorf("%s: %w", filepath.Base(lib), ErrLocalFile)
 		}
 		return res, err
 	}
 	var fileRow int64
+	s.cleanupMu.Lock() // not while a queued removal of this item is deciding (cleanup.go)
 	err := store.WithTx(ctx, s.DB, func(tx *sql.Tx) error {
 		var err error
 		fileRow, err = recordLink(ctx, tx, table, req, s.now().Unix())
 		return err
 	})
+	s.cleanupMu.Unlock()
+	s.bumpDAV()
 	if err != nil {
 		if prev == "" {
 			undoLink(lib, target)
 		} else {
-			_ = debridpath.SwapLink(lib, prev)
+			_ = debridpath.SwapLinkLocked(lib, target, prev)
 		}
 		return res, err
 	}

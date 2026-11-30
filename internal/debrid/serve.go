@@ -3,7 +3,7 @@ package debrid
 import (
 	"context"
 	"crypto/rand"
-	"database/sql"
+
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -86,8 +86,24 @@ func (s *Service) SetRoots(ctx context.Context, arrmada, torbox string) error {
 	if !path.IsAbs(a) || !path.IsAbs(t) || a == "/" || t == "/" {
 		return errors.New("both mount folders must be full paths, like /mnt/debrid/arrmada")
 	}
-	if a == t || strings.HasPrefix(a+"/", t+"/") || strings.HasPrefix(t+"/", a+"/") {
+	if overlaps(a, t) {
 		return errors.New("the two mount folders must be separate")
+	}
+	// Never a library folder, a downloads folder or the app's data folder, nor inside or
+	// around one: everything under a mount reads as TorBox's.
+	if s.Protected != nil {
+		for _, p := range s.Protected(ctx) {
+			p = strings.TrimSpace(p)
+			if p == "" {
+				continue
+			}
+			p = path.Clean(strings.ReplaceAll(p, "\\", "/"))
+			for _, m := range []string{a, t} {
+				if overlaps(m, p) {
+					return fmt.Errorf("a mount folder can't be %s or inside or around it: it's one of Arrmada's library, downloads or data folders", p)
+				}
+			}
+		}
 	}
 	if err := s.Settings.Set(ctx, KeyMountArrmada, a); err != nil {
 		return err
@@ -97,6 +113,11 @@ func (s *Service) SetRoots(ctx context.Context, arrmada, torbox string) error {
 	}
 	s.syncServing(ctx)
 	return nil
+}
+
+// overlaps reports whether a and b are the same folder or one is inside the other.
+func overlaps(a, b string) bool {
+	return a == b || strings.HasPrefix(a+"/", b+"/") || strings.HasPrefix(b+"/", a+"/") || b == "/" || a == "/"
 }
 
 // DAVLogin is the WebDAV's user and password; the password is "" while the switch is Off
@@ -237,94 +258,4 @@ func (s *Service) Served(ctx context.Context) (ServedFigure, error) {
 		UNION ALL SELECT debrid_file_id FROM episodes WHERE source = 'debrid' AND debrid_file_id > 0
 	) t JOIN debrid_files f ON f.id = t.debrid_file_id`).Scan(&f.Files, &f.Bytes)
 	return f, err
-}
-
-// onUnlinked hears that a delete removed the debrid link at libPath (debridpath.RemoveLink):
-// the films and episodes recorded there are local again (with no file, which the delete
-// itself records), and a TorBox file no row uses any more is forgotten, its item removed
-// from the TorBox account once none of its files is used. Nothing local or under a mount
-// is touched here.
-func (s *Service) onUnlinked(libPath, _ string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-	if err := s.forgetLink(ctx, libPath); err != nil {
-		s.log().Warn("debrid: couldn't tidy up after a deleted link", "path", libPath, "err", err)
-	}
-}
-
-func (s *Service) forgetLink(ctx context.Context, libPath string) error {
-	type ref struct {
-		table, col string
-	}
-	refs := []ref{{"movies", "movie_file_path"}, {"movie_versions", "file_path"}, {"episodes", "file_path"}}
-	fileIDs := map[int64]bool{}
-	for _, r := range refs {
-		rows, err := s.DB.QueryContext(ctx, `SELECT debrid_file_id FROM `+r.table+` WHERE source = 'debrid' AND `+r.col+` = ?`, libPath)
-		if err != nil {
-			return err
-		}
-		for rows.Next() {
-			var id int64
-			if rows.Scan(&id) == nil && id > 0 {
-				fileIDs[id] = true
-			}
-		}
-		rows.Close()
-		if _, err := s.DB.ExecContext(ctx, `UPDATE `+r.table+` SET source = 'local', debrid_file_id = 0 WHERE source = 'debrid' AND `+r.col+` = ?`, libPath); err != nil {
-			return err
-		}
-	}
-	for id := range fileIDs {
-		if err := s.dropUnusedFile(ctx, id); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// fileInUse reports whether any film or episode still uses debrid file id.
-func (s *Service) fileInUse(ctx context.Context, id int64) (bool, error) {
-	var n int
-	err := s.DB.QueryRowContext(ctx, `SELECT
-		(SELECT COUNT(*) FROM movies WHERE source = 'debrid' AND debrid_file_id = ?) +
-		(SELECT COUNT(*) FROM movie_versions WHERE source = 'debrid' AND debrid_file_id = ?) +
-		(SELECT COUNT(*) FROM episodes WHERE source = 'debrid' AND debrid_file_id = ?)`, id, id, id).Scan(&n)
-	return n > 0, err
-}
-
-// dropUnusedFile forgets a debrid file nothing uses, and removes its item from the TorBox
-// account once none of the item's files is used. The account call only ever removes the
-// TorBox item; if it fails the item's row stays, to be tidied later.
-func (s *Service) dropUnusedFile(ctx context.Context, id int64) error {
-	used, err := s.fileInUse(ctx, id)
-	if err != nil || used {
-		return err
-	}
-	var itemID int64
-	err = s.DB.QueryRowContext(ctx, `SELECT item_id FROM debrid_files WHERE id = ?`, id).Scan(&itemID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return err
-	}
-	if _, err := s.DB.ExecContext(ctx, `DELETE FROM debrid_files WHERE id = ?`, id); err != nil {
-		return err
-	}
-	var left int
-	if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM debrid_files WHERE item_id = ?`, itemID).Scan(&left); err != nil || left > 0 {
-		return err
-	}
-	var remote string
-	if err := s.DB.QueryRowContext(ctx, `SELECT remote_id FROM debrid_items WHERE id = ?`, itemID).Scan(&remote); err != nil {
-		return err
-	}
-	if remote != "" && s.Provider != nil {
-		if err := s.Provider.Delete(ctx, remote); err != nil {
-			return fmt.Errorf("remove the item from TorBox: %w", err)
-		}
-		s.log().Info("debrid: removed an item no file uses from the TorBox account", "torrent_id", remote)
-	}
-	_, err = s.DB.ExecContext(ctx, `DELETE FROM debrid_items WHERE id = ?`, itemID)
-	return err
 }

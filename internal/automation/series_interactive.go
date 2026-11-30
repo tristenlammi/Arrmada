@@ -711,6 +711,11 @@ func (c *Coordinator) rescanSeries(ctx context.Context, seriesID int64, confirme
 	recordedAt := recordedEpisodeFiles(s)
 	dupes := 0
 	for key, found := range byEpisode {
+		if debridpath.IsLink(recordedAt[key]) {
+			// Served from TorBox: only an admin's Delete (Locally) or a normal import ever
+			// changes which file it is, never a rescan.
+			continue
+		}
 		best, files, ok := keptEpisodeFile(found, recordedAt[key], s)
 		if !ok {
 			dupes += len(found)
@@ -779,10 +784,12 @@ func (c *Coordinator) showEpisodeVideos(ctx context.Context, s series.Series, im
 	// it hasn't recorded ("Show - S01E01 - Pilot (Unaired).mkv") is something else, never
 	// claimed nor offered for deletion. A flat show (or one with no files yet) reads them.
 	recorded, loose := 0, false
+	recordedPath := map[string]bool{}
 	for _, sn := range s.Seasons {
 		for _, e := range sn.Episodes {
 			if e.HasFile && e.FilePath != "" {
 				recorded++
+				recordedPath[filepath.Clean(e.FilePath)] = true
 				loose = loose || filepath.Dir(filepath.Clean(e.FilePath)) == filepath.Clean(dir)
 			}
 		}
@@ -795,6 +802,9 @@ func (c *Coordinator) showEpisodeVideos(ctx context.Context, s series.Series, im
 		}
 		if seasonsOnly && filepath.Dir(filepath.Clean(v.Path)) == filepath.Clean(dir) {
 			continue
+		}
+		if debridpath.IsDebrid(v.Path) && !recordedPath[filepath.Clean(v.Path)] {
+			continue // a TorBox link no episode records is never adopted or weighed
 		}
 		out = append(out, v)
 	}
@@ -1136,6 +1146,11 @@ func (c *Coordinator) SeriesDuplicates(ctx context.Context, seriesID int64) ([]D
 	for key, found := range byEpisode {
 		files := episodeClaims(found, recorded[key], s)
 		if len(files) < 2 {
+			continue
+		}
+		if slices.ContainsFunc(files, func(f library.FoundVideo) bool { return debridpath.IsDebrid(f.Path) }) {
+			// A TorBox link and a local copy: never offered against each other. Only an
+			// admin's Delete or Delete (Locally) removes a local file in favour of TorBox.
 			continue
 		}
 		best := keepOf(files)

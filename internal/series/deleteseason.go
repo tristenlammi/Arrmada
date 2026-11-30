@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/tristenlammi/arrmada/internal/debrid/debridpath"
 	"github.com/tristenlammi/arrmada/internal/library"
 )
 
@@ -78,8 +79,8 @@ func (s *Service) SeasonDeletePlan(ctx context.Context, seriesID int64, season i
 		plan.Paths = []string{}
 	}
 	for _, p := range own {
-		if fi, err := os.Stat(p); err == nil {
-			plan.Bytes += fi.Size()
+		if fi, err := os.Stat(p); err == nil && !debridpath.IsLink(p) {
+			plan.Bytes += fi.Size() // a TorBox link frees nothing local
 		}
 	}
 	return plan, nil

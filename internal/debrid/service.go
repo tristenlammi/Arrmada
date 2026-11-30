@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -56,6 +57,15 @@ type Service struct {
 	// The repoint task (serve.go, repoint.go), the same way.
 	serveSched        TaskScheduler
 	repointRegistered bool
+
+	// Protected lists the folders a mount may never be in or contain: every library
+	// folder, the downloads folders and the app's data folder (SetRoots).
+	Protected func(ctx context.Context) []string
+
+	// Queued TorBox removals (cleanup.go) and the WebDAV listing's generation.
+	cleanupWG sync.WaitGroup
+	cleanupMu sync.Mutex
+	davGen    atomic.Uint64
 }
 
 // ErrBusy is a check that waited for a running library check and gave up.
@@ -247,9 +257,13 @@ func (s *Service) SetState(ctx context.Context, to State) (CheckResult, error) {
 // servedFiles counts films and episodes served from TorBox (source = 'debrid').
 func (s *Service) servedFiles(ctx context.Context) (int, error) {
 	var n int
+	// Every trace counts: a file served from TorBox, a TorBox file still recorded, and an
+	// item still in the account (its removal queued, or failed).
 	err := s.DB.QueryRowContext(ctx, `SELECT
 		(SELECT COUNT(*) FROM movies WHERE source = 'debrid') +
 		(SELECT COUNT(*) FROM movie_versions WHERE source = 'debrid') +
-		(SELECT COUNT(*) FROM episodes WHERE source = 'debrid')`).Scan(&n)
+		(SELECT COUNT(*) FROM episodes WHERE source = 'debrid') +
+		(SELECT COUNT(*) FROM debrid_files) +
+		(SELECT COUNT(*) FROM debrid_items)`).Scan(&n)
 	return n, err
 }

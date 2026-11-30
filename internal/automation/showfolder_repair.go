@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/tristenlammi/arrmada/internal/debrid/debridpath"
 	"github.com/tristenlammi/arrmada/internal/libfolders"
 	"github.com/tristenlammi/arrmada/internal/library"
 	"github.com/tristenlammi/arrmada/internal/parser"
@@ -172,6 +173,11 @@ func episodeCopyIn(seasonDir, to, from string, season, episode int) string {
 // show's folder already has: the misplaced one goes to the recycle bin when it's the same
 // file or a lower quality one, and both stay — for the person to choose — otherwise.
 func (c *Coordinator) misplacedCopyVerdict(ctx context.Context, from, release string, size int64, existing string, binOn bool) (string, string) {
+	if debridpath.IsDebrid(from) || debridpath.IsDebrid(existing) {
+		// Never compared (that reads TorBox's file over the network), and a local copy is
+		// never binned because TorBox has one.
+		return MisplacedLeave, "One of the copies is served from TorBox, so neither is touched."
+	}
 	fi, ferr := os.Stat(from)
 	ei, eerr := os.Stat(existing)
 	if ferr != nil || eerr != nil {
@@ -220,6 +226,9 @@ func (c *Coordinator) copyResolution(ctx context.Context, path, release string, 
 // without reading two whole episodes, and only ever used to recycle the second copy of a
 // file whose twin stays in place.
 func sameContent(a, b string) bool {
+	if debridpath.IsDebrid(a) || debridpath.IsDebrid(b) {
+		return false // never read samples from TorBox's file
+	}
 	fa, err := os.Open(a)
 	if err != nil {
 		return false
