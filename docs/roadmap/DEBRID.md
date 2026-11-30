@@ -1,0 +1,175 @@
+# Debrid (TorBox) as an optional second source
+
+Status: design, not started (2026-11-30). Based on `main` (highest migration 0356). Feasibility was tested in a separate spike (`C:\Projects\PlexStremio`: README "Live TorBox results" and "TorBox slot test", `analysis/tv-cache.csv`).
+
+**Optional, off by default.** With the switch off Arrmada behaves exactly as today: no TorBox calls, no extra UI, no extra columns read. Turning it on adds a second place a file can come from; turning it off again never touches a local file.
+
+The idea: a title's file is either on local disk (as today) or a link to the same media cached on TorBox. Plex and Jellyfin see one path either way, so users don't see a difference. **New requests** check TorBox first and are instant when the release is cached, otherwise they download locally as today. Titles already on disk show an indicator when TorBox has them cached; an admin *may* choose **Delete (Locally)** on such a title to free the disk, and it keeps playing from TorBox. A **keeper** job keeps debrid-backed titles in the TorBox account.
+
+**Arrmada never deletes a local file because of debrid.** No job, sweep, policy or switch state removes local media. The only way a local file goes is an admin choosing Delete (Locally) (or the normal Delete) on that title.
+
+## How TorBox works (what this design relies on)
+- TorBox holds a large shared **cache** of torrents its users have downloaded. It can't be browsed or searched (the search service is gone); the only question it answers is *"is this exact torrent (by info hash) cached?"*
+- To use a cached torrent you **add it to your own account**. For a cached hash that is instant (~1 s) and uses no download slot. Only what's in **your account** appears in the API file list and in WebDAV, so Plex/Jellyfin can only ever see your account's items, never the whole cache.
+- Items nobody downloads from for 30 days are removed from your account (not from the cache); re-adding by hash brings them back if still cached.
+- So Arrmada still needs the indexers: they say which releases exist and give their hashes. TorBox then turns "found it" into "available now" without a download.
+
+## What was measured (spike, Australia, TorBox Standard)
+
+- **Coverage:** S01E01 of all 482 shows in a real 35.3 TB TV library: **98.8% of the TB cached at 1080p+** (476 shows). Not cached: 2 shows (0.30 TB); below 1080p only: 2 (0.11 TB).
+- **Adding a cached torrent:** 0.5–1.3 s (`createtorrent` → "Found Cached Torrent"). It lands `download_state=cached, active=false`. **Cached adds use no active slots:** 7 items on a 5-slot plan, with seeding on and off.
+- **WebDAV lags; the API doesn't.** New items didn't appear in `webdav.torbox.app` (TorBox says the listing refreshes every ~15 min). `requestdl` returned a working direct link in 0.8 s, first byte 1.1 s later.
+- **Streaming through rclone:** first byte ~1 s, one connection 50–75 Mb/s, 4 parallel connections ~280 Mb/s (TorBox limits per connection). `--vfs-read-chunk-streams 4` cut cold seeks from ~930 ms to ~390 ms.
+- **Limits that matter:** items not downloaded for **30 days are removed** from the account; permanent storage (AirLock) is 300 GB / 500 GB / 1 TB per plan; max 200 GB per download (Essential/Standard); downloads with no progress for 2 days are removed; nothing is guaranteed against DMCA takedowns or policy changes. The search API host `search-api.torbox.app` no longer resolves; cache checks go by **hash** (`/v1/api/torrents/checkcached`, ≤50 per call, answers cached for 1 h).
+- **Free plan:** WebDAV logs in but lists nothing, and there's no API. **A paid plan is required**; the settings check says so.
+
+## Design
+
+### The switch
+- Setting `debrid.enabled` (`settings.GetBool`, default **false**), under Settings → Download clients → "Debrid (TorBox)". Every debrid code path checks it first and returns early when off: no client is built, no jobs are scheduled, no UI routes render, and badges and actions are hidden.
+- **States:** *Off* (default) → *On* → *Paused* → *Off*.
+  - **Paused:** existing debrid-backed titles keep playing and the keeper keeps running, but nothing new goes to TorBox (requests download locally) and Delete (Locally) is hidden. This is the "stop using it without breaking anything" state.
+  - **Turning Off** with debrid-backed titles asks which of two things to do:
+    1. **Bring them back locally:** each debrid-backed file is marked wanted with `search_paced = 1`, so the existing paced sweep re-downloads it at most 10 per sweep. Each link stays in place until its local file is imported, then gets replaced. The switch finishes turning off when none are left (progress shown).
+    2. **Drop them:** links are removed, and those episodes or films become missing/wanted as if their files had been deleted. Nothing is searched unless the title is monitored.
+  - Turning off never deletes or changes a local file. With no debrid-backed titles it's instant.
+- **Connection check** when turning on: `GET /v1/api/user/me`. The plan must be paid (free plans have no API or WebDAV); the answer is shown (plan, slots, permanent storage).
+
+### Provider interface
+- New package `internal/debrid`: a `Provider` interface (`CheckCached(hashes)`, `Add(hash|magnet)`, `List()`, `Files(item)`, `Link(item, file)`, `Delete(item)`, `Account()`), with **TorBox** as the only implementation (`internal/debrid/torbox`). Keeping it behind an interface leaves room for another provider later; it isn't a goal now.
+- TorBox calls: `checkcached?hash=a,b,…&format=list`, `createtorrent` (form: `magnet`, `seed=3` (don't seed), `allow_zip=false`), `mylist?bypass_cache=true`, `requestdl?token=…&torrent_id=…&file_id=…`, `controltorrent {operation:"delete"}`, `user/me`.
+- **The API key** is stored with the other provider secrets, never logged, never returned by the API. `requestdl` URLs carry the token, so they're treated as secrets too (never logged, redacted in errors).
+- Rate limiting: one client, ≤5 requests/s, `checkcached` batched by 50.
+
+### Where debrid files live (serving)
+Requirement: **a debrid-backed title must keep playing when Arrmada is down.** The measured WebDAV lag means links can't wait for WebDAV. A hybrid covers both:
+
+- **Two read-only rclone mounts**, shared into Arrmada's and Plex's/Jellyfin's containers at the **same paths**:
+  - `/mnt/debrid/torbox`: TorBox's own WebDAV (`webdav.torbox.app`). Doesn't depend on Arrmada. Lags ~15 min for new items.
+  - `/mnt/debrid/arrmada`: a small WebDAV served by Arrmada (`internal/debrid/dav`) listing only the files Arrmada has linked, each fetched through `requestdl` on demand (cached ~1 h, refetched on 4xx). Instant, but depends on Arrmada.
+- **Linking:** library entries are **symlinks** at the normal library path and name (`/media/tv/Show/Season 01/Show - S01E01 - ….mkv`). A new link points into `/mnt/debrid/arrmada/…`. A **repoint sweep** (every 5 min) moves each link to its `/mnt/debrid/torbox/<item name>/<file path>` twin as soon as that path exists (usually under 15 min). In steady state, nothing played depends on Arrmada.
+- Mount flags from the spike: `--read-only --allow-other --dir-cache-time 30s --vfs-cache-mode full --vfs-read-chunk-size 16M --vfs-read-chunk-streams 4 --buffer-size 64M`, with a bounded cache size. Documented for Unraid (shared mounts propagate there; they don't on Docker Desktop).
+- **WebDAV path:** a file's WebDAV path is its `mylist` `files[].name` (e.g. `Big Buck Bunny/Big Buck Bunny.mp4`, which matched the WebDAV listing exactly; tested 2026-11-30). For single-file torrents with no folder in `name`, try both `<name>` at the root and `<item name>/<name>`. The repoint sweep only trusts a path that exists with the expected size. Season packs get confirmed during Phase 2.
+
+### Data model (migration `0357_debrid`)
+- `debrid_items`: `id`, `provider`, `remote_id` (TorBox torrent id), `info_hash`, `name`, `added_at`, `last_seen_at`, `status` (`ok` | `missing` | `lost`), `pinned` (AirLock).
+- `debrid_files`: `id`, `item_id`, `remote_file_id`, `path` (inside the item), `size`.
+- `movie_versions` and `episodes`: `source TEXT NOT NULL DEFAULT 'local'` (`local` | `debrid`), `debrid_file_id INTEGER NOT NULL DEFAULT 0`, `cache_state TEXT NOT NULL DEFAULT ''` (`exact` | `equivalent` | `none` | `''` = unchecked), `cache_checked_at`.
+- All defaults mean "local, unchecked", so with the switch off nothing reads or writes them.
+
+### Cache indicator (only when on)
+- Per film version and episode:
+  - 🟢 **exact:** the hash it was imported from (`imports.download_hash` / `grabs.info_hash`) is cached; Delete (Locally) would serve the identical file.
+  - 🟡 **equivalent:** no exact match, but an indexer release that meets the title's quality profile is cached.
+  - ⚪ **none.**
+- A **cache sweep** (daily, plus on demand per title) checks exact hashes in batches of 50. Equivalents are searched only for titles an admin is looking at, or on request, so indexers aren't hammered.
+- UI: a small badge on title, season and episode rows in the Movies and TV tabs. A filter "cached on TorBox" in the library lists, with a total "could be served from TorBox: N TB" figure. The badge is information only; it never triggers anything.
+- Files imported from Usenet have no info hash, and older or arr-imported files may have none recorded, so they can't be `exact`. The Phase 1 numbers show how much of the library really qualifies.
+
+### Requests
+- After the existing search ranks releases for a request or a missing sweep, with the switch **On**, the top candidates' hashes go through `checkcached`. A per-quality-profile **policy** decides:
+  - *Prefer cached* (**default**, decided 2026-11-30): take the best **cached** release that meets the profile; if none, download locally as today.
+  - **Release shape for shows:** TorBox gets **whole-season (or bigger) releases only**. Per-episode releases never go to TorBox; if no cached season-level release meets the profile (or the only ones exceed the plan's per-download limit, 200 GB on Standard), the episodes download locally the normal way (qBittorrent or Usenet). Films are single releases and unaffected.
+  - *Best only*: use debrid only if the release Arrmada would pick anyway is cached.
+  - *Never*: this profile always downloads locally (e.g. a "Keep local" profile; also a per-title `keep_local` flag).
+- A cached pick: `Add` → wait for `mylist` to list the files (seconds) → map files to episodes with the series service's existing `ResolveEpisodes` (as `arrimport` and `automation/reviews.go` do) → symlink each at its library path → `source=debrid` → partial Plex/Jellyfin scan (`plexscan`, `mediaserver`). It goes through the normal import path, so naming, history, notifications and request status behave as for a local import.
+- Not cached → today's flow (`download.Service.AddDownload` to qBittorrent/SABnzbd). The debrid path is a new branch before `AddDownload`, not a new download-client kind, so client priority and categories are unchanged.
+
+### Delete (Locally) (admin only)
+- With the switch **On**, a film, show or season whose files are **`exact`** gets an extra delete option next to the normal Delete: **Delete (Locally)**. It removes the local files but keeps the title in the library, now served from TorBox. It's never offered for `equivalent` or `none` files, never runs in bulk without the admin selecting the titles, and never runs on its own.
+- The confirmation says plainly: *"These files will be deleted from disk. The title stays in your library and plays from TorBox from now on. If TorBox loses it, it will need downloading again."* It shows the size freed.
+- Per file, in this order; **any failure stops and leaves the local file untouched**:
+  1. Check cached again (answers can be an hour old).
+  2. `Add` to the account; wait for `mylist` to list the file.
+  3. Link it into `/mnt/debrid/arrmada`; **ffprobe the link** (`mediainfo`: duration within ±1% of the local file, has a video stream).
+  4. Swap the library path from the local file to the symlink atomically (rename over); `source=debrid`.
+  5. Delete the local file the way the normal Delete does today (recycle bin if the admin has it on, with its normal retention). No separate retention setting.
+- Exact matches keep the same file name, so the media server sees no change and watch state stays.
+- A season or show runs file by file, with per-file error isolation (`safego.Call`) and a summary of what moved and what stayed local and why.
+- **Bring back locally** (per title): marks the files wanted with `search_paced = 1`. When the local import completes it replaces the symlink and `source=local`. The TorBox item is deleted once no file uses it.
+- Later, maybe: an opt-in for `equivalent` releases (renamed to the new release). Not in the first version.
+
+### Keeper
+- **Every hour** (decided 2026-11-30), on start, and immediately when a playback or ffprobe of a debrid file fails: `List()` and compare with `debrid_items`. One cheap call per run.
+- It doesn't try to keep items alive: TorBox exposes no "last accessed" time, and fetching a link plus reading from the file changed no field on the item (`updated_at` unchanged, `expires_at` empty on Standard; tested 2026-11-30). Detect-and-re-add is the whole strategy.
+  - **Item gone from the account** (30-day purge, manual delete): re-`Add` by hash. If still cached it's back in a second, with the same files; links are refreshed. `status=ok`.
+  - **Item gone and no longer cached** (`status=lost`): the attention panel says so. With the switch On, the files are marked wanted (`search_paced = 1`) so they download locally. Meanwhile they show as missing, not broken.
+  - **Files changed** (rare): relink by name and size; anything that can't be matched → `lost` handling.
+- `pinned` items are placed in permanent storage (AirLock) up to the plan's limit. Pinning is a per-title action for things you can't risk losing (re-adding is still the main defence).
+- The repoint sweep and keeper run only when the switch is On or Paused.
+
+### Everything else that reads files has to know about debrid
+- **Importer:** size checks use `os.Stat` (follow links), not `d.Info()`/lstat (`internal/library/importer.go:1276`, used for films at 2205 and episodes at 1240), only for paths under the debrid mounts. **Never hardlink or copy from a debrid mount:** `linkOrCopyReport` (`importer.go:2561`) refuses, so a fallback copy can't pull a whole file over the network.
+- **Library scan:** doesn't adopt files under `/mnt/debrid/*` as new titles; it follows library symlinks into them but treats a dangling one as "debrid file missing" (keeper's problem), not "file deleted".
+- **Convert, subtitles extraction, intro detection, media analysis, preview thumbnails:** skip `source=debrid` (they'd read whole files over the network). Subtitles from providers still work.
+- **Upgrades:** an upgrade for a debrid-backed file prefers a cached release (link swap, instant). An uncached upgrade only downloads locally if the profile's policy allows.
+- **Disk space / dashboard:** debrid-backed TB is counted separately ("served from TorBox: N TB"), not as used local space.
+- **Recycle bin / deletes:** deleting a debrid-backed file removes the link and, when no other file uses it, the TorBox item. It never goes to the recycle bin (there's nothing local).
+- **Media servers:** the setup docs say to turn off Plex's "Generate video preview thumbnails", "Generate intro/credits markers" and "Perform extensive media analysis" (and Jellyfin's equivalents) for libraries with debrid files.
+
+### Failure behaviour
+| Situation | What users see | What Arrmada does |
+|---|---|---|
+| Arrmada down | Linked titles keep playing (steady-state links point at TorBox's own WebDAV). Titles linked in the last ~15 min don't play until it's back. | — |
+| TorBox down | Debrid-backed titles fail to play; local titles fine | Health check goes red; keeper retries; no relinking or deleting while TorBox errors |
+| Item purged from account | A brief gap until the keeper runs (≤1 h; on-demand run on a failed play) | Re-add by hash |
+| Content no longer cached | Title shows missing | Attention alert; local re-download (paced) |
+| Switch turned off | Nothing changes until the chosen option finishes | Bring-back-local or drop, as chosen |
+
+## Tasks
+
+Phase 0: switch and client
+- [ ] Setting `debrid.enabled` + states (Off/On/Paused) + connection check (`user/me`, plan shown, free plan refused).
+- [ ] `internal/debrid` interface, TorBox client (rate limit, batching, secret handling, redaction tests).
+- [ ] Migration `0357_debrid` (tables, columns with local/unchecked defaults).
+- [ ] Settings card; everything else hidden while off (UI tests both ways).
+
+Phase 1: indicator (read-only, safe to ship alone)
+- [ ] Cache sweep (exact by `imports.download_hash`), per-title on-demand check incl. equivalents.
+- [ ] Badges, "cached on TorBox" filter, "space offloadable" total.
+
+Phase 2: serving
+- [ ] `internal/debrid/dav` (Arrmada's WebDAV over `requestdl`), symlink creation, repoint sweep.
+- [ ] Importer `Stat` for debrid paths; refuse link/copy from debrid mounts; scan rules.
+- [ ] Skips in Convert, subtitles extraction, analysis jobs; disk space split.
+- [ ] Unraid docs: rclone mounts, shared paths, media-server settings.
+
+Phase 3: requests
+- [ ] Per-profile policy (Prefer cached / Best only / Never) and per-title `keep_local`.
+- [ ] Cached branch before `AddDownload`; import through the normal path; request status.
+
+Phase 4: Delete (Locally) and bring back
+- [ ] Delete (Locally) on exact titles (re-check, add, link, ffprobe, atomic swap, then the normal delete; stop on any failure with the local file untouched). Confirmation text; per-file summary.
+- [ ] Bring back locally (paced search, replace link on import, delete unused TorBox item).
+- [ ] Test that no code path other than an admin's Delete / Delete (Locally) removes a local file (switch off, pause, keeper, `lost` items, failures).
+
+Phase 5: keeper
+- [ ] Keeper job (re-add purged, `lost` handling, attention alerts, local fallback), AirLock pinning.
+- [ ] Turning off: bring-back-local / drop flows with progress.
+
+Verification
+- [ ] End to end against a real TorBox account with Big Buck Bunny / Sintel (legal test media) plus a synthetic library: request → cached link → play in Plex and Jellyfin; Delete (Locally) → play; delete the item in TorBox → keeper restores; switch off both ways; Arrmada stopped → steady-state links still play.
+
+## Decisions (2026-11-30)
+- **Arrmada never deletes local files because of debrid.** Freeing disk is the admin's choice, title by title, via **Delete (Locally)**, offered only on `exact` matches. No bulk offload job and no offload retention setting.
+- **TorBox is for new requests**; existing titles only show the indicator.
+- **Requests:** *Prefer cached* is the default policy (per-profile override: Best only / Never).
+- **Show releases on TorBox:** season-level only. Per-episode releases, and season releases over the plan's per-download limit, download locally (qBittorrent/Usenet).
+- **Keeper:** hourly, plus on start and on a failed play; detect-and-re-add (TorBox gives no way to refresh an item's 30-day timer).
+- **WebDAV path:** `files[].name` from `mylist`, with the single-file fallback; season packs confirmed in Phase 2.
+
+## Still open
+- **Usenet on TorBox** (Pro only): out of scope for now.
+- **Untested at scale** (check before Phase 2 and Phase 5):
+  - whether `mylist` returns thousands of items in one call or pages;
+  - any cap on items per account;
+  - two items with the same name in WebDAV;
+  - per-account limits on simultaneous streams with several Plex users.
+- **Keeper re-adds vs TorBox's terms:** re-adding purged items every month, at library scale, may be something TorBox objects to. Read the terms before Phase 5. If the account is lost, every TorBox-served title stops playing, although local files are never affected.
+- **Who it suits:** the shared rclone mounts need FUSE and mount propagation, and the same paths in Arrmada's and the media server's containers. That works on Unraid, but not on Docker Desktop or with Plex on another machine. Off by default, documented, and maybe rclone bundled in the AIO image.
+
+## Not done here
+- Other debrid providers (the interface allows them).
+- Streaming without a mount (Plex can't play remote URLs as library files).
+- Music, books and audiobooks: video only.
+- Any legal or ToS review; this doc only covers the mechanics.
