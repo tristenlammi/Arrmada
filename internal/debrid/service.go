@@ -81,6 +81,10 @@ type Service struct {
 	// (outagePause), so a sweep doesn't wait on a dead TorBox for every title.
 	pauseMu     sync.Mutex
 	pausedUntil time.Time
+
+	// Acquires of one hash run one at a time (lockHash).
+	hashMu    sync.Mutex
+	hashLocks map[string]*hashLock
 }
 
 // ErrBusy is a check that waited for a running library check and gave up.

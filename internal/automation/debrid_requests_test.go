@@ -1094,3 +1094,102 @@ func TestDebridSeasonFailedRowsMatchTheLink(t *testing.T) {
 		t.Errorf("link -> %q, want the new item", got)
 	}
 }
+
+// A panic while a season's files are being linked. On the first file (nothing recorded
+// yet): its link is taken back, the episodes stay as they were, the added item is removed,
+// and the season downloads as usual. On the second (the first episode recorded): that one
+// stays served from TorBox, the second's link is taken back and its row left as it was,
+// and the pack isn't grabbed a second time.
+func TestDebridSeasonPanicPartWay(t *testing.T) {
+	for _, at := range []int{1, 2} {
+		t.Run(fmt.Sprint("file ", at), func(t *testing.T) {
+			r := newTBRig(t, debrid.StateOn)
+			s := r.addShow(t)
+			r.tb.cache(lightsPack, lightsFiles()...)
+			calls := 0
+			debridStepHook = func(step string) {
+				if step == "season-linked" {
+					if calls++; calls == at {
+						panic("boom while linking the season")
+					}
+				}
+			}
+			t.Cleanup(func() { debridStepHook = nil })
+			n, _ := r.c.grabSeriesFrom(r.ctx, s, []indexer.Release{{Title: lightsPack, Indexer: "Fake", DownloadURL: magnetFor(lightsPack), SizeBytes: 8 << 30}})
+			r.d.WaitCleanup()
+			r.tb.mu.Lock()
+			left := len(r.tb.items)
+			r.tb.mu.Unlock()
+			eps := r.episodes(t, s.ID)
+			if at == 1 {
+				if n != 1 || r.qbitAdds() != 1 || left != 0 {
+					t.Fatalf("grabbed %d, qbit adds %d, items %d; want the usual download and nothing left", n, r.qbitAdds(), left)
+				}
+				for e, got := range eps {
+					if got[0] != "0" || got[2] != "local" {
+						t.Errorf("E%02d: %v, want as it was", e, got)
+					}
+				}
+				assertNoLinks(t, r.tv)
+				var files int
+				_ = r.c.db.QueryRow(`SELECT COUNT(*) FROM debrid_files`).Scan(&files)
+				if files != 0 {
+					t.Errorf("%d TorBox files still recorded", files)
+				}
+				return
+			}
+			if n != 1 || r.qbitAdds() != 0 || left != 1 {
+				t.Fatalf("grabbed %d, qbit adds %d, items %d; want served from TorBox once", n, r.qbitAdds(), left)
+			}
+			if got := eps[1]; got[0] != "1" || got[2] != "debrid" || !debridpath.IsLink(got[1]) {
+				t.Errorf("E01: %v, want served from TorBox", got)
+			}
+			for e := 2; e <= 4; e++ {
+				if got := eps[e]; got[0] != "0" || got[2] != "local" {
+					t.Errorf("E%02d: %v, want as it was", e, got)
+				}
+			}
+			links := 0
+			_ = filepath.WalkDir(r.tv, func(p string, d fs.DirEntry, err error) error {
+				if err == nil && d.Type()&fs.ModeSymlink != 0 {
+					links++
+				}
+				return nil
+			})
+			if links != 1 {
+				t.Errorf("%d links in the library, want E01's only", links)
+			}
+		})
+	}
+}
+
+// A panic right after linking re-added a torrent (ErrItemRemoved): the pick knows of the
+// new item already, so it's removed, and the film downloads as usual.
+func TestDebridPanicAfterReadd(t *testing.T) {
+	r := newTBRig(t, debrid.StateOn)
+	r.tb.cache(heatUHD, tbFile(heatUHD+".mkv", 60<<30))
+	if _, err := r.c.db.Exec(`INSERT INTO debrid_items (provider, remote_id, info_hash, status) VALUES ('torbox', '777', 'x', 'deleting')`); err != nil {
+		t.Fatal(err)
+	}
+	r.tb.ids = []string{"777", "778"}
+	debridStepHook = func(step string) {
+		if step == "readded" {
+			panic("boom after the re-add")
+		}
+	}
+	t.Cleanup(func() { debridStepHook = nil })
+	if n := r.grabHeat(t); n != 1 || r.qbitAdds() != 1 {
+		t.Fatalf("grabbed %d, qbit adds %d; want the usual download", n, r.qbitAdds())
+	}
+	r.d.WaitCleanup()
+	r.tb.mu.Lock()
+	deleted := append([]string(nil), r.tb.deleted...)
+	r.tb.mu.Unlock()
+	found := false
+	for _, id := range deleted {
+		found = found || id == "778"
+	}
+	if !found {
+		t.Errorf("the re-added item 778 stayed in the account (deleted %v)", deleted)
+	}
+}

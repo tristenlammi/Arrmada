@@ -111,6 +111,8 @@ func (s *Service) Repoint(ctx context.Context) (RepointReport, error) {
 	// TorBox files no film or episode uses any more (a title deleted while its link wasn't
 	// at its recorded path): forgotten, their items removed from the account.
 	s.pruneOrphans(ctx)
+	// Items Arrmada added but never linked or discarded (a crash, a lost answer).
+	s.sweepAdding(ctx)
 	if rep.Moved > 0 {
 		s.log().Info("debrid: moved links to TorBox's own mount", "moved", rep.Moved, "waiting", rep.Waiting)
 	}

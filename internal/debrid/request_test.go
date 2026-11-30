@@ -23,6 +23,9 @@ type reqProvider struct {
 	adds    int
 	noFiles bool
 	addID   string // the id Add answers with, when set (TorBox answering with an item it has)
+	// lostAnswer: Add adds the item but answers an error (the answer was lost).
+	lostAnswer bool
+	onAdd      func() // runs inside Add, after the item is in the account
 }
 
 func newReqFixture(t *testing.T) (serveFixture, *reqProvider) {
@@ -45,6 +48,12 @@ func (p *reqProvider) Add(_ context.Context, magnet string) (Added, error) {
 	}
 	p.account[id] = Item{ID: id, Hash: h, Name: "Sintel", State: "cached",
 		Files: []File{{ID: "1", Name: "Sintel/Sintel.mkv", Size: 4096}, {ID: "2", Name: "Sintel/Sintel.srt", Size: 10}}}
+	if p.onAdd != nil {
+		p.onAdd()
+	}
+	if p.lostAnswer {
+		return Added{}, lostErr{}
+	}
 	return Added{ID: id, Hash: h, Cached: true}, nil
 }
 
@@ -58,7 +67,10 @@ func (p *reqProvider) List(context.Context) ([]Item, error) {
 	return out, nil
 }
 
-func (p *reqProvider) Item(_ context.Context, id string) (Item, error) {
+func (p *reqProvider) Item(ctx context.Context, id string) (Item, error) {
+	if err := ctx.Err(); err != nil {
+		return Item{}, err
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	it, ok := p.account[id]
@@ -77,6 +89,12 @@ func (p *reqProvider) Delete(ctx context.Context, id string) error {
 	p.mu.Unlock()
 	return p.serveProvider.Delete(ctx, id)
 }
+
+// lostErr is TorBox not answering (the client's transient errors say so).
+type lostErr struct{}
+
+func (lostErr) Error() string   { return "connection reset" }
+func (lostErr) Transient() bool { return true }
 
 const sintelHash = "08ada5a7a6183aae1e09d831df6748d566095a10"
 
@@ -210,15 +228,28 @@ func TestAcquireAndDiscard(t *testing.T) {
 	if err != nil || !acq.Added || len(acq.Item.Files) != 2 || acq.Item.Hash != sintelHash {
 		t.Fatalf("acquire: %+v %v", acq, err)
 	}
+	// Acquired again before it was linked: the same item, still Arrmada's own add.
 	again, err := f.s.Acquire(ctx, sintelHash)
-	if err != nil || again.Added || again.Item.ID != acq.Item.ID || p.adds != 1 {
-		t.Fatalf("second acquire should reuse the item: %+v %v (adds %d)", again, err, p.adds)
+	if err != nil || !again.Added || again.Item.ID != acq.Item.ID || p.adds != 1 {
+		t.Fatalf("second acquire should reuse the item as Arrmada's: %+v %v (adds %d)", again, err, p.adds)
 	}
-	f.s.Discard(again) // already there: kept
+	// An item the owner added is used as it is and never removed.
+	theirs := strings.Repeat("c", 40)
+	p.mu.Lock()
+	p.account["77"] = Item{ID: "77", Hash: theirs, Name: "Theirs", State: "cached", Files: []File{{ID: "1", Name: "t.mkv", Size: 9}}}
+	p.mu.Unlock()
+	own, err := f.s.Acquire(ctx, theirs)
+	if err != nil || own.Added || own.Item.ID != "77" {
+		t.Fatalf("the owner's item: %+v %v", own, err)
+	}
+	f.s.Discard(own) // already there: kept
 	f.s.WaitCleanup()
 	if len(p.deletes()) != 0 {
 		t.Fatalf("an item that was already in the account was removed: %v", p.deletes())
 	}
+	p.mu.Lock()
+	delete(p.account, "77")
+	p.mu.Unlock()
 	f.s.Discard(acq)
 	f.s.WaitCleanup()
 	if d := p.deletes(); len(d) != 1 || d[0] != acq.Item.ID {

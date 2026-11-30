@@ -444,7 +444,8 @@ func (s *Service) pruneOrphans(ctx context.Context) {
 			s.log().Warn("debrid: couldn't forget an unused TorBox file", "err", err)
 		}
 	}
-	irows, err := s.DB.QueryContext(ctx, `SELECT id, status FROM debrid_items i WHERE status NOT IN (?, ?) AND NOT EXISTS (SELECT 1 FROM debrid_files WHERE item_id = i.id)`, itemDeleted, itemForgotten)
+	// An item being added (Acquire, not linked yet) is left to sweepAdding.
+	irows, err := s.DB.QueryContext(ctx, `SELECT id, status FROM debrid_items i WHERE status NOT IN (?, ?, ?) AND NOT EXISTS (SELECT 1 FROM debrid_files WHERE item_id = i.id)`, itemDeleted, itemForgotten, itemAdding)
 	if err != nil {
 		return
 	}

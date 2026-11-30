@@ -365,7 +365,7 @@ func (c *Coordinator) importDebridMovie(ctx context.Context, st *pickState, m mo
 		c.debrid.Discard(acq)
 		return err
 	}
-	link, acq, err := c.linkDebrid(ctx, debrid.LinkRequest{Kind: kind, ID: rowID, LibraryPath: target, File: file}, acq)
+	link, acq, err := c.linkDebrid(ctx, st, debrid.LinkRequest{Kind: kind, ID: rowID, LibraryPath: target, File: file}, acq)
 	st.setAcq(acq)
 	if err != nil {
 		c.debrid.Discard(acq)
@@ -443,7 +443,10 @@ func (c *Coordinator) importDebridMovie(ctx context.Context, st *pickState, m mo
 // linkDebrid links one TorBox file, adding the torrent again once when Arrmada is removing
 // the item it was in (debrid.ErrItemRemoved). It answers the item linked (the new one
 // after a re-add).
-func (c *Coordinator) linkDebrid(ctx context.Context, req debrid.LinkRequest, acq debrid.Acquired) (debrid.LinkResult, debrid.Acquired, error) {
+//
+// st, when given, learns of the re-added item at once, so a panic before this returns still
+// discards it (debridRecover).
+func (c *Coordinator) linkDebrid(ctx context.Context, st *pickState, req debrid.LinkRequest, acq debrid.Acquired) (debrid.LinkResult, debrid.Acquired, error) {
 	req.Item, req.Reused = acq.Item, !acq.Added
 	res, err := c.debrid.LinkFile(ctx, req)
 	if !errors.Is(err, debrid.ErrItemRemoved) {
@@ -453,6 +456,10 @@ func (c *Coordinator) linkDebrid(ctx context.Context, req debrid.LinkRequest, ac
 	if aerr != nil {
 		return res, acq, aerr
 	}
+	if st != nil {
+		st.setAcq(again)
+	}
+	debridStep("readded")
 	f, ok := sameFile(again.Item.Files, req.File)
 	if !ok {
 		c.debrid.Discard(again)
@@ -783,7 +790,8 @@ func (c *Coordinator) linkSeasonFile(ctx context.Context, st *pickState, s serie
 	}
 	step := &seasonStep{target: target, placed: map[int64]bool{}}
 	st.season = step
-	defer func() { st.season = nil }()
+	// Cleared on the normal return only: a deferred clear would run while a panic unwinds,
+	// before debridRecover reads it, and the links made would be left behind.
 	for _, w := range sf.wanted {
 		if c.episodeHasLocalFile(ctx, s.ID, w.Season, w.Episode) {
 			continue // a local file landed meanwhile: it stays
@@ -793,13 +801,14 @@ func (c *Coordinator) linkSeasonFile(ctx context.Context, st *pickState, s serie
 			continue
 		}
 		var res debrid.LinkResult
-		res, acq, err = c.linkDebrid(ctx, debrid.LinkRequest{Kind: debrid.RowEpisode, ID: id, LibraryPath: target, File: file}, acq)
+		res, acq, err = c.linkDebrid(ctx, st, debrid.LinkRequest{Kind: debrid.RowEpisode, ID: id, LibraryPath: target, File: file}, acq)
 		st.setAcq(acq)
 		if err != nil {
 			c.log.Info("debrid: couldn't link a TorBox file", "series", s.Title, "path", target, "err", err)
 			continue
 		}
 		step.done = append(step.done, linkedEpisode{ref: w, id: id, link: res})
+		debridStep("season-linked")
 	}
 	var placed []series.EpisodeRef
 	var failed []linkedEpisode
@@ -821,6 +830,7 @@ func (c *Coordinator) linkSeasonFile(ctx context.Context, st *pickState, s serie
 		placed = append(placed, d.ref)
 	}
 	c.undoSeasonRows(ctx, target, failed, step.done, len(placed) > 0)
+	st.season = nil
 	return placed, acq
 }
 
