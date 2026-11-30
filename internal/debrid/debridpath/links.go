@@ -177,6 +177,20 @@ func RemoveLink(p string) (bool, error) {
 	return true, d.Done()
 }
 
+// DropLinkLocked removes the debrid link at p for good without telling the unlink hook:
+// turning TorBox off ("drop them") records each row itself. Only a debrid link goes; a
+// regular file, a folder or any other link at p is left exactly as it is (Detach puts back
+// anything that took the link's place). It reports whether a link was removed. If the
+// set-aside link can't be removed, the path is still clear and the leftover (a link, never
+// a file) is swept later (SweepTemps). The caller holds Lock(p).
+func DropLinkLocked(p string) (bool, error) {
+	d, err := Detach(p)
+	if err != nil || d == nil {
+		return false, err
+	}
+	return true, removeOurLink(d.aside)
+}
+
 // ErrNotLink is a swap whose path isn't the expected link any more (deleted, or changed):
 // nothing was done.
 var ErrNotLink = errors.New("not the expected TorBox link any more")

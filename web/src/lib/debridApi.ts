@@ -47,6 +47,50 @@ export interface DebridCleanupFailure {
   dropped?: boolean;
 }
 
+/** The keeper's last run: TorBox items it found gone from the account and added back. */
+export interface DebridKeeper {
+  /** Unix seconds. */
+  at: number;
+  items: number;
+  missing: number;
+  readded: number;
+  /** Found again under another id (someone added it back). */
+  found: number;
+  /** Newly unavailable this run. */
+  lost: number;
+  /** Left for the next run. */
+  waiting: number;
+  /** Added back since TorBox was turned on. */
+  readded_total: number;
+  error?: string;
+}
+
+/** A TorBox item the keeper can't add back; its films and episodes are searched for again. */
+export interface DebridUnavailable {
+  torrent_id?: string;
+  name: string;
+  files: number;
+  reason: string;
+  since?: number;
+}
+
+/** How TorBox is being turned off. */
+export type DebridTurnOffMode = "bring_back" | "drop";
+
+/** Turning off's progress. */
+export interface DebridTurnOff {
+  mode: DebridTurnOffMode;
+  started_at: number;
+  /** Films and episodes served from TorBox when it started. */
+  total: number;
+  /** Still served from TorBox. */
+  left: number;
+  /** Of those left, how many aren't monitored, so won't come back by themselves. */
+  not_searched?: number;
+  /** TorBox items still being removed from the account. */
+  items?: number;
+}
+
 /** The Settings card. Never the key: only whether one is saved. */
 export interface DebridStatus {
   state: DebridState;
@@ -56,6 +100,12 @@ export interface DebridStatus {
   cleanup_failures?: DebridCleanupFailure[];
   /** A mount folder overlaps a library, downloads or data folder. */
   mount_problem?: string;
+  /** Films and episodes served from TorBox now: turning off asks what to do with them. */
+  served?: number;
+  keeper?: DebridKeeper;
+  unavailable?: DebridUnavailable[];
+  /** Set while TorBox is turning off. */
+  turn_off?: DebridTurnOff;
 }
 
 export interface DebridTitle {
@@ -158,6 +208,8 @@ export const debridApi = {
     req<DebridStatus>(`/api/v1/debrid/cleanup/${encodeURIComponent(torrentID)}`, { method: "DELETE" }),
   status: () => req<DebridStatus>("/api/v1/debrid"),
   setState: (state: DebridState) => req<DebridStatus>("/api/v1/debrid", { method: "PUT", body: JSON.stringify({ state }) }),
+  /** Turn TorBox off with files served from it: bring them back locally, or drop them. */
+  turnOff: (mode: DebridTurnOffMode) => req<DebridStatus>("/api/v1/debrid/turn-off", { method: "POST", body: JSON.stringify({ mode }) }),
   /** The key is checked first; a key TorBox refuses (or a free plan's) isn't saved. */
   setKey: (value: string) =>
     req<{ saved: boolean; check: DebridCheck; status: DebridStatus }>("/api/v1/debrid/key", { method: "PUT", body: JSON.stringify({ value }) }),

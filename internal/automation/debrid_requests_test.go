@@ -68,7 +68,8 @@ type tbAccount struct {
 	calls    []string
 	checkErr error
 	addErr   error
-	noFiles  bool // items never list their files
+	listErr  error // List fails (the keeper, Phase 5)
+	noFiles  bool  // items never list their files
 	deleted  []string
 	panics   bool // Account panics (a bug on the TorBox path)
 }
@@ -165,6 +166,9 @@ func (a *tbAccount) List(context.Context) ([]debrid.Item, error) {
 	a.note("list")
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if a.listErr != nil {
+		return nil, a.listErr
+	}
 	var out []debrid.Item
 	for _, it := range a.items {
 		out = append(out, it)

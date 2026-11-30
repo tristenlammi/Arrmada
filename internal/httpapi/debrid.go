@@ -57,6 +57,9 @@ func (a *api) registerDebridRoutes(mux *router) {
 	mux.HandleFunc("POST /api/v1/debrid/series/{id}/bring-back", a.requireRole(auth.RoleAdmin, a.debridRoute(a.handleDebridBringBackSeries)))
 	// Dismiss a TorBox removal that failed, from the card (admin).
 	mux.HandleFunc("DELETE /api/v1/debrid/cleanup/{torrent}", a.requireRole(auth.RoleAdmin, a.debridRoute(a.handleDebridDismissCleanup)))
+	// Turning off with films or episodes served from TorBox (Phase 5): bring them back
+	// locally, or drop them (admin, from the card).
+	mux.HandleFunc("POST /api/v1/debrid/turn-off", a.requireRole(auth.RoleAdmin, a.debridRoute(a.handleDebridTurnOff)))
 	// Arrmada's WebDAV of linked TorBox files, for rclone. Public to the router because it
 	// signs rclone in itself (HTTP Basic, the mount login above), and LAN only (not ext):
 	// rclone runs beside Arrmada. 404 while debrid is Off.
@@ -157,6 +160,31 @@ func (a *api) handleDebridSetState(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	if _, err := s.SetState(ctx, to); err != nil {
 		a.writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	a.writeJSON(w, http.StatusOK, s.Status(r.Context()))
+}
+
+// handleDebridTurnOff starts turning TorBox off the way the admin chose: {"mode":
+// "bring_back"} or {"mode": "drop"}. It answers the card's status (Off at once when
+// nothing is served from TorBox).
+func (a *api) handleDebridTurnOff(w http.ResponseWriter, r *http.Request) {
+	s, ok := a.debridService(w)
+	if !ok {
+		return
+	}
+	var body struct {
+		Mode string `json:"mode"`
+	}
+	if !a.decodeJSON(w, r, &body) {
+		return
+	}
+	if err := s.BeginTurnOff(r.Context(), body.Mode); err != nil {
+		code := http.StatusBadRequest
+		if errors.Is(err, debrid.ErrDropping) || errors.Is(err, debrid.ErrNoRecorder) {
+			code = http.StatusConflict
+		}
+		a.writeError(w, code, err.Error())
 		return
 	}
 	a.writeJSON(w, http.StatusOK, s.Status(r.Context()))

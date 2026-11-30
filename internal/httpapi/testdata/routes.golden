@@ -408,6 +408,7 @@ POST /api/v1/debrid/series/{id}/check staff -
 POST /api/v1/debrid/series/{id}/delete-local admin -
 POST /api/v1/debrid/sweep admin -
 POST /api/v1/debrid/test admin -
+POST /api/v1/debrid/turn-off admin -
 POST /api/v1/downloadclients staff -
 POST /api/v1/downloadclients/restore-bundled staff -
 POST /api/v1/downloadclients/{id}/categories staff -

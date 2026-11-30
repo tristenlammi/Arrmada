@@ -158,5 +158,5 @@ var (
 	ErrFreePlan   = errors.New("this TorBox account is on the free plan, which has no API access; a paid plan is needed")
 	ErrBadState   = errors.New("unknown state; use off, on or paused")
 	ErrKeyInUse   = errors.New("switch TorBox off before removing its key")
-	ErrHasServing = errors.New("some titles are served from TorBox; turning off with them isn't available yet")
+	ErrHasServing = errors.New("some films or episodes are served from TorBox: choose whether to bring them back locally or drop them")
 )

@@ -445,6 +445,7 @@ func (h *Handler) proxy(w http.ResponseWriter, r *http.Request, f debrid.DAVFile
 		break
 	}
 	if resp == nil {
+		h.readFailed()
 		http.Error(w, "couldn't read the file from TorBox", http.StatusBadGateway)
 		return
 	}
@@ -454,6 +455,7 @@ func (h *Handler) proxy(w http.ResponseWriter, r *http.Request, f debrid.DAVFile
 	default:
 		h.log().Warn("debrid dav: TorBox refused a read", "file", f.Path, "status", resp.StatusCode)
 		h.forget(f.Key)
+		h.readFailed()
 		http.Error(w, "TorBox refused the read", http.StatusBadGateway)
 		return
 	}
@@ -468,6 +470,14 @@ func (h *Handler) proxy(w http.ResponseWriter, r *http.Request, f debrid.DAVFile
 	w.WriteHeader(resp.StatusCode)
 	if _, err := io.Copy(w, resp.Body); err != nil && ctx.Err() == nil {
 		h.log().Debug("debrid dav: a read ended early", "file", f.Path, "err", Redact(err))
+	}
+}
+
+// readFailed tells the source a read from TorBox failed, when it listens (the debrid
+// service: its keeper looks soon, in case TorBox removed the item from the account).
+func (h *Handler) readFailed() {
+	if rf, ok := h.Source.(interface{ ReadFailed() }); ok {
+		rf.ReadFailed()
 	}
 }
 

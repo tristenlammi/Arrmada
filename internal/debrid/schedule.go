@@ -65,6 +65,10 @@ func (s *Service) AttachServing(ctx context.Context, sch TaskScheduler) {
 	// A Delete (Locally) the last run was in the middle of: its local file goes back now,
 	// not five minutes from now. Off, nothing is read.
 	s.RecoverOffloads(ctx)
+	// Turning off, when a restart interrupted it, carries on.
+	if s.TurningOff(ctx) {
+		s.continueSoon()
+	}
 }
 
 // syncRepointTask makes the repoint task's registration match the switch. The caller
@@ -75,6 +79,7 @@ func (s *Service) syncRepointTask(ctx context.Context) {
 	}
 	switch active := s.Active(ctx); {
 	case active && !s.repointRegistered:
+		s.registerKeeper()
 		// Every 5 minutes, links on Arrmada's mount move to TorBox's own once its WebDAV
 		// lists them, so playback stops depending on Arrmada.
 		s.serveSched.Register(RepointTask, 5*time.Minute, false, s.RepointIfActive,
@@ -84,5 +89,21 @@ func (s *Service) syncRepointTask(ctx context.Context) {
 	case !active && s.repointRegistered:
 		s.serveSched.Unregister(RepointTask)
 		s.repointRegistered = false
+		if s.keeperRegistered {
+			s.serveSched.Unregister(KeeperTask)
+			s.keeperRegistered = false
+		}
 	}
+}
+
+// registerKeeper puts the keeper on the serving scheduler (the caller holds taskMu): hourly
+// and at start, only while On or Paused.
+func (s *Service) registerKeeper() {
+	if s.keeperRegistered {
+		return
+	}
+	s.serveSched.Register(KeeperTask, time.Hour, true, s.KeepIfActive,
+		scheduler.Label("Keep TorBox's items in the account"),
+		scheduler.Description("Every hour, checks that the TorBox items your films and episodes play from are still in the account (TorBox removes items nobody has read for 30 days), and adds back any that went. One it can't add back is listed on the Debrid card and its titles are searched for again. Never touches a local file. Only listed while TorBox is on or paused."))
+	s.keeperRegistered = true
 }

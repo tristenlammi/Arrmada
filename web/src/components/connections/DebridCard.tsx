@@ -1,8 +1,11 @@
-import { useState } from "react";
-import { debridApi, debridSize, type DebridCheck, type DebridMount, type DebridState, type DebridStatus } from "../../lib/debridApi";
+import { useEffect, useState } from "react";
+import {
+  debridApi, debridSize, type DebridCheck, type DebridKeeper, type DebridMount, type DebridState, type DebridStatus, type DebridTurnOff,
+  type DebridTurnOffMode, type DebridUnavailable,
+} from "../../lib/debridApi";
 import { useMe } from "../../lib/me";
 import { setQueryData, useQuery } from "../../lib/query";
-import { Button, useToast } from "../../ui";
+import { Button, ConfirmDialog, useToast } from "../../ui";
 import { Field } from "../../ui/Field";
 import { Input } from "../../ui/Input";
 
@@ -27,6 +30,113 @@ function CheckLine({ c }: { c: DebridCheck }) {
   const parts = [`${a.plan_name} plan`, `${a.slots} download slot${a.slots === 1 ? "" : "s"}`];
   if (a.permanent_bytes > 0) parts.push(`${debridSize(a.permanent_bytes)} permanent storage`);
   return <p role="status" className="m-0 text-sm" style={{ color: "var(--good-text)" }}>Connected: {parts.join(" · ")}</p>;
+}
+
+function plural(n: number, one: string, many = `${one}s`): string {
+  return `${n.toLocaleString()} ${n === 1 ? one : many}`;
+}
+
+function when(unix: number): string {
+  return new Date(unix * 1000).toLocaleString();
+}
+
+// KeeperLine is the keeper's last run: TorBox removes items nobody has read for 30 days,
+// and the keeper adds them back.
+function KeeperLine({ k }: { k?: DebridKeeper }) {
+  if (!k) return <p className="m-0 text-xs text-ink-faint">Keeper: hasn&apos;t run yet. It checks every hour that TorBox still has your files.</p>;
+  const parts = [`Keeper: last checked ${when(k.at)}.`];
+  if (k.readded > 0 || k.found > 0) parts.push(`Added back ${plural(k.readded + k.found, "item")} TorBox had removed.`);
+  parts.push(`${plural(k.readded_total, "item")} added back so far.`);
+  if (k.waiting > 0) parts.push(`${plural(k.waiting, "item")} left for the next check.`);
+  return (
+    <div className="flex flex-col gap-0.5" aria-label="TorBox keeper">
+      <p className="m-0 text-xs text-ink-faint">{parts.join(" ")}</p>
+      {k.error && <p role="alert" className="m-0 text-xs" style={{ color: "var(--reject-text)" }}>Last check failed: {k.error}</p>}
+    </div>
+  );
+}
+
+// UnavailableList is the TorBox items the keeper can't add back. Their films and episodes
+// are searched for again; the links stay until something replaces them.
+function UnavailableList({ items }: { items: DebridUnavailable[] }) {
+  return (
+    <div role="alert" aria-label="Not available on TorBox" className="flex flex-col gap-1 text-sm" style={{ color: "var(--reject-text)" }}>
+      <span className="font-semibold">No longer available on TorBox</span>
+      <p className="m-0 text-xs text-ink-faint">These are searched for again and download the usual way. They show as missing until then.</p>
+      <ul className="m-0 list-disc pl-5 text-xs">
+        {items.map((u) => (
+          <li key={`${u.torrent_id ?? ""}-${u.name}`}>
+            {u.name} ({plural(u.files, "file")}): {u.reason}.
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+// TurnOffProgress is turning off, as it goes.
+function TurnOffProgress({ t, busy, onDrop }: { t: DebridTurnOff; busy: boolean; onDrop: () => void }) {
+  const done = Math.max(0, t.total - t.left);
+  return (
+    <div role="status" aria-label="Turning off" className="flex flex-col gap-1.5 rounded-lg p-3 text-sm" style={{ background: "var(--panel-2)" }}>
+      <span className="font-semibold">
+        {t.mode === "bring_back" ? "Turning off: bringing files back locally" : "Turning off: dropping TorBox files"}
+      </span>
+      <span className="text-xs text-ink-dim">
+        {done.toLocaleString()} of {plural(t.total, "file")} done, {t.left.toLocaleString()} left.
+        {t.mode === "drop" && (t.items ?? 0) > 0 ? ` Removing ${plural(t.items ?? 0, "item")} from your TorBox account.` : ""}
+      </span>
+      {t.mode === "bring_back" && (
+        <span className="text-xs text-ink-faint">
+          Each one keeps playing from TorBox until its download arrives. TorBox turns off by itself when nothing is left.
+          {(t.not_searched ?? 0) > 0 ? ` ${plural(t.not_searched ?? 0, "file")} won't come back because ${t.not_searched === 1 ? "it isn't" : "they aren't"} monitored: turn monitoring on, or drop the rest.` : ""}
+        </span>
+      )}
+      {t.mode === "bring_back" && (
+        <div>
+          <Button size="sm" variant="secondary" onClick={onDrop} busy={busy} busyLabel="Starting…">Drop the rest</Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+const TURN_OFF_CHOICES = [
+  {
+    value: "bring_back" as const,
+    label: "Bring them back locally",
+    hint: "Each one downloads again, a few at a time, and keeps playing from TorBox until it arrives. TorBox turns off when nothing is left.",
+  },
+  {
+    value: "drop" as const,
+    label: "Drop them",
+    hint: "The links are removed now and those films and episodes show as missing. Monitored ones are searched for again. Only items Arrmada added are removed from your TorBox account.",
+    danger: true,
+  },
+];
+
+// TurnOffDialog asks how to turn off while films or episodes play from TorBox.
+function TurnOffDialog({ served, initial, onlyDrop, busy, error, onConfirm, onCancel }: {
+  served: number; initial: DebridTurnOffMode; onlyDrop: boolean; busy: boolean; error: string | null;
+  onConfirm: (m: DebridTurnOffMode) => void; onCancel: () => void;
+}) {
+  const [mode, setMode] = useState<DebridTurnOffMode>(initial);
+  return (
+    <ConfirmDialog<DebridTurnOffMode>
+      title="Turn TorBox off"
+      body={`${plural(served, "film or episode", "films and episodes")} ${served === 1 ? "plays" : "play"} from TorBox. Choose what happens to ${served === 1 ? "it" : "them"}. Local files are never touched.`}
+      choices={TURN_OFF_CHOICES.map((c) => ({ ...c, disabled: onlyDrop && c.value !== "drop" }))}
+      choice={mode}
+      onChoice={setMode}
+      confirmLabel={mode === "drop" ? "Drop them" : "Bring them back"}
+      busyLabel="Starting…"
+      tone={mode === "drop" ? "danger" : "accent"}
+      busy={busy}
+      error={error}
+      onConfirm={() => onConfirm(mode)}
+      onCancel={onCancel}
+    />
+  );
 }
 
 // MountLogin is what rclone needs to mount Arrmada's WebDAV at /mnt/debrid/arrmada. It's
@@ -81,11 +191,27 @@ export function DebridCard() {
   const { setDebrid } = useMe();
   const toast = useToast();
   const [key, setKey] = useState("");
-  const [busy, setBusy] = useState<"" | "key" | "test" | "clear" | "sweep" | "dismiss" | DebridState>("");
+  const [busy, setBusy] = useState<"" | "key" | "test" | "clear" | "sweep" | "dismiss" | "turnoff" | DebridState>("");
   const [error, setError] = useState<string | null>(null);
   const [check, setCheck] = useState<DebridCheck | null>(null);
+  // The turn-off dialog: which way it opens on, or null when it's closed.
+  const [asking, setAsking] = useState<DebridTurnOffMode | null>(null);
+  const [askError, setAskError] = useState<string | null>(null);
 
   const data = q.data;
+  const turning = !!data?.turn_off;
+  const { refetch } = q;
+  // While turning off, the progress (and reaching Off) shows without a reload.
+  useEffect(() => {
+    if (!turning) return;
+    const id = window.setInterval(() => void refetch(), 15_000);
+    return () => window.clearInterval(id);
+  }, [turning, refetch]);
+  const shownState = data?.state;
+  useEffect(() => {
+    if (shownState) setDebrid(shownState);
+  }, [shownState, setDebrid]);
+
   if (!data) {
     return q.error ? <p role="alert" className="m-0 text-sm" style={{ color: "var(--reject-text)" }}>{q.error.message}</p> : null;
   }
@@ -121,7 +247,30 @@ export function DebridCard() {
     await debridApi.sweep();
     toast("Checking your library against TorBox. The badges update when it's done.");
   });
-  const setState = (to: DebridState) => run(to, async () => {
+  const setState = (to: DebridState) => {
+    if (to === "off" && (data.served ?? 0) > 0) {
+      // Films or episodes play from TorBox: ask what happens to them first.
+      setAskError(null);
+      setAsking("bring_back");
+      return Promise.resolve();
+    }
+    return switchTo(to);
+  };
+  const turnOff = async (mode: DebridTurnOffMode) => {
+    setBusy("turnoff");
+    setAskError(null);
+    try {
+      const s = await debridApi.turnOff(mode);
+      apply(s);
+      setAsking(null);
+      toast(s.state === "off" ? "TorBox is off" : mode === "drop" ? "Dropping TorBox files" : "Bringing files back locally");
+    } catch (e) {
+      setAskError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy("");
+    }
+  };
+  const switchTo = (to: DebridState) => run(to, async () => {
     const s = await debridApi.setState(to);
     apply(s);
     setCheck(s.check ?? null);
@@ -135,7 +284,7 @@ export function DebridCard() {
       <div className="flex items-center justify-between gap-2">
         <span className="text-md font-semibold">Debrid (TorBox)</span>
         <span className="rounded-full px-2 py-0.5 text-xs font-semibold" style={{ background: "var(--panel-2)", color: data.state === "off" ? "var(--ink-faint)" : "var(--accent-text)" }}>
-          {STATES.find((s) => s.key === data.state)?.label ?? "Off"}
+          {turning ? "Turning off" : STATES.find((s) => s.key === data.state)?.label ?? "Off"}
         </span>
       </div>
       <p className="m-0 text-xs text-ink-faint">
@@ -162,8 +311,8 @@ export function DebridCard() {
               key={s.key}
               role="radio"
               aria-checked={on}
-              disabled={on || blocked || busy !== ""}
-              title={blocked ? "Save a key first" : s.hint}
+              disabled={on || blocked || turning || busy !== ""}
+              title={turning ? "TorBox is turning off" : blocked ? "Save a key first" : s.hint}
               onClick={() => void setState(s.key)}
               className="rounded-md px-3 py-1.5 text-sm font-semibold disabled:cursor-default"
               style={{ border: `1px solid ${on ? "var(--accent)" : "var(--line)"}`, color: on ? "var(--accent-text)" : blocked ? "var(--ink-faint)" : "var(--ink)", background: on ? "var(--panel-2)" : "transparent" }}
@@ -175,6 +324,18 @@ export function DebridCard() {
       </div>
       <p className="m-0 text-xs text-ink-faint">{STATES.find((s) => s.key === data.state)?.hint}</p>
       {error && <p role="alert" className="m-0 text-sm" style={{ color: "var(--reject-text)" }}>{error}</p>}
+      {data.turn_off && <TurnOffProgress t={data.turn_off} busy={busy === "turnoff"} onDrop={() => { setAskError(null); setAsking("drop"); }} />}
+      {asking && (
+        <TurnOffDialog
+          served={data.served ?? data.turn_off?.left ?? 0}
+          initial={asking}
+          onlyDrop={!!data.turn_off}
+          busy={busy === "turnoff"}
+          error={askError}
+          onConfirm={(m) => void turnOff(m)}
+          onCancel={() => setAsking(null)}
+        />
+      )}
       {data.state !== "off" && (
         <div>
           <Button size="sm" variant="secondary" onClick={() => void sweepNow()} busy={busy === "sweep"} busyLabel="Starting…"
@@ -187,6 +348,8 @@ export function DebridCard() {
         <p role="alert" className="m-0 text-sm" style={{ color: "var(--reject-text)" }}>{data.mount_problem}</p>
       )}
       {data.state !== "off" && <MountLogin />}
+      {data.state !== "off" && <KeeperLine k={data.keeper} />}
+      {data.state !== "off" && (data.unavailable?.length ?? 0) > 0 && <UnavailableList items={data.unavailable!} />}
       {data.state !== "off" && (data.cleanup_failures?.length ?? 0) > 0 && (
         <div role="alert" aria-label="TorBox removals that failed" className="flex flex-col gap-1 text-sm" style={{ color: "var(--reject-text)" }}>
           <span className="font-semibold">Couldn&apos;t remove from your TorBox account</span>

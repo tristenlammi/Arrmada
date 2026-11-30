@@ -119,6 +119,10 @@ func (s *Service) Repoint(ctx context.Context) (RepointReport, error) {
 	s.pruneOrphans(ctx)
 	// Items Arrmada added but never linked or discarded (a crash, a lost answer).
 	s.sweepAdding(ctx)
+	// Turning off: the next step of the chosen way, and Off once nothing is left.
+	if s.TurningOff(ctx) {
+		s.ContinueTurnOff(ctx)
+	}
 	if rep.Moved > 0 {
 		s.log().Info("debrid: moved links to TorBox's own mount", "moved", rep.Moved, "waiting", rep.Waiting)
 	}

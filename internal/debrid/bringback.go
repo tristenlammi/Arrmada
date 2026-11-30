@@ -45,9 +45,31 @@ func (s *Service) MarkBringBack(ctx context.Context, media string, titleID int64
 	return n, nil
 }
 
-// BringingBack reports whether a row is marked to come back locally and is still served
-// from TorBox. Off, it's false and nothing is read.
+// lostFile is the SQL for "the TorBox file a row (alias t) is served by is on an item the
+// keeper couldn't add back" (keeper.go): such a row is wanted, like a bring-back mark.
+const lostFile = `EXISTS (SELECT 1 FROM debrid_files lf JOIN debrid_items li ON li.id = lf.item_id WHERE lf.id = t.debrid_file_id AND li.status = 'lost')`
+
+// BringingBack reports whether a row served from TorBox is wanted on local disk: marked
+// to come back (an admin's Bring back, or turning off), or on a TorBox item the keeper
+// couldn't add back (its link stays until something replaces it). Off, it's false and
+// nothing is read.
 func (s *Service) BringingBack(ctx context.Context, kind RowKind, id int64) bool {
+	if s == nil || !s.Active(ctx) {
+		return false
+	}
+	table, _, ok := rowTable(kind)
+	if !ok {
+		return false
+	}
+	var n int
+	err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table+` t WHERE t.id = ? AND t.source = 'debrid' AND (
+		EXISTS (SELECT 1 FROM debrid_bring_back b WHERE b.kind = ? AND b.row_id = t.id) OR `+lostFile+`)`, id, string(kind)).Scan(&n)
+	return err == nil && n > 0
+}
+
+// BringBackMarked reports whether a row served from TorBox is marked to come back locally
+// (not merely lost): such a row never goes to TorBox again. Off, false with nothing read.
+func (s *Service) BringBackMarked(ctx context.Context, kind RowKind, id int64) bool {
 	if s == nil || !s.Active(ctx) {
 		return false
 	}
@@ -61,8 +83,8 @@ func (s *Service) BringingBack(ctx context.Context, kind RowKind, id int64) bool
 	return err == nil && n > 0
 }
 
-// BringBackTitles is the titles of media with rows still to bring back, by id. Off, it's
-// empty and nothing is read.
+// BringBackTitles is the titles of media with rows still to bring back (marked, or on a
+// TorBox item the keeper couldn't add back), by id. Off, it's empty and nothing is read.
 func (s *Service) BringBackTitles(ctx context.Context, media string) (map[int64]bool, error) {
 	out := map[int64]bool{}
 	if s == nil || !s.Active(ctx) {
@@ -73,6 +95,12 @@ func (s *Service) BringBackTitles(ctx context.Context, media string) (map[int64]
 		LEFT JOIN movie_versions v ON b.kind = 'version' AND v.id = b.row_id
 		LEFT JOIN episodes e ON b.kind = 'episode' AND e.id = b.row_id
 		WHERE b.media = ? AND COALESCE(m.source, v.source, e.source) = 'debrid'`
+	if media == MediaMovie {
+		q += ` UNION SELECT t.id FROM movies t WHERE t.source = 'debrid' AND ` + lostFile +
+			` UNION SELECT t.movie_id FROM movie_versions t WHERE t.source = 'debrid' AND ` + lostFile
+	} else {
+		q += ` UNION SELECT t.series_id FROM episodes t WHERE t.source = 'debrid' AND ` + lostFile
+	}
 	rows, err := s.DB.QueryContext(ctx, q, media)
 	if err != nil {
 		return out, err
@@ -88,14 +116,24 @@ func (s *Service) BringBackTitles(ctx context.Context, media string) (map[int64]
 	return out, rows.Err()
 }
 
-// BringBackEpisodes is a show's episode rows still to bring back, by id.
+// BringBackEpisodes is a show's episode rows still to bring back (marked, or on a TorBox
+// item the keeper couldn't add back), by id.
 func (s *Service) BringBackEpisodes(ctx context.Context, seriesID int64) map[int64]bool {
+	return s.episodesWhere(ctx, seriesID, `EXISTS (SELECT 1 FROM debrid_bring_back b WHERE b.kind = 'episode' AND b.row_id = t.id) OR `+lostFile)
+}
+
+// MarkedEpisodes is a show's episode rows marked to come back locally (not merely lost):
+// a season with any never goes to TorBox.
+func (s *Service) MarkedEpisodes(ctx context.Context, seriesID int64) map[int64]bool {
+	return s.episodesWhere(ctx, seriesID, `EXISTS (SELECT 1 FROM debrid_bring_back b WHERE b.kind = 'episode' AND b.row_id = t.id)`)
+}
+
+func (s *Service) episodesWhere(ctx context.Context, seriesID int64, cond string) map[int64]bool {
 	out := map[int64]bool{}
 	if s == nil || !s.Active(ctx) {
 		return out
 	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT e.id FROM debrid_bring_back b JOIN episodes e ON e.id = b.row_id
-		WHERE b.kind = 'episode' AND e.series_id = ? AND e.source = 'debrid'`, seriesID)
+	rows, err := s.DB.QueryContext(ctx, `SELECT t.id FROM episodes t WHERE t.series_id = ? AND t.source = 'debrid' AND (`+cond+`)`, seriesID)
 	if err != nil {
 		return out
 	}

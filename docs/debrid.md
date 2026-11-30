@@ -226,3 +226,39 @@ locally frees no space until the torrent is removed.
 file must be monitored, and a show's searching on). It keeps playing from TorBox until the
 download is imported; then the local file replaces the link, whatever its quality. It works
 while TorBox is Paused too.
+
+## Keeping TorBox's items
+
+TorBox removes an item from your account when nobody has read from it for 30 days, and
+there's no way to refresh that. So Arrmada's **keeper** looks every hour (and at start, and
+soon after a file served from TorBox couldn't be read): it lists your account once and adds
+back, by its torrent hash, any item your films and episodes use that's gone. TorBox usually
+has it cached still, so it's back in a second. Its links point at Arrmada's mount for a
+few minutes, then at TorBox's own once its WebDAV lists it again. It adds back up to 25 a
+run; the rest wait for the next hour. Paused, it still runs.
+
+When an item can't come back (TorBox no longer has it cached, it came from Usenet so it
+has no hash, its files changed, or adding it keeps failing), the Debrid card lists it under
+**No longer available on TorBox**. Its films and episodes are searched for again, a few per
+sweep: from TorBox again if a cached release meets the profile and TorBox is On, otherwise
+downloaded the usual way. Until then they show as missing; the link stays where it is, and
+the file isn't treated as deleted.
+
+The card shows when the keeper last looked and how many items it has added back.
+
+## Turning TorBox off
+
+With nothing served from TorBox, **Off** is instant. With films or episodes playing from
+it, Arrmada asks what to do with them:
+
+- **Bring them back locally.** Each one is downloaded again, a few per search sweep. It
+  keeps playing from TorBox until its download arrives and replaces the link. TorBox shows
+  **Turning off** (it behaves as Paused) with the progress, and switches itself Off once
+  nothing is left. A film or episode that isn't monitored won't come back: turn monitoring
+  on, or choose **Drop the rest**.
+- **Drop them.** The links are removed now and those films and episodes show as missing.
+  Monitored ones are searched for again once TorBox is off. Only items Arrmada added are
+  removed from your TorBox account; ones you added yourself stay.
+
+Either way no local file is touched. If Arrmada restarts part way, it carries on at start.
+Once Off, Arrmada behaves as if TorBox had never been on.

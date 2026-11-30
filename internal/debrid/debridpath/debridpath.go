@@ -158,7 +158,11 @@ func Missing(p string) bool {
 		return false
 	}
 	_, err := os.Stat(p)
-	return errors.Is(err, fs.ErrNotExist)
+	if errors.Is(err, fs.ErrNotExist) {
+		noteMissing(p)
+		return true
+	}
+	return false
 }
 
 // Stat is os.Stat (it follows links), except that a debrid link whose target can't be
@@ -166,9 +170,30 @@ func Missing(p string) bool {
 func Stat(p string) (fs.FileInfo, error) {
 	fi, err := os.Stat(p)
 	if err != nil && errors.Is(err, fs.ErrNotExist) && Active() && IsLink(p) {
+		noteMissing(p)
 		return nil, fmt.Errorf("%s: %w", filepath.Base(p), ErrMissing)
 	}
 	return fi, err
+}
+
+// missingHook hears of every debrid link found pointing at nothing (the debrid service:
+// it runs the keeper soon, in case TorBox removed the item). Nil while Off.
+var missingHook atomic.Pointer[func(p string)]
+
+// SetMissingHook installs who hears of a dangling debrid link (nil removes it). The hook
+// must be cheap and must not block: Stat calls it from scans and sweeps.
+func SetMissingHook(fn func(p string)) {
+	if fn == nil {
+		missingHook.Store(nil)
+		return
+	}
+	missingHook.Store(&fn)
+}
+
+func noteMissing(p string) {
+	if h := missingHook.Load(); h != nil {
+		(*h)(p)
+	}
 }
 
 // ErrSource is an import asked to hardlink or copy a file that lives on TorBox: that would

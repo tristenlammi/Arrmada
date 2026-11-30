@@ -56,7 +56,13 @@ const (
 
 // SetDebrid wires TorBox into grabbing. nil (and the switch Off or Paused) is grabbing as
 // it always was.
-func (c *Coordinator) SetDebrid(d *debrid.Service) { c.debrid = d }
+func (c *Coordinator) SetDebrid(d *debrid.Service) {
+	c.debrid = d
+	if d != nil {
+		// Turning TorBox off by dropping its files records each one as gone the normal way.
+		d.SetDropRecorder(c.debridDropped)
+	}
+}
 
 // debridRequests reports whether new grabs may go to TorBox now.
 func (c *Coordinator) debridRequests(ctx context.Context) bool {
@@ -153,7 +159,7 @@ func (c *Coordinator) debridMovie(ctx context.Context, m movies.Movie, v movies.
 	if !c.debridRequests(ctx) || c.movies == nil || decision.Winner == nil {
 		return indexer.Release{}, false
 	}
-	if c.debrid.KeepLocal(ctx, debrid.MediaMovie, m.ID) || c.bringBackVersion(ctx, m.ID, v) {
+	if c.debrid.KeepLocal(ctx, debrid.MediaMovie, m.ID) || c.bringBackMarkedVersion(ctx, m.ID, v) {
 		return indexer.Release{}, false // kept local, or being brought back locally
 	}
 	policy := c.debrid.Policy(ctx, profile)
@@ -184,7 +190,7 @@ func (c *Coordinator) debridMovieUpgrade(ctx context.Context, m movies.Movie, v 
 	if !c.debrid.RowServed(ctx, kind, id, v.FilePath) {
 		return false
 	}
-	if c.debrid.KeepLocal(ctx, debrid.MediaMovie, m.ID) || c.bringBackVersion(ctx, m.ID, v) {
+	if c.debrid.KeepLocal(ctx, debrid.MediaMovie, m.ID) || c.bringBackMarkedVersion(ctx, m.ID, v) {
 		return false
 	}
 	policy := c.debrid.Policy(ctx, profile)

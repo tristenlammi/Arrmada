@@ -10,6 +10,7 @@ import * as seriesDetail from "./seriesDetail";
 import * as debrid from "./debrid";
 import * as debridRequests from "./debridRequests";
 import * as debridOffload from "./debridOffload";
+import * as debridKeeper from "./debridKeeper";
 import { NOW } from "./clock";
 
 export interface MockRoute {
@@ -319,5 +320,6 @@ export function routes(p: PersonaInfo): MockRoute[] {
     ...debrid.routes(),
     ...debridRequests.routes(),
     ...debridOffload.routes(),
+    ...debridKeeper.routes(),
   ];
 }

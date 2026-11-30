@@ -492,7 +492,8 @@ func (c *Coordinator) bringingBack(ctx context.Context, kind debrid.RowKind, id 
 	return c.debrid != nil && c.debrid.BringingBack(ctx, kind, id)
 }
 
-// bringBackVersion reports whether film track v of movie movieID is to come back locally.
+// bringBackVersion reports whether film track v of movie movieID is to come back locally:
+// marked (Bring back, turning off), or on a TorBox item the keeper couldn't add back.
 func (c *Coordinator) bringBackVersion(ctx context.Context, movieID int64, v movies.Version) bool {
 	if c.debrid == nil || !v.HasFile {
 		return false
@@ -501,6 +502,19 @@ func (c *Coordinator) bringBackVersion(ctx context.Context, movieID int64, v mov
 		return c.bringingBack(ctx, debrid.RowMovie, movieID)
 	}
 	return c.bringingBack(ctx, debrid.RowVersion, v.ID)
+}
+
+// bringBackMarkedVersion reports whether film track v is marked to come back locally, so
+// it never goes to TorBox again. A track that's only lost (the keeper couldn't add its item
+// back) may: TorBox under the profile's policy, or a local download.
+func (c *Coordinator) bringBackMarkedVersion(ctx context.Context, movieID int64, v movies.Version) bool {
+	if c.debrid == nil || !v.HasFile {
+		return false
+	}
+	if v.IsDefault || v.ID == 0 {
+		return c.debrid.BringBackMarked(ctx, debrid.RowMovie, movieID)
+	}
+	return c.debrid.BringBackMarked(ctx, debrid.RowVersion, v.ID)
 }
 
 // bringBackMovies is the films with tracks still to bring back, for the missing sweep.
@@ -565,7 +579,7 @@ func (c *Coordinator) seasonsBringingBack(ctx context.Context, s series.Series, 
 	if c.debrid == nil {
 		return false
 	}
-	marked := c.debrid.BringBackEpisodes(ctx, s.ID)
+	marked := c.debrid.MarkedEpisodes(ctx, s.ID)
 	if len(marked) == 0 {
 		return false
 	}

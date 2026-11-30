@@ -94,6 +94,19 @@ type Service struct {
 	// Acquires of one hash run one at a time (lockHash).
 	hashMu    sync.Mutex
 	hashLocks map[string]*hashLock
+
+	// The keeper (keeper.go): one run at a time, and runs a failed read started.
+	keepMu   sync.Mutex
+	kickMu   sync.Mutex
+	kickedAt time.Time
+	keepWG   sync.WaitGroup
+	// keeperRegistered: the keeper task is on the serving scheduler (schedule.go).
+	keeperRegistered bool
+
+	// Turning off (turnoff.go): one run of the chosen way at a time.
+	turnRun    atomic.Bool
+	turnWG     sync.WaitGroup
+	dropRecord func(ctx context.Context, r DropRow) error
 }
 
 // ErrBusy is a check that waited for a running library check and gave up.
@@ -162,6 +175,14 @@ type Status struct {
 	CleanupFailures []CleanupFailure `json:"cleanup_failures,omitempty"`
 	// MountProblem says a mount folder overlaps a library, downloads or data folder.
 	MountProblem string `json:"mount_problem,omitempty"`
+	// Served is how many films and episodes are served from TorBox now (On or Paused):
+	// turning Off with any asks how (bring them back, or drop them).
+	Served int `json:"served,omitempty"`
+	// Keeper is the keeper's last run, and Unavailable the items it can't add back.
+	Keeper      *KeeperReport `json:"keeper,omitempty"`
+	Unavailable []Unavailable `json:"unavailable,omitempty"`
+	// TurnOff is turning off's progress, while it's turning off.
+	TurnOff *TurnOffProgress `json:"turn_off,omitempty"`
 }
 
 // Status reads the card's state.
@@ -179,6 +200,10 @@ func (s *Service) Status(ctx context.Context) Status {
 		if err := s.CheckRoots(ctx); err != nil {
 			st.MountProblem = err.Error()
 		}
+		st.Served = s.servedRows(ctx)
+		st.Keeper = s.LastKeeper(ctx)
+		st.Unavailable = s.UnavailableItems(ctx)
+		st.TurnOff = s.TurnOffProgress(ctx)
 	}
 	return st
 }
@@ -256,13 +281,18 @@ func (s *Service) ClearKey(ctx context.Context) error {
 }
 
 // SetState moves the switch. On and Paused need a saved key that passes the connection
-// check now. Off never touches a file; while any file is served from TorBox it is
-// refused, because the bring-back-or-drop choice isn't built yet (Phase 5).
+// check now. Off never touches a file; while anything is served from TorBox it is
+// refused: turning off then goes through BeginTurnOff (bring them back, or drop them).
+// While turning off, only Off (once nothing is left) is taken.
 func (s *Service) SetState(ctx context.Context, to State) (CheckResult, error) {
 	from := s.State(ctx)
 	var res CheckResult
+	turning := from.Active() && s.turnOffState(ctx) != nil
 	switch to {
 	case StateOn, StatePaused:
+		if turning {
+			return res, ErrTurningOff
+		}
 		r, err := s.Check(ctx, "")
 		if err != nil {
 			return r, err
@@ -286,6 +316,10 @@ func (s *Service) SetState(ctx context.Context, to State) (CheckResult, error) {
 	}
 	if err := s.Settings.Set(ctx, KeyState, string(to)); err != nil {
 		return res, err
+	}
+	if to == StateOff || !from.Active() {
+		// Done turning off (nothing was left), or a stale choice from before.
+		_ = s.saveTurnOff(ctx, nil)
 	}
 	s.syncTask(ctx)
 	s.log().Info("debrid: switch changed", "from", string(from), "to", string(to))

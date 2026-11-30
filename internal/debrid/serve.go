@@ -173,6 +173,7 @@ func (s *Service) syncServing(ctx context.Context) {
 	if !s.Active(ctx) {
 		debridpath.Clear()
 		debridpath.SetUnlinkHook(nil)
+		debridpath.SetMissingHook(nil)
 		return
 	}
 	s.ensureMountPassword(ctx)
@@ -181,6 +182,9 @@ func (s *Service) syncServing(ctx context.Context) {
 	}
 	debridpath.Set(s.Roots(ctx))
 	debridpath.SetUnlinkHook(s.onUnlinked)
+	// A debrid link found pointing at nothing: TorBox may have removed its item, so the
+	// keeper looks soon.
+	debridpath.SetMissingHook(func(string) { s.KickKeeper() })
 }
 
 // DAVFile is one file Arrmada's WebDAV lists: a TorBox file Arrmada has linked.
@@ -233,7 +237,11 @@ func (s *Service) DAVLink(ctx context.Context, itemID, fileID string) (SecretURL
 	if s.Provider == nil {
 		return SecretURL{}, ErrNoKey
 	}
-	return s.Provider.Link(ctx, itemID, fileID)
+	u, err := s.Provider.Link(ctx, itemID, fileID)
+	if err != nil && ctx.Err() == nil {
+		s.KickKeeper() // the item may be gone from the account
+	}
+	return u, err
 }
 
 // davRel is a file's path inside Arrmada's mount: the torrent id, then its path inside the

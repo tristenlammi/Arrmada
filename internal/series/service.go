@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -2394,6 +2395,31 @@ func (s *Service) SeasonHasMissing(ctx context.Context, seriesID int64, season i
 // SeasonHasWantedMissing counts only monitored episodes (repo.SeasonHasWantedMissing).
 func (s *Service) SeasonHasWantedMissing(ctx context.Context, seriesID int64, season int) bool {
 	return s.repo.SeasonHasWantedMissing(ctx, seriesID, season)
+}
+
+// ForgetEpisodeFileAt clears an episode's file record, only while it still records path
+// and nothing is at path on disk, and says so in the show's history (detail). It reports
+// whether it cleared it. It never touches the disk. Turning TorBox off by dropping its
+// files uses it once the episode's link is gone: the episode is wanted again.
+func (s *Service) ForgetEpisodeFileAt(ctx context.Context, seriesID int64, season, episode int, path, detail string) (bool, error) {
+	if path == "" {
+		return false, nil
+	}
+	if _, err := os.Lstat(path); err == nil {
+		return false, fmt.Errorf("%s is on disk", filepath.Base(path))
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return false, err
+	}
+	n, err := s.repo.ClearEpisodeFileAt(ctx, seriesID, season, episode, path)
+	if err != nil || n == 0 {
+		return false, err
+	}
+	s.fileRemoved(path)
+	s.changed(s.ShowFolderFor(path))
+	if detail != "" {
+		s.repo.AddEvent(ctx, seriesID, "file.deleted", detail)
+	}
+	return true, nil
 }
 
 // MarkEpisodeMissing flips an episode back to wanted (no file on disk) — used by
