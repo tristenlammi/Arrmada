@@ -12,6 +12,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/tristenlammi/arrmada/internal/debrid/debridpath"
 )
 
 // RecycleMetaExt is the sidecar extension holding a recycled file's original path +
@@ -55,6 +57,11 @@ var (
 // it was recycled, not when the content was last modified) and writes a sidecar with the
 // original path so the bin can restore it.
 func RecycleFile(recycleDir, path string) (string, error) {
+	// A file served from TorBox (a debrid link) has nothing local to keep: only the link
+	// goes, never into the bin, and nothing under the mount is touched. Off, nothing is one.
+	if gone, err := debridpath.RemoveLink(path); gone || err != nil {
+		return "", err
+	}
 	// An empty recycleDir means the bin is switched off. Without this guard filepath.Join
 	// produced a RELATIVE destination, so the file was moved into the process working
 	// directory and reported as successfully recycled — losing it on the next container
@@ -247,6 +254,11 @@ func RemoveToBin(bin Bin, path string) (string, error) {
 	// bin is created on first use).
 	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
 		return "", nil
+	}
+	// A file served from TorBox (a debrid link): only the link goes, whatever the bin is set
+	// to (RecycleFile).
+	if gone, err := debridpath.RemoveLink(path); gone || err != nil {
+		return "", err
 	}
 	dir, err := bin.For(path)
 	if errors.Is(err, ErrRecycleDisabled) {

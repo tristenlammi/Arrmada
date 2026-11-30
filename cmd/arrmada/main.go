@@ -39,6 +39,7 @@ import (
 	"github.com/tristenlammi/arrmada/internal/connstatus"
 	"github.com/tristenlammi/arrmada/internal/convert"
 	"github.com/tristenlammi/arrmada/internal/debrid"
+	"github.com/tristenlammi/arrmada/internal/debrid/dav"
 	"github.com/tristenlammi/arrmada/internal/debrid/torbox"
 	"github.com/tristenlammi/arrmada/internal/displaytitle"
 	"github.com/tristenlammi/arrmada/internal/download"
@@ -1566,6 +1567,10 @@ func main() {
 		Log:      modLog(log, "download"), // under Download clients; a module tag of its own would change the Logs filter while off
 	}
 	debridSvc.AttachScheduler(context.Background(), sched)
+	// Serving (Phase 2): the repoint sweep and the mount paths follow the switch the same
+	// way; Arrmada's WebDAV for rclone answers only while it's On or Paused.
+	debridSvc.AttachServing(context.Background(), sched)
+	debridDAV := &dav.Handler{Source: debridSvc, Prefix: debrid.DAVPath, Log: modLog(log, "download")}
 
 	// The scheduler starts last: every task above, and the import sweeps in particular,
 	// must only run once the outbox has its consumers.
@@ -1681,6 +1686,7 @@ func main() {
 		JellyfinScan: media.JellyfinScan,
 		MediaServers: media.Registry,
 		Debrid:       debridSvc,
+		DebridDAV:    debridDAV,
 		HomeServer:   homeServer(authSvc), // whose Watch link a person sees first
 		// Everything else reads the folders live; the bundled qBittorrent's default save
 		// path is the one thing that has to be told. Same retries as at boot — the client

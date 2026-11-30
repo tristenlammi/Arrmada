@@ -74,7 +74,18 @@ export interface DebridTitleFiles {
   files: DebridFile[];
 }
 
+/** The mounts and Arrmada's WebDAV login, for setting up rclone (admin only). */
+export interface DebridMount {
+  arrmada_root: string;
+  torbox_root: string;
+  /** The WebDAV's path on Arrmada's own address. */
+  path: string;
+  user: string;
+  password: string;
+}
+
 export const debridApi = {
+  mount: () => req<DebridMount>("/api/v1/debrid/mount"),
   status: () => req<DebridStatus>("/api/v1/debrid"),
   setState: (state: DebridState) => req<DebridStatus>("/api/v1/debrid", { method: "PUT", body: JSON.stringify({ state }) }),
   /** The key is checked first; a key TorBox refuses (or a free plan's) isn't saved. */

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { debridApi, debridSize, type DebridCheck, type DebridState, type DebridStatus } from "../../lib/debridApi";
+import { debridApi, debridSize, type DebridCheck, type DebridMount, type DebridState, type DebridStatus } from "../../lib/debridApi";
 import { useMe } from "../../lib/me";
 import { setQueryData, useQuery } from "../../lib/query";
 import { Button, useToast } from "../../ui";
@@ -27,6 +27,53 @@ function CheckLine({ c }: { c: DebridCheck }) {
   const parts = [`${a.plan_name} plan`, `${a.slots} download slot${a.slots === 1 ? "" : "s"}`];
   if (a.permanent_bytes > 0) parts.push(`${debridSize(a.permanent_bytes)} permanent storage`);
   return <p role="status" className="m-0 text-sm" style={{ color: "var(--good-text)" }}>Connected: {parts.join(" · ")}</p>;
+}
+
+// MountLogin is what rclone needs to mount Arrmada's WebDAV at /mnt/debrid/arrmada. It's
+// fetched only when asked for, and the password is shown only then.
+function MountLogin() {
+  const [m, setM] = useState<DebridMount | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const show = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      setM(await debridApi.mount());
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="flex flex-col gap-1.5">
+      <span className="text-sm font-semibold">Playing files from TorBox</span>
+      <p className="m-0 text-xs text-ink-faint">
+        Films and episodes served from TorBox are links into two rclone mounts, at the same paths in Arrmada&apos;s and
+        your media server&apos;s containers. The setup guide has the steps.
+      </p>
+      {!m ? (
+        <div>
+          <Button size="sm" variant="secondary" onClick={() => void show()} busy={busy} busyLabel="Loading…">Show mount login</Button>
+        </div>
+      ) : (
+        <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs" aria-label="Mount login">
+          <dt className="text-ink-faint">WebDAV address</dt>
+          <dd className="m-0 break-all font-mono">{`${window.location.origin}${m.path}`}</dd>
+          <dt className="text-ink-faint">User</dt>
+          <dd className="m-0 font-mono">{m.user}</dd>
+          <dt className="text-ink-faint">Password</dt>
+          <dd className="m-0 break-all font-mono">{m.password}</dd>
+          <dt className="text-ink-faint">Arrmada&apos;s mount</dt>
+          <dd className="m-0 break-all font-mono">{m.arrmada_root}</dd>
+          <dt className="text-ink-faint">TorBox&apos;s mount</dt>
+          <dd className="m-0 break-all font-mono">{m.torbox_root}</dd>
+        </dl>
+      )}
+      {error && <p role="alert" className="m-0 text-sm" style={{ color: "var(--reject-text)" }}>{error}</p>}
+    </div>
+  );
 }
 
 export function DebridCard() {
@@ -136,6 +183,7 @@ export function DebridCard() {
           </Button>
         </div>
       )}
+      {data.state !== "off" && <MountLogin />}
       {data.state !== "off" && sweep && (
         <p className="m-0 text-xs text-ink-faint">
           Last library check: {sweep.exact.toLocaleString()} of {sweep.files.toLocaleString()} files cached exactly ({debridSize(sweep.exact_bytes)}).

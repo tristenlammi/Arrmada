@@ -37,6 +37,52 @@ func (a *api) registerDebridRoutes(mux *router) {
 	mux.HandleFunc("GET /api/v1/debrid/series/{id}", a.requireRole(auth.RoleManager, a.debridRoute(a.handleDebridSeriesOne)))
 	mux.HandleFunc("POST /api/v1/debrid/movies/{id}/check", a.requireRole(auth.RoleManager, a.debridRoute(a.handleDebridCheckMovie)))
 	mux.HandleFunc("POST /api/v1/debrid/series/{id}/check", a.requireRole(auth.RoleManager, a.debridRoute(a.handleDebridCheckSeries)))
+	// Serving (Phase 2): the mounts and the WebDAV login for rclone, admin only.
+	mux.HandleFunc("GET /api/v1/debrid/mount", a.requireRole(auth.RoleAdmin, a.debridRoute(a.handleDebridMount)))
+	mux.HandleFunc("PUT /api/v1/debrid/mount", a.requireRole(auth.RoleAdmin, a.debridRoute(a.handleDebridSetMount)))
+	// Arrmada's WebDAV of linked TorBox files, for rclone. Public to the router because it
+	// signs rclone in itself (HTTP Basic, the mount login above), and LAN only (not ext):
+	// rclone runs beside Arrmada. 404 while debrid is Off.
+	for _, m := range []string{"PROPFIND", "GET", "OPTIONS"} {
+		mux.HandleFunc(m+" "+debrid.DAVPath, a.public(a.handleDebridDAV).dav())
+	}
+}
+
+func (a *api) handleDebridDAV(w http.ResponseWriter, r *http.Request) {
+	if a.deps.DebridDAV == nil || !a.debridState(r.Context()).Active() {
+		http.NotFound(w, r)
+		return
+	}
+	a.deps.DebridDAV.ServeHTTP(w, r)
+}
+
+func (a *api) handleDebridMount(w http.ResponseWriter, r *http.Request) {
+	s, ok := a.debridService(w)
+	if !ok {
+		return
+	}
+	m, err := s.MountInfo(r.Context())
+	a.debridAnswer(w, m, err)
+}
+
+func (a *api) handleDebridSetMount(w http.ResponseWriter, r *http.Request) {
+	s, ok := a.debridService(w)
+	if !ok {
+		return
+	}
+	var req struct {
+		ArrmadaRoot string `json:"arrmada_root"`
+		TorBoxRoot  string `json:"torbox_root"`
+	}
+	if !a.decodeJSON(w, r, &req) {
+		return
+	}
+	if err := s.SetRoots(r.Context(), req.ArrmadaRoot, req.TorBoxRoot); err != nil {
+		a.writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	m, err := s.MountInfo(r.Context())
+	a.debridAnswer(w, m, err)
 }
 
 // debridState is the switch, Off when the service isn't wired.

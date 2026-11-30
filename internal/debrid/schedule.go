@@ -27,10 +27,13 @@ func (s *Service) AttachScheduler(ctx context.Context, sch TaskScheduler) {
 	s.syncTask(ctx)
 }
 
-// syncTask makes the task's registration match the switch.
+// syncTask makes the tasks' registration, and the serving paths (serve.go), match the
+// switch.
 func (s *Service) syncTask(ctx context.Context) {
 	s.taskMu.Lock()
 	defer s.taskMu.Unlock()
+	s.syncServing(ctx)
+	s.syncRepointTask(ctx)
 	if s.sched == nil {
 		return
 	}
@@ -45,5 +48,34 @@ func (s *Service) syncTask(ctx context.Context) {
 	case !active && s.registered:
 		s.sched.Unregister(SweepTask)
 		s.registered = false
+	}
+}
+
+// AttachServing hands the service the scheduler for the repoint sweep (Phase 2), which,
+// like the cache sweep, exists only while the switch is On or Paused.
+func (s *Service) AttachServing(ctx context.Context, sch TaskScheduler) {
+	s.taskMu.Lock()
+	s.serveSched = sch
+	s.taskMu.Unlock()
+	s.syncTask(ctx)
+}
+
+// syncRepointTask makes the repoint task's registration match the switch. The caller
+// holds taskMu.
+func (s *Service) syncRepointTask(ctx context.Context) {
+	if s.serveSched == nil {
+		return
+	}
+	switch active := s.Active(ctx); {
+	case active && !s.repointRegistered:
+		// Every 5 minutes, links on Arrmada's mount move to TorBox's own once its WebDAV
+		// lists them, so playback stops depending on Arrmada.
+		s.serveSched.Register(RepointTask, 5*time.Minute, false, s.RepointIfActive,
+			scheduler.Label("Move TorBox links to TorBox's own mount"),
+			scheduler.Description("Every 5 minutes, points each film or episode served from TorBox at TorBox's own WebDAV mount once it lists the file with the right size, so it keeps playing while Arrmada is down. Only moves links; never touches a local file. Only listed while TorBox is on or paused."))
+		s.repointRegistered = true
+	case !active && s.repointRegistered:
+		s.serveSched.Unregister(RepointTask)
+		s.repointRegistered = false
 	}
 }

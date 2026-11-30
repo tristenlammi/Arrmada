@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tristenlammi/arrmada/internal/debrid"
 	"github.com/tristenlammi/arrmada/internal/diskspace"
 	"github.com/tristenlammi/arrmada/internal/download"
 	"github.com/tristenlammi/arrmada/internal/health"
@@ -46,6 +47,10 @@ type dashboardPayload struct {
 	// server isn't running, so there's nothing to show.
 	Listening []nowListening `json:"listening"`
 	AudioOff  bool           `json:"audio_off,omitempty"`
+	// Debrid is what's served from TorBox: files linked into a TorBox mount, which take no
+	// local space and so are never part of Storage's used figures. Absent while debrid is
+	// Off.
+	Debrid *debrid.ServedFigure `json:"debrid,omitempty"`
 }
 
 // nowListening is one live audiobook session. Arrmada's rule for listening is that a
@@ -207,6 +212,12 @@ func (a *api) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 
 	out.Listening, out.AudioOff = a.nowListening(ctx, r)
+
+	if a.debridState(ctx).Active() {
+		if f, err := a.deps.Debrid.Served(ctx); err == nil {
+			out.Debrid = &f
+		}
+	}
 
 	a.writeJSON(w, http.StatusOK, out)
 }

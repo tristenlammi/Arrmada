@@ -117,6 +117,7 @@ GET /api/v1/convert/stats staff -
 GET /api/v1/convert/status staff -
 GET /api/v1/dashboard staff -
 GET /api/v1/debrid admin -
+GET /api/v1/debrid/mount admin -
 GET /api/v1/debrid/movies staff -
 GET /api/v1/debrid/movies/{id} staff -
 GET /api/v1/debrid/series staff -
@@ -335,6 +336,7 @@ GET /api/v1/users/{id}/plex/merge admin -
 GET /api/v1/wanted staff -
 GET /api/v1/widget/homepage public -
 GET /api/v1/ws user -
+GET /dav/debrid/ public -
 GET /opds public ext
 GET /opds/ public ext
 GET /opds/all public ext
@@ -349,6 +351,7 @@ GET /opds/opensearch.xml public ext
 GET /opds/search public ext
 GET /opds/series public ext
 GET /opds/series/{id} public ext
+OPTIONS /dav/debrid/ public -
 POST /api/v1/apikeys/{id}/test admin -
 POST /api/v1/audioserver/import admin -
 POST /api/v1/audioserver/import/apply admin -
@@ -580,6 +583,7 @@ POST /api/v1/users/{id}/merge admin -
 POST /api/v1/users/{id}/plex/merge admin -
 POST /api/v1/users/{id}/sessions/revoke admin -
 POST /api/v1/wanted/{kind}/{id}/search staff -
+PROPFIND /dav/debrid/ public -
 PUT /api/v1/apikeys/{id} admin -
 PUT /api/v1/audioserver admin -
 PUT /api/v1/audioserver/users/{id} admin -
@@ -595,6 +599,7 @@ PUT /api/v1/convert/exclusions staff -
 PUT /api/v1/convert/settings staff -
 PUT /api/v1/debrid admin -
 PUT /api/v1/debrid/key admin -
+PUT /api/v1/debrid/mount admin -
 PUT /api/v1/downloadclients/{id} staff -
 PUT /api/v1/downloadclients/{id}/settings staff -
 PUT /api/v1/indexers/prowlarr staff -

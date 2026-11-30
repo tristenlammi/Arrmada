@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/tristenlammi/arrmada/internal/debrid/debridpath"
 	"github.com/tristenlammi/arrmada/internal/displaytitle"
 	"github.com/tristenlammi/arrmada/internal/eventbus"
 	"github.com/tristenlammi/arrmada/internal/libfolders"
@@ -131,7 +132,7 @@ func NewService(db *sql.DB, meta metadata.MovieProvider, resolver ProfileResolve
 		http:     &http.Client{Timeout: 30 * time.Second},
 		probeSem: make(chan struct{}, 3),
 		probe:    probeIfInstalled,
-		stat:     os.Stat,
+		stat:     debridpath.Stat, // os.Stat, but a TorBox file out of reach isn't "no such file"
 	}
 }
 
@@ -313,7 +314,10 @@ func (s *Service) probeFile(path string) (mediainfo.Info, error) {
 
 func (s *Service) statFile(path string) (os.FileInfo, error) {
 	if s.stat == nil {
-		return os.Stat(path)
+		// os.Stat, except that a TorBox (debrid) link whose file is out of reach reads as
+		// debridpath.ErrMissing, not "no such file": it isn't deleted, so nothing clears
+		// it, flags it missing or replaces it. Off, this is os.Stat.
+		return debridpath.Stat(path)
 	}
 	return s.stat(path)
 }
@@ -598,6 +602,9 @@ func (s *Service) ScanLibrary(ctx context.Context, rootOverride string, opts Sca
 	}
 	var entries []scanEntry
 	for _, root := range roots {
+		if debridpath.Under(root) {
+			continue // a TorBox (debrid) mount is never scanned for titles
+		}
 		list, err := ScanFolders(root) // not the recycle bins or other hidden folders
 		if err != nil {
 			// With one folder that's the scan failing, as it always was. With several, one
@@ -649,6 +656,12 @@ func (s *Service) ScanLibrary(ctx context.Context, rootOverride string, opts Sca
 		video, _, verr := library.FindVideo(full)
 		if verr != nil || video == "" {
 			continue // no video here
+		}
+		if debridpath.IsDebrid(video) && !owned[filepath.Clean(video)] {
+			// A link into TorBox (debrid) is only ever made for a film Arrmada already
+			// has; a scan never adopts or attaches one. Off, nothing is one.
+			res.Skipped++
+			continue
 		}
 		rel := parser.Parse(name)
 		if rel.Title == "" {
@@ -828,6 +841,9 @@ func (s *Service) ImportFolderAs(ctx context.Context, rootOverride, folder strin
 	video, _, err := library.FindVideo(filepath.Join(root, folder))
 	if err != nil || video == "" {
 		return fmt.Errorf("no video file found in %q", folder)
+	}
+	if debridpath.IsDebrid(video) {
+		return fmt.Errorf("the video in %q is served from TorBox; it can't be imported as a new film", folder)
 	}
 	m, err := s.repo.GetByTMDB(ctx, tmdbID)
 	switch {

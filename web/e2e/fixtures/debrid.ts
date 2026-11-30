@@ -2,7 +2,7 @@ import type { Page } from "@playwright/test";
 import type { MockRoute } from "./routes";
 import { status } from "./system";
 import type { PersonaInfo } from "./users";
-import type { DebridLibrary, DebridStatus, DebridTitleFiles } from "../../src/lib/debridApi";
+import type { DebridLibrary, DebridMount, DebridStatus, DebridTitleFiles } from "../../src/lib/debridApi";
 
 // Debrid (TorBox). Off by default, as on a real install: the Settings card's GET is the
 // only call any page makes while it's off. debrid.spec.ts turns it on with /status.
@@ -45,8 +45,17 @@ export const seriesFiles: DebridTitleFiles = {
   ],
 };
 
+export const mount: DebridMount = {
+  arrmada_root: "/mnt/debrid/arrmada",
+  torbox_root: "/mnt/debrid/torbox",
+  path: "/dav/debrid/",
+  user: "arrmada",
+  password: "e2e-mount-password-0123456789abcdef",
+};
+
 export function routes(): MockRoute[] {
   return [
+    { method: "GET", path: "/api/v1/debrid/mount", body: mount },
     { method: "GET", path: "/api/v1/debrid", body: statusOff },
     { method: "GET", path: "/api/v1/debrid/movies", body: movies },
     { method: "GET", path: "/api/v1/debrid/series", body: series },

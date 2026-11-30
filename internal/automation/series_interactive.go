@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/tristenlammi/arrmada/internal/debrid/debridpath"
 	"github.com/tristenlammi/arrmada/internal/indexer"
 	"github.com/tristenlammi/arrmada/internal/library"
 	"github.com/tristenlammi/arrmada/internal/parser"
@@ -888,7 +889,9 @@ func rootRefusal(root string, gone []series.Episode) string {
 // fileGone reports whether path definitely doesn't exist. An error reading it (a share
 // that errors, permissions) is not the same as gone.
 func fileGone(path string) bool {
-	_, err := os.Stat(path)
+	// A file served from TorBox whose link points at nothing right now is the keeper's
+	// problem, not a deletion (debridpath.ErrMissing isn't "no such file").
+	_, err := debridpath.Stat(path)
 	return errors.Is(err, fs.ErrNotExist)
 }
 

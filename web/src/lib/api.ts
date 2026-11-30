@@ -1096,6 +1096,8 @@ export interface DashboardData {
   activity: ActivityEvent[];
   listening?: NowListening[];
   audio_off?: boolean;
+  /** What's served from TorBox (debrid): no local space. Absent while debrid is off. */
+  debrid?: { files: number; bytes: number };
 }
 
 // NowListening is one live audiobook session. Others' sessions say who, on what and for

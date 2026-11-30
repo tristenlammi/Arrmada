@@ -18,6 +18,7 @@ import { LINKS } from "../lib/links";
 import { eventHref } from "../lib/events";
 import { isAdmin, useMe } from "../lib/me";
 import { useQuery } from "../lib/query";
+import { debridSize } from "../lib/debridApi";
 import { backupAge, versionLabel } from "../lib/systemStatus";
 import { needsYouRows } from "../lib/needsYou";
 import { useAttention } from "../lib/useAttention";
@@ -174,6 +175,11 @@ export function Dashboard() {
                 <StorageBar key={v.path} v={v} />
               ))}
             </div>
+          )}
+          {data?.debrid && data.debrid.files > 0 && (
+            <p className="m-0 mt-3 text-sm text-ink-faint">
+              Served from TorBox: {debridSize(data.debrid.bytes)} ({data.debrid.files.toLocaleString()} file{data.debrid.files === 1 ? "" : "s"}). It takes no space on these disks.
+            </p>
           )}
         </Card>
 

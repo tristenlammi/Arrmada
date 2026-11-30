@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/tristenlammi/arrmada/internal/debrid/debridpath"
 	"github.com/tristenlammi/arrmada/internal/displaytitle"
 	"github.com/tristenlammi/arrmada/internal/eventbus"
 	"github.com/tristenlammi/arrmada/internal/libfolders"
@@ -1827,6 +1828,21 @@ type FailedFolder struct {
 //
 // progress, when set, hears how many show folders are done out of how many there are:
 // before the first, after each one, and at the end.
+// dropDebrid leaves out links into TorBox (debrid): they're only ever made for episodes
+// Arrmada already has, so a scan never adopts or attaches one. Off, nothing is one.
+func dropDebrid(videos []library.FoundVideo) []library.FoundVideo {
+	if !debridpath.Active() {
+		return videos
+	}
+	out := videos[:0:0]
+	for _, v := range videos {
+		if !debridpath.IsDebrid(v.Path) {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
 func (s *Service) ScanLibrary(ctx context.Context, rootOverride string, progress func(done, total int)) (ScanResult, error) {
 	var res ScanResult
 	if !s.meta.Available() {
@@ -1858,6 +1874,9 @@ func (s *Service) ScanLibrary(ctx context.Context, rootOverride string, progress
 	}
 	var shows []showDir
 	for _, root := range roots {
+		if debridpath.Under(root) {
+			continue // a TorBox (debrid) mount is never scanned for shows
+		}
 		entries, err := os.ReadDir(root)
 		if err != nil {
 			// With one folder that's the scan failing, as it always was. With several, one
@@ -1901,6 +1920,7 @@ func (s *Service) ScanLibrary(ctx context.Context, rootOverride string, progress
 		root := e.root
 		folder := filepath.Join(root, e.Name())
 		videos, _ := library.FindVideos(folder)
+		videos = dropDebrid(videos)
 		if len(videos) == 0 {
 			continue // no episode files here
 		}
@@ -2029,6 +2049,7 @@ func (s *Service) ImportFolderAs(ctx context.Context, rootOverride, folder strin
 	}
 	root = matched // the configured folder, not the request's spelling of it
 	videos, _ := library.FindVideos(filepath.Join(root, folder))
+	videos = dropDebrid(videos)
 	if len(videos) == 0 {
 		return fmt.Errorf("no episode files found in %q", folder)
 	}
@@ -2154,7 +2175,8 @@ func (s *Service) SupersedeEpisodeFileEscaping(ctx context.Context, seriesID int
 		if n, _ := s.repo.EpisodesSharingPath(ctx, seriesID, old, season, episode); n > 0 {
 			s.log.Info("series: old file still serves other episodes — keeping it",
 				"old", old, "shared_by", n, "new", path)
-		} else if _, err := os.Stat(old); err == nil {
+		} else if _, err := os.Stat(old); err == nil || debridpath.IsLink(old) {
+			// (A file served from TorBox goes too, reachable or not: only its link.)
 			// The old release's subtitles go with it: left behind they'd sit unpaired next to
 			// the new file. A same-name container swap keeps them (they pair with the new
 			// video too).
@@ -2249,7 +2271,7 @@ func (s *Service) WantsFile(ctx context.Context, seriesID int64, season, episode
 	if old == "" {
 		return true
 	}
-	if _, err := os.Stat(old); err != nil {
+	if _, err := debridpath.Stat(old); err != nil && !errors.Is(err, debridpath.ErrMissing) {
 		return true // recorded file no longer on disk — re-import it
 	}
 	cur := parser.Parse(filepath.Base(old)).Resolution

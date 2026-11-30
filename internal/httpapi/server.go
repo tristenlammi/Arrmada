@@ -165,6 +165,9 @@ type Deps struct {
 	// Debrid is TorBox as a second source (docs/roadmap/DEBRID.md); off unless an admin
 	// turns it on. nil = its card says it isn't available and its routes answer 503/404.
 	Debrid *debrid.Service
+	// DebridDAV is Arrmada's read-only WebDAV of linked TorBox files (internal/debrid/dav),
+	// what rclone mounts at /mnt/debrid/arrmada. It answers 404 while debrid is Off.
+	DebridDAV http.Handler
 	// MediaServers is every media server (Plex, then Jellyfin) for features that work
 	// with whichever is connected. nil = none.
 	MediaServers *mediaserver.Registry

@@ -53,6 +53,9 @@ type Service struct {
 	taskMu     sync.Mutex
 	sched      TaskScheduler
 	registered bool
+	// The repoint task (serve.go, repoint.go), the same way.
+	serveSched        TaskScheduler
+	repointRegistered bool
 }
 
 // ErrBusy is a check that waited for a running library check and gave up.

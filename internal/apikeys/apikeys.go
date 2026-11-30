@@ -116,10 +116,17 @@ var Catalog = []Key{
 	// Connections → Download clients only (internal/debrid). No install-time env var:
 	// TorBox is off until an admin turns it on there. Never sent back to the browser.
 	{ID: TorBox, Label: "TorBox API key", Purpose: "Debrid (TorBox): cache checks.", Secret: true, Hidden: true},
+	// The password rclone signs in to Arrmada's own read-only WebDAV with (the
+	// /mnt/debrid/arrmada mount, internal/debrid/dav). Made when TorBox is first turned on;
+	// only the Debrid card shows it, to an admin.
+	{ID: TorBoxMount, Label: "TorBox mount password", Purpose: "Debrid (TorBox): rclone's sign-in to Arrmada's WebDAV.", Secret: true, Hidden: true},
 }
 
 // TorBox is the TorBox API key's id (debrid.KeyID).
 const TorBox = "torbox"
+
+// TorBoxMount is the password of Arrmada's debrid WebDAV (debrid.MountKeyID).
+const TorBoxMount = "torbox_mount"
 
 // The outgoing-email credentials' ids.
 const (

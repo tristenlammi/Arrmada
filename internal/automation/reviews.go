@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tristenlammi/arrmada/internal/debrid/debridpath"
 	"github.com/tristenlammi/arrmada/internal/extract"
 	"github.com/tristenlammi/arrmada/internal/library"
 	"github.com/tristenlammi/arrmada/internal/movies"
@@ -1605,7 +1606,7 @@ func (c *Coordinator) episodeGate(ctx context.Context, s series.Series, season, 
 	if cur.Path == "" {
 		return true, false // nothing there yet
 	}
-	if _, err := os.Stat(cur.Path); err != nil {
+	if _, err := debridpath.Stat(cur.Path); err != nil && !errors.Is(err, debridpath.ErrMissing) {
 		return true, false // recorded file is gone from disk — re-import it
 	}
 	// Kept as it is when its profile changed: nothing replaces it on the importer's own
