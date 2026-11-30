@@ -2,6 +2,7 @@ package debrid
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/tristenlammi/arrmada/internal/debrid/debridpath"
 	"github.com/tristenlammi/arrmada/internal/safego"
+	"github.com/tristenlammi/arrmada/internal/store"
 )
 
 // Turning TorBox off with films or episodes still served from it (Phase 5). The admin
@@ -317,56 +319,41 @@ func (s *Service) servedRows(ctx context.Context) int {
 	return n
 }
 
+// markPacePending is a turn-off bring-back mark whose title isn't paced yet (added_at, a
+// unix time for every other mark). A pass that stops before pacing leaves it pending, and
+// the next pass paces it: no title is ever marked but left unsearched.
+const markPacePending = -1
+
 // markAllBringBack marks every film track and episode served from TorBox to come back
-// locally, and their titles to be searched a few per sweep. Nothing touches a file.
+// locally, and their titles to be searched a few per sweep. Nothing touches a file. In one
+// transaction: new marks are written pending, their titles paced, then the marks stamped.
+// Only titles with new marks are paced, so a title already searched isn't put back in the
+// queue every sweep.
 func (s *Service) markAllBringBack(ctx context.Context) error {
-	// Only the titles of the marks this pass adds are paced, so a title already searched
-	// isn't put back in the queue every sweep.
-	newMovies, newSeries := map[int64]bool{}, map[int64]bool{}
-	for _, q := range []struct {
-		sql  string
-		into map[int64]bool
-	}{
-		{`SELECT id FROM movies t WHERE source = 'debrid' AND NOT EXISTS (SELECT 1 FROM debrid_bring_back b WHERE b.kind = 'movie' AND b.row_id = t.id)`, newMovies},
-		{`SELECT movie_id FROM movie_versions t WHERE source = 'debrid' AND NOT EXISTS (SELECT 1 FROM debrid_bring_back b WHERE b.kind = 'version' AND b.row_id = t.id)`, newMovies},
-		{`SELECT series_id FROM episodes t WHERE source = 'debrid' AND NOT EXISTS (SELECT 1 FROM debrid_bring_back b WHERE b.kind = 'episode' AND b.row_id = t.id)`, newSeries},
-	} {
-		rows, err := s.DB.QueryContext(ctx, q.sql)
-		if err != nil {
-			return err
-		}
-		for rows.Next() {
-			var id int64
-			if rows.Scan(&id) == nil {
-				q.into[id] = true
+	return store.WithTx(ctx, s.DB, func(tx *sql.Tx) error {
+		for _, q := range []string{
+			`INSERT INTO debrid_bring_back (kind, row_id, media, title_id, added_at)
+				SELECT 'movie', id, 'movie', id, ? FROM movies WHERE source = 'debrid' ON CONFLICT (kind, row_id) DO NOTHING`,
+			`INSERT INTO debrid_bring_back (kind, row_id, media, title_id, added_at)
+				SELECT 'version', id, 'movie', movie_id, ? FROM movie_versions WHERE source = 'debrid' ON CONFLICT (kind, row_id) DO NOTHING`,
+			`INSERT INTO debrid_bring_back (kind, row_id, media, title_id, added_at)
+				SELECT 'episode', id, 'series', series_id, ? FROM episodes WHERE source = 'debrid' ON CONFLICT (kind, row_id) DO NOTHING`,
+		} {
+			if _, err := tx.ExecContext(ctx, q, markPacePending); err != nil {
+				return err
 			}
 		}
-		rows.Close()
-	}
-	now := s.now().Unix()
-	for _, q := range []string{
-		`INSERT INTO debrid_bring_back (kind, row_id, media, title_id, added_at)
-			SELECT 'movie', id, 'movie', id, ? FROM movies WHERE source = 'debrid' ON CONFLICT (kind, row_id) DO NOTHING`,
-		`INSERT INTO debrid_bring_back (kind, row_id, media, title_id, added_at)
-			SELECT 'version', id, 'movie', movie_id, ? FROM movie_versions WHERE source = 'debrid' ON CONFLICT (kind, row_id) DO NOTHING`,
-		`INSERT INTO debrid_bring_back (kind, row_id, media, title_id, added_at)
-			SELECT 'episode', id, 'series', series_id, ? FROM episodes WHERE source = 'debrid' ON CONFLICT (kind, row_id) DO NOTHING`,
-	} {
-		if _, err := s.DB.ExecContext(ctx, q, now); err != nil {
-			return err
+		for _, q := range []string{
+			`UPDATE movies SET search_paced = 1 WHERE id IN (SELECT title_id FROM debrid_bring_back WHERE media = 'movie' AND added_at = ?)`,
+			`UPDATE series SET search_paced = 1 WHERE id IN (SELECT title_id FROM debrid_bring_back WHERE media = 'series' AND added_at = ?)`,
+		} {
+			if _, err := tx.ExecContext(ctx, q, markPacePending); err != nil {
+				return err
+			}
 		}
-	}
-	for id := range newMovies {
-		if _, err := s.DB.ExecContext(ctx, `UPDATE movies SET search_paced = 1 WHERE id = ?`, id); err != nil {
-			return err
-		}
-	}
-	for id := range newSeries {
-		if _, err := s.DB.ExecContext(ctx, `UPDATE series SET search_paced = 1 WHERE id = ?`, id); err != nil {
-			return err
-		}
-	}
-	return nil
+		_, err := tx.ExecContext(ctx, `UPDATE debrid_bring_back SET added_at = ? WHERE added_at = ?`, s.now().Unix(), markPacePending)
+		return err
+	})
 }
 
 // servedRow is a film track or episode served from TorBox.
@@ -494,8 +481,10 @@ func (s *Service) dropOne(ctx context.Context, r servedRow) (bool, error) {
 	return true, s.settleRow(ctx, table, r)
 }
 
-// libraryMissing reports whether the library folder holding p (one of Protected's) isn't
-// there at all. A path under no known library folder isn't judged (false).
+// libraryMissing reports whether p's library looks unmounted: the library folder holding
+// p (one of Protected's) is missing or empty, or p's own folder (the title's or season's)
+// is missing. Then a missing file there proves nothing. A path under no known library
+// folder isn't judged (false).
 func (s *Service) libraryMissing(ctx context.Context, p string) bool {
 	root := ""
 	if s.Protected != nil {
@@ -512,7 +501,11 @@ func (s *Service) libraryMissing(ctx context.Context, p string) bool {
 	if root == "" {
 		return false
 	}
-	_, err := os.Stat(root)
+	es, err := os.ReadDir(root)
+	if err != nil || len(es) == 0 {
+		return true // gone, unreadable, or an empty mount point
+	}
+	_, err = os.Stat(filepath.Dir(p))
 	return err != nil
 }
 

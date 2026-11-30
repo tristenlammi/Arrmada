@@ -165,12 +165,37 @@ func SetSwapInHookForTest(fn func(p string)) (restore func()) {
 // name for p (".arrmada-xchg-*-<name>", left by a crash in the middle of a non-atomic
 // exchange). "" when there's none.
 func FindAside(p, aside string, size int64) string {
-	if fi, err := os.Lstat(aside); err == nil && fi.Mode().IsRegular() && fi.Size() == size {
-		return aside
+	found, _ := FindAsideChecked(p, aside, size)
+	return found
+}
+
+// ErrAsideUnknown is FindAsideChecked unable to look (the folder or a candidate couldn't
+// be read): "" then means "don't know", never "the original is nowhere".
+var ErrAsideUnknown = errors.New("couldn't look beside the file for the original")
+
+// readDir is os.ReadDir (tests make it fail).
+var readDir = os.ReadDir
+
+// SetReadDirFaultForTest makes FindAsideChecked's folder read fail; restore puts it back.
+// Tests only.
+func SetReadDirFaultForTest(err error) (restore func()) {
+	readDir = func(string) ([]os.DirEntry, error) { return nil, err }
+	return func() { readDir = os.ReadDir }
+}
+
+// FindAsideChecked is FindAside that says when it couldn't look: a folder it can't read,
+// or a candidate it can't stat (anything but "not there") answers ErrAsideUnknown.
+func FindAsideChecked(p, aside string, size int64) (string, error) {
+	fi, err := os.Lstat(aside)
+	switch {
+	case err == nil && fi.Mode().IsRegular() && fi.Size() == size:
+		return aside, nil
+	case err != nil && !errors.Is(err, fs.ErrNotExist):
+		return "", fmt.Errorf("%w: %v", ErrAsideUnknown, err)
 	}
-	es, err := os.ReadDir(filepath.Dir(p))
+	es, err := readDir(filepath.Dir(p))
 	if err != nil {
-		return ""
+		return "", fmt.Errorf("%w: %v", ErrAsideUnknown, err)
 	}
 	base := filepath.Base(p)
 	for _, e := range es {
@@ -182,11 +207,15 @@ func FindAside(p, aside string, size int64) string {
 			continue
 		}
 		c := filepath.Join(filepath.Dir(p), name)
-		if fi, err := os.Lstat(c); err == nil && fi.Mode().IsRegular() && fi.Size() == size {
-			return c
+		fi, err := os.Lstat(c)
+		switch {
+		case err == nil && fi.Mode().IsRegular() && fi.Size() == size:
+			return c, nil
+		case err != nil && !errors.Is(err, fs.ErrNotExist):
+			return "", fmt.Errorf("%w: %v", ErrAsideUnknown, err)
 		}
 	}
-	return ""
+	return "", nil
 }
 
 // PutBack is crash recovery's SwapBack, when the process that did the swap is gone: the

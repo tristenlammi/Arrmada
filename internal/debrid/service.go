@@ -382,10 +382,11 @@ func (s *Service) clearOffNotes(ctx context.Context) {
 // stopKeeper cancels a keeper run in flight and waits for it to end; the returned func
 // lets the keeper run again (with a fresh context).
 func (s *Service) stopKeeper() (release func()) {
+	// Made first, then cancelled: a run that has taken keepMu but not yet tied itself to the
+	// context ties itself to this cancelled one and stops at once.
+	s.keeperCtx()
 	s.keepCtxMu.Lock()
-	if s.keepCancel != nil {
-		s.keepCancel()
-	}
+	s.keepCancel()
 	s.keepCtxMu.Unlock()
 	s.keepMu.Lock()
 	return func() {

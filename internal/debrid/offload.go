@@ -484,8 +484,12 @@ func (s *Service) Offload(ctx context.Context, req OffloadRequest) (res OffloadR
 			return res, fmt.Errorf("%w (the local file was put back)", err)
 		case settled:
 			return res, fmt.Errorf("%w (another file took its path meanwhile, so the local file went the way Delete file sends it)", err)
-		case debridpath.FindAside(lib, tmp, want.Size()) != "":
+		}
+		switch found, ferr := debridpath.FindAsideChecked(lib, tmp, want.Size()); {
+		case found != "":
 			return res, fmt.Errorf("%w (the local file is safe beside its path and will be put back)", err)
+		case ferr != nil:
+			return res, fmt.Errorf("%w (the folder couldn't be read to check on the local file; nothing was deleted, and the Debrid card lists this unfinished delete)", err)
 		}
 		return res, fmt.Errorf("%w (the local file couldn't be found beside its path; nothing was deleted, and the Debrid card lists this unfinished delete)", err)
 	}
@@ -814,7 +818,12 @@ func (s *Service) recoverLocked(ctx context.Context, e journalEntry, want fs.Fil
 	// The original set aside, at the swap's temp name or a fallback exchange's: looked for
 	// first, so a file that took the path while the original sits beside it is never taken
 	// for the original.
-	local := debridpath.FindAside(e.Path, e.Aside, e.Size)
+	local, ferr := debridpath.FindAsideChecked(e.Path, e.Aside, e.Size)
+	if ferr != nil {
+		// Couldn't look: never settled on a guess. The next sweep looks again.
+		s.noteStuck(e.Path, ferr)
+		return false, false
+	}
 	original := pathFile && li.Size() == e.Size && (want == nil || debridpath.SameFile(li, want))
 	// The link made but never swapped in, and the original still at its path: only the
 	// link goes.
@@ -925,8 +934,8 @@ func (s *Service) UnfinishedDeletes(ctx context.Context) []UnfinishedDelete {
 // forgettable reports whether an unfinished Delete (Locally) can't settle by itself: the
 // original is nowhere beside its path, and the file at the path isn't it.
 func forgettable(e journalEntry) bool {
-	if debridpath.FindAside(e.Path, e.Aside, e.Size) != "" {
-		return false
+	if found, err := debridpath.FindAsideChecked(e.Path, e.Aside, e.Size); err != nil || found != "" {
+		return false // the original is there, or it can't be told: not forgettable
 	}
 	li, err := os.Lstat(e.Path)
 	return err == nil && li.Mode().IsRegular() && li.Size() != e.Size

@@ -461,7 +461,9 @@ func (s *Service) readd(ctx context.Context, r keptItem, _ map[string]bool) erro
 		listed[it.ID] = true
 	}
 	for _, it := range fresh {
-		if normHash(it.Hash) == r.hash {
+		// One Arrmada is removing may vanish any moment: not used (as in Acquire); it still
+		// counts as listed, so an add answered with its id is never Arrmada's.
+		if normHash(it.Hash) == r.hash && !s.beingRemoved(ctx, it.ID) {
 			full, err := s.fullItem(ctx, it)
 			if err != nil {
 				return err

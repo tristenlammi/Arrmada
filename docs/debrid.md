@@ -264,7 +264,8 @@ Either way no local file is touched. If Arrmada restarts part way, it carries on
 Once Off, Arrmada behaves as if TorBox had never been on.
 
 If a file can't be dropped (Arrmada isn't allowed to change its folder, or the library
-share isn't mounted), the card lists it with the reason. Fix the cause; Arrmada tries again
+share isn't mounted: the library folder is missing or empty, or the title's own folder is
+missing), the card lists it with the reason. Fix the cause; Arrmada tries again
 every 5 minutes.
 
 **Unfinished Delete (Locally)**: if Arrmada stopped in the middle of a Delete (Locally), it
