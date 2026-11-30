@@ -1464,6 +1464,7 @@ func (c *Coordinator) grabMissingTitlesExcept(ctx context.Context, m movies.Movi
 		// once, no download (debrid.go). Anything else grabs as always.
 		if took, ok := c.debridMovie(ctx, m, v, profile, decision, byName, grabbed); ok {
 			grabbed[took.DownloadURL] = true
+			grabbed[hashKey(took.InfoHash)] = true // another track never takes it under another link
 			titles = append(titles, took.Title)
 			continue
 		}
@@ -1479,6 +1480,9 @@ func (c *Coordinator) grabMissingTitlesExcept(ctx context.Context, m movies.Movi
 			continue
 		}
 		grabbed[winner.DownloadURL] = true
+		if hash != "" {
+			grabbed[hashKey(hash)] = true // TorBox never serves another track the same torrent
+		}
 		titles = append(titles, winner.Title)
 		grabbedGB += decision.Winner.Candidate.SizeGB
 		c.recordGrab(ctx, m.ID, v.ID, winner.Title, winner.Indexer, profile, c.quality.StallMinutes(ctx, profile), hash)

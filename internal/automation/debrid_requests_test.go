@@ -609,7 +609,7 @@ func TestDebridMovieUpgrade(t *testing.T) {
 	m, _ := r.c.movies.Get(r.ctx, r.movieID)
 	vs, _ := r.c.movies.VersionRows(r.ctx, r.movieID)
 	profile := r.c.effectiveProfile(r.ctx, vs[0].QualityProfile, quality.MediaMovie)
-	if _, ok := r.c.debridMovieFrom(r.ctx, m, vs[0], profile, debrid.PolicyBest, []indexer.Release{{Title: heatHD, Indexer: "Fake", DownloadURL: magnetFor(heatHD)}}); !ok {
+	if _, ok := r.c.debridMovieFrom(r.ctx, m, vs[0], profile, debrid.PolicyBest, []indexer.Release{{Title: heatHD, Indexer: "Fake", DownloadURL: magnetFor(heatHD)}}, nil); !ok {
 		t.Fatal("the first TorBox import failed")
 	}
 	_, oldPath, _, oldFile := r.movieRow(t)
@@ -650,7 +650,7 @@ func TestDebridMovieUpgrade(t *testing.T) {
 		t.Errorf("the local file changed: %v", err)
 	}
 	// And the missing-film path doesn't either, even asked directly.
-	if _, ok := r2.c.debridMovieFrom(r2.ctx, m2, vs2[0], profile, debrid.PolicyPrefer, []indexer.Release{{Title: heatUHD, Indexer: "Fake", DownloadURL: magnetFor(heatUHD)}}); ok {
+	if _, ok := r2.c.debridMovieFrom(r2.ctx, m2, vs2[0], profile, debrid.PolicyPrefer, []indexer.Release{{Title: heatUHD, Indexer: "Fake", DownloadURL: magnetFor(heatUHD)}}, nil); ok {
 		t.Fatal("a track with a local file was linked over")
 	}
 }
@@ -886,14 +886,14 @@ func TestDebridRelinkRecordFailsRestores(t *testing.T) {
 	m, _ := r.c.movies.Get(r.ctx, r.movieID)
 	vs, _ := r.c.movies.VersionRows(r.ctx, r.movieID)
 	profile := r.c.effectiveProfile(r.ctx, vs[0].QualityProfile, quality.MediaMovie)
-	if _, ok := r.c.debridMovieFrom(r.ctx, m, vs[0], profile, debrid.PolicyBest, []indexer.Release{{Title: heatHD, Indexer: "Fake", DownloadURL: magnetFor(heatHD)}}); !ok {
+	if _, ok := r.c.debridMovieFrom(r.ctx, m, vs[0], profile, debrid.PolicyBest, []indexer.Release{{Title: heatHD, Indexer: "Fake", DownloadURL: magnetFor(heatHD)}}, nil); !ok {
 		t.Fatal("first import")
 	}
 	_, path, _, oldFile := r.movieRow(t)
 	oldTarget, _ := os.Readlink(path)
 	r.failRecords(t)
 	vs, _ = r.c.movies.VersionRows(r.ctx, r.movieID)
-	if _, ok := r.c.debridMovieFrom(r.ctx, m, vs[0], profile, debrid.PolicyBest, []indexer.Release{{Title: other, Indexer: "Fake", DownloadURL: magnetFor(other)}}); ok {
+	if _, ok := r.c.debridMovieFrom(r.ctx, m, vs[0], profile, debrid.PolicyBest, []indexer.Release{{Title: other, Indexer: "Fake", DownloadURL: magnetFor(other)}}, nil); ok {
 		t.Fatal("a failed record was taken")
 	}
 	r.d.WaitCleanup()
@@ -932,7 +932,7 @@ func TestDebridVanishedTrackRefused(t *testing.T) {
 	m, _ := r.c.movies.Get(r.ctx, r.movieID)
 	gone := movies.Version{ID: 999, Label: "Gone", Monitored: true}
 	profile := r.c.effectiveProfile(r.ctx, "", quality.MediaMovie)
-	if _, ok := r.c.debridMovieFrom(r.ctx, m, gone, profile, debrid.PolicyBest, []indexer.Release{{Title: heatHD, Indexer: "Fake", DownloadURL: magnetFor(heatHD)}}); ok {
+	if _, ok := r.c.debridMovieFrom(r.ctx, m, gone, profile, debrid.PolicyBest, []indexer.Release{{Title: heatHD, Indexer: "Fake", DownloadURL: magnetFor(heatHD)}}, nil); ok {
 		t.Fatal("a pick for a track that's gone was recorded")
 	}
 	r.d.WaitCleanup()
@@ -981,5 +981,116 @@ func TestDebridSeriesUpgradeBeforeDiskCheck(t *testing.T) {
 		if ep[2] != "debrid" || !strings.Contains(ep[1], "1080p") {
 			t.Errorf("E%02d after the upgrade: %v", e, ep)
 		}
+	}
+}
+
+// A panic part way through a film's pick: before the record, the link is taken back and
+// the added item removed, and the film downloads as usual; after it, the film counts as
+// served from TorBox and isn't grabbed a second time.
+func TestDebridPanicPartWay(t *testing.T) {
+	for _, step := range []string{"acquired", "film-linked", "film-recorded"} {
+		t.Run(step, func(t *testing.T) {
+			r := newTBRig(t, debrid.StateOn)
+			r.tb.cache(heatUHD, tbFile(heatUHD+".mkv", 60<<30))
+			debridStepHook = func(s string) {
+				if s == step {
+					panic("boom at " + s)
+				}
+			}
+			t.Cleanup(func() { debridStepHook = nil })
+			if n := r.grabHeat(t); n != 1 {
+				t.Fatalf("grabbed %d, want 1", n)
+			}
+			r.d.WaitCleanup()
+			has, _, source, _ := r.movieRow(t)
+			r.tb.mu.Lock()
+			left := len(r.tb.items)
+			r.tb.mu.Unlock()
+			if step == "film-recorded" {
+				if r.qbitAdds() != 0 || has != 1 || source != "debrid" || left != 1 {
+					t.Errorf("after the record: qbit %d, has %d, source %s, items %d; want served from TorBox once", r.qbitAdds(), has, source, left)
+				}
+				return
+			}
+			if r.qbitAdds() != 1 || has != 0 || source != "local" || left != 0 {
+				t.Errorf("before the record: qbit %d, has %d, source %s, items %d; want the usual download and nothing left", r.qbitAdds(), has, source, left)
+			}
+			assertNoLinks(t, r.movies)
+		})
+	}
+}
+
+// Two tracks never take the same torrent, even listed under two links.
+func TestDebridTwoTracksDedupeByHash(t *testing.T) {
+	r := newTBRig(t, debrid.StateOn)
+	if _, err := r.c.db.Exec(`INSERT INTO movie_versions (id, movie_id, label, monitored) VALUES (5, ?, 'Second', 1)`, r.movieID); err != nil {
+		t.Fatal(err)
+	}
+	r.tb.cache(heatHD, tbFile(heatHD+".mkv", 12<<30))
+	dup := "Heat.1995.1080p.BluRay.x264-BBB.PROPER"
+	r.grabHeat(t, indexer.Release{Title: dup, Indexer: "Fake", DownloadURL: magnetFor(heatHD) + "&dn=dup", SizeBytes: 12 << 30})
+	var n int
+	_ = r.c.db.QueryRow(`SELECT (SELECT COUNT(*) FROM movies WHERE source = 'debrid') + (SELECT COUNT(*) FROM movie_versions WHERE source = 'debrid')`).Scan(&n)
+	if n != 1 {
+		t.Errorf("%d tracks served by one torrent", n)
+	}
+}
+
+// Episodes linked at one path where one record failed: with the link staying on the new
+// file, a row whose recorded file is at that path keeps the new record (it matches the
+// link); a row recorded elsewhere gets its old record back.
+func TestDebridSeasonFailedRowsMatchTheLink(t *testing.T) {
+	r := newTBRig(t, debrid.StateOn)
+	s := r.addShow(t)
+	ctx := r.ctx
+	ids := map[int]int64{}
+	for e := 1; e <= 3; e++ {
+		id, err := r.c.episodeRowID(ctx, s.ID, 1, e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids[e] = id
+	}
+	target := filepath.Join(r.tv, "Lights (2019)", "Season 01", "Lights - S01E01-E03.mkv")
+	oldItem := debrid.Item{ID: "41", Hash: hashFor("old"), Name: "old"}
+	oldFile := debrid.File{ID: "1", Name: "old/e.mkv", Size: 10}
+	newItem := debrid.Item{ID: "42", Hash: hashFor("new"), Name: "new"}
+	newFile := debrid.File{ID: "1", Name: "new/e.mkv", Size: 20}
+	// E01 and E02 were served by the old file at this path; E03 was missing.
+	for _, e := range []int{1, 2} {
+		res, err := r.d.LinkFile(ctx, debrid.LinkRequest{Kind: debrid.RowEpisode, ID: ids[e], LibraryPath: target, Item: oldItem, File: oldFile})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.c.db.Exec(`UPDATE episodes SET has_file = 1, file_path = ? WHERE id = ?`, target, ids[e]); err != nil {
+			t.Fatal(err)
+		}
+		_ = res
+	}
+	var done []linkedEpisode
+	for _, e := range []int{1, 2, 3} {
+		res, err := r.d.LinkFile(ctx, debrid.LinkRequest{Kind: debrid.RowEpisode, ID: ids[e], LibraryPath: target, Item: newItem, File: newFile})
+		if err != nil {
+			t.Fatal(err)
+		}
+		done = append(done, linkedEpisode{ref: series.EpisodeRef{Season: 1, Episode: e}, id: ids[e], link: res})
+	}
+	// E01 was recorded; E02 and E03 failed.
+	r.c.undoSeasonRows(ctx, target, done[1:], done, true)
+	r.d.WaitCleanup()
+	var newFID int64
+	_ = r.c.db.QueryRow(`SELECT debrid_file_id FROM episodes WHERE id = ?`, ids[1]).Scan(&newFID)
+	var src2, src3 string
+	var f2, f3 int64
+	_ = r.c.db.QueryRow(`SELECT source, debrid_file_id FROM episodes WHERE id = ?`, ids[2]).Scan(&src2, &f2)
+	_ = r.c.db.QueryRow(`SELECT source, debrid_file_id FROM episodes WHERE id = ?`, ids[3]).Scan(&src3, &f3)
+	if src2 != "debrid" || f2 != newFID {
+		t.Errorf("E02 (recorded at the path): %s %d, want the new file %d, as the link is", src2, f2, newFID)
+	}
+	if src3 != "local" || f3 != 0 {
+		t.Errorf("E03 (recorded nowhere): %s %d, want local", src3, f3)
+	}
+	if got, _ := os.Readlink(target); !strings.Contains(got, string(filepath.Separator)+"42"+string(filepath.Separator)) {
+		t.Errorf("link -> %q, want the new item", got)
 	}
 }

@@ -32,6 +32,11 @@ import (
 const (
 	itemDeleting = "deleting"
 	itemDeleted  = "deleted"
+	// itemForgotten: an item Arrmada didn't add (owned = 0) whose files nothing uses any
+	// more. It stays in the account and its row stays too, for good, so Arrmada always
+	// knows that torrent id isn't its own: never removed, never a tombstone a request
+	// would add around, never counted as Arrmada's (the Off guard ignores it).
+	itemForgotten = "forgotten"
 )
 
 // MaxDeleteAttempts is how many failed removals of an item it takes to stop tracking it.
@@ -190,8 +195,8 @@ func (s *Service) dropUnusedFileLocked(ctx context.Context, id int64) error {
 
 // markForDeleteLocked marks an item with no files 'deleting' and queues its removal.
 func (s *Service) markForDeleteLocked(ctx context.Context, itemID int64) error {
-	res, err := s.DB.ExecContext(ctx, `UPDATE debrid_items SET status = ? WHERE id = ? AND status <> ?
-		AND NOT EXISTS (SELECT 1 FROM debrid_files WHERE item_id = ?)`, itemDeleting, itemID, itemDeleted, itemID)
+	res, err := s.DB.ExecContext(ctx, `UPDATE debrid_items SET status = ? WHERE id = ? AND status NOT IN (?, ?)
+		AND NOT EXISTS (SELECT 1 FROM debrid_files WHERE item_id = ?)`, itemDeleting, itemID, itemDeleted, itemForgotten, itemID)
 	if err != nil {
 		return err
 	}
@@ -205,26 +210,35 @@ func (s *Service) markForDeleteLocked(ctx context.Context, itemID int64) error {
 // background.
 // An item already being removed isn't queued again, so one attempt is never counted twice.
 func (s *Service) queueItemDelete(itemID int64) {
+	if !s.claimInflight(itemID) {
+		return
+	}
+	s.cleanupWG.Add(1)
+	go func() {
+		defer s.cleanupWG.Done()
+		defer s.releaseInflight(itemID)
+		_ = safego.Call(s.log(), "debrid: remove an unused TorBox item", func() error { return s.deleteItem(itemID) })
+	}()
+}
+
+// claimInflight marks itemID's removal as running; false when it already is.
+func (s *Service) claimInflight(itemID int64) bool {
 	s.inflightMu.Lock()
+	defer s.inflightMu.Unlock()
 	if s.inflight == nil {
 		s.inflight = map[int64]bool{}
 	}
 	if s.inflight[itemID] {
-		s.inflightMu.Unlock()
-		return
+		return false
 	}
 	s.inflight[itemID] = true
-	s.inflightMu.Unlock()
-	s.cleanupWG.Add(1)
-	go func() {
-		defer s.cleanupWG.Done()
-		defer func() {
-			s.inflightMu.Lock()
-			delete(s.inflight, itemID)
-			s.inflightMu.Unlock()
-		}()
-		_ = safego.Call(s.log(), "debrid: remove an unused TorBox item", func() error { return s.deleteItem(itemID) })
-	}()
+	return true
+}
+
+func (s *Service) releaseInflight(itemID int64) {
+	s.inflightMu.Lock()
+	defer s.inflightMu.Unlock()
+	delete(s.inflight, itemID)
 }
 
 // callTimeout bounds each call to TorBox during a removal (the delete, the list).
@@ -244,26 +258,30 @@ func bookkeeping() (context.Context, context.CancelFunc) {
 // deleteItem is one removal attempt. The lock is held only to read and write the row,
 // never across the call to TorBox.
 func (s *Service) deleteItem(itemID int64) error {
-	ctx, cancel := bookkeeping()
-	s.cleanupMu.Lock()
 	var remote, name, status string
-	var left, owned int
-	err := s.DB.QueryRowContext(ctx, `SELECT remote_id, name, status, owned, (SELECT COUNT(*) FROM debrid_files WHERE item_id = ?) FROM debrid_items WHERE id = ?`,
-		itemID, itemID).Scan(&remote, &name, &status, &owned, &left)
-	s.cleanupMu.Unlock()
-	cancel()
+	var left, owned, unowned int
+	err := func() error {
+		ctx, cancel := bookkeeping()
+		defer cancel()
+		s.cleanupMu.Lock()
+		defer s.cleanupMu.Unlock()
+		return s.DB.QueryRowContext(ctx, `SELECT remote_id, name, status, owned, (SELECT COUNT(*) FROM debrid_files WHERE item_id = i.id),
+			(SELECT COUNT(*) FROM debrid_items o WHERE o.provider = i.provider AND o.remote_id = i.remote_id AND o.owned = 0)
+			FROM debrid_items i WHERE id = ?`, itemID).Scan(&remote, &name, &status, &owned, &left, &unowned)
+	}()
 	if err != nil || status != itemDeleting || left > 0 {
 		return nil // gone, done, or used again
 	}
-	if owned == 0 {
-		// Not Arrmada's: it was in the account before a request used it. Its rows are
-		// forgotten; the item stays in the account, whatever path got here.
+	if owned == 0 || unowned > 0 {
+		// Not Arrmada's (it was in the account before a request used it), or a torrent id
+		// that was ever recorded as not Arrmada's: its rows are forgotten and the item stays
+		// in the account, whatever path got here.
 		ctx, cancel := bookkeeping()
 		defer cancel()
 		s.cleanupMu.Lock()
 		defer s.cleanupMu.Unlock()
 		s.log().Info("debrid: forgot a TorBox item Arrmada didn't add; it stays in the account", "torrent_id", remote)
-		_, err := s.DB.ExecContext(ctx, `UPDATE debrid_items SET status = ?, last_seen_at = ? WHERE id = ? AND status = ?`, itemDeleted, s.now().Unix(), itemID, itemDeleting)
+		_, err := s.DB.ExecContext(ctx, `UPDATE debrid_items SET status = ?, owned = 0, last_seen_at = ? WHERE id = ? AND status = ?`, itemForgotten, s.now().Unix(), itemID, itemDeleting)
 		return err
 	}
 
@@ -279,7 +297,7 @@ func (s *Service) deleteItem(itemID int64) error {
 	}
 
 	// The outcome is written on a fresh context, whatever the calls above used up.
-	ctx, cancel = bookkeeping()
+	ctx, cancel := bookkeeping()
 	defer cancel()
 	s.cleanupMu.Lock()
 	defer s.cleanupMu.Unlock()
@@ -426,7 +444,7 @@ func (s *Service) pruneOrphans(ctx context.Context) {
 			s.log().Warn("debrid: couldn't forget an unused TorBox file", "err", err)
 		}
 	}
-	irows, err := s.DB.QueryContext(ctx, `SELECT id, status FROM debrid_items i WHERE status <> ? AND NOT EXISTS (SELECT 1 FROM debrid_files WHERE item_id = i.id)`, itemDeleted)
+	irows, err := s.DB.QueryContext(ctx, `SELECT id, status FROM debrid_items i WHERE status NOT IN (?, ?) AND NOT EXISTS (SELECT 1 FROM debrid_files WHERE item_id = i.id)`, itemDeleted, itemForgotten)
 	if err != nil {
 		return
 	}

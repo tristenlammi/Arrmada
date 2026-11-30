@@ -170,7 +170,7 @@ func (c *Coordinator) debridMovie(ctx context.Context, m movies.Movie, v movies.
 			}
 		}
 	}
-	return c.debridMovieFrom(ctx, m, v, profile, policy, ranked)
+	return c.debridMovieFrom(ctx, m, v, profile, policy, ranked, grabbed)
 }
 
 // debridMovieUpgrade is debridMovie for an upgrade: only a track whose current file is
@@ -191,16 +191,81 @@ func (c *Coordinator) debridMovieUpgrade(ctx context.Context, m movies.Movie, v 
 	if policy == debrid.PolicyNever {
 		return false
 	}
-	_, ok := c.debridMovieFrom(ctx, m, v, profile, debrid.PolicyBest, []indexer.Release{winner})
+	_, ok := c.debridMovieFrom(ctx, m, v, profile, debrid.PolicyBest, []indexer.Release{winner}, nil)
 	return ok
 }
 
-// debridRecover turns a panic on the TorBox path into "not from TorBox": the grab goes on
-// the usual way and the coordinator keeps running.
-func (c *Coordinator) debridRecover(what string, ok *bool) {
-	if r := recover(); r != nil {
-		c.log.Error("debrid: the TorBox path failed; downloading as usual", "title", what, "panic", fmt.Sprint(r))
-		*ok = false
+// debridStepHook, when set (tests only), is called at each step of a film's pick, so a
+// test can make one fail part way.
+var debridStepHook func(step string)
+
+func debridStep(step string) {
+	if debridStepHook != nil {
+		debridStepHook(step)
+	}
+}
+
+// pickState is how far one TorBox pick got, so a panic part way can be undone: what was
+// added, which links were made but not yet recorded, and whether a record already landed.
+type pickState struct {
+	acq      *debrid.Acquired
+	pending  []debrid.UnlinkRequest // film: a link made, its record not written yet
+	season   *seasonStep            // show: the file being linked
+	recorded bool                   // a film's record, or at least one episode's, landed
+	took     indexer.Release
+}
+
+// seasonStep is one season file's links in progress.
+type seasonStep struct {
+	target string
+	done   []linkedEpisode
+	placed map[int64]bool
+}
+
+type linkedEpisode struct {
+	ref  series.EpisodeRef
+	id   int64
+	link debrid.LinkResult
+}
+
+func (st *pickState) setAcq(a debrid.Acquired) { st.acq = &a }
+
+// debridRecover turns a panic on the TorBox path into the grab going on the usual way,
+// with the coordinator still running. What the pick had done is undone on a best-effort
+// basis: links made but not recorded are taken back, and an item it added is removed.
+// When a record had already landed the title is served from TorBox: ok is true, so it
+// isn't grabbed a second time.
+func (c *Coordinator) debridRecover(ctx context.Context, what string, st *pickState, took *indexer.Release, ok *bool) {
+	r := recover()
+	if r == nil {
+		return
+	}
+	c.log.Error("debrid: the TorBox path failed; tidying up", "title", what, "panic", fmt.Sprint(r))
+	func() {
+		defer func() {
+			if r2 := recover(); r2 != nil {
+				c.log.Error("debrid: tidying up after a failed TorBox pick failed too", "title", what, "panic", fmt.Sprint(r2))
+			}
+		}()
+		for _, u := range st.pending {
+			c.debrid.Unlink(ctx, u)
+		}
+		if sp := st.season; sp != nil {
+			var left []linkedEpisode
+			for _, d := range sp.done {
+				if !sp.placed[d.id] {
+					left = append(left, d)
+				}
+			}
+			c.undoSeasonRows(ctx, sp.target, left, sp.done, len(sp.placed) > 0)
+		}
+		if !st.recorded && st.acq != nil {
+			c.debrid.Discard(*st.acq)
+		}
+	}()
+	*ok = st.recorded
+	if st.recorded {
+		*took = st.took
 	}
 }
 
@@ -211,13 +276,23 @@ func movieRow(m movies.Movie, v movies.Version) (debrid.RowKind, int64) {
 	return debrid.RowVersion, v.ID
 }
 
-func (c *Coordinator) debridMovieFrom(ctx context.Context, m movies.Movie, v movies.Version, profile string, policy debrid.Policy, ranked []indexer.Release) (took indexer.Release, ok bool) {
-	defer c.debridRecover(m.Title, &ok)
+// debridMovieFrom offers ranked to TorBox for film track v. skip holds the info hashes
+// ("btih:<hash>") this pass already took for the film's other tracks; none is offered.
+// The release it took comes back with its InfoHash set.
+func (c *Coordinator) debridMovieFrom(ctx context.Context, m movies.Movie, v movies.Version, profile string, policy debrid.Policy, ranked []indexer.Release, skip map[string]bool) (took indexer.Release, ok bool) {
+	st := &pickState{}
+	defer c.debridRecover(ctx, m.Title, st, &took, &ok)
 	// The current file must not be local: an upgrade of a local file never goes to TorBox.
 	if v.HasFile && isLocalFile(v.FilePath) {
 		return took, false
 	}
-	offer, byKey := c.debridOffer(ctx, ranked)
+	all, byKey := c.debridOffer(ctx, ranked)
+	var offer []debrid.Release
+	for _, o := range all {
+		if !skip[hashKey(o.Hash)] {
+			offer = append(offer, o)
+		}
+	}
 	if len(offer) == 0 {
 		return took, false
 	}
@@ -231,7 +306,9 @@ func (c *Coordinator) debridMovieFrom(ctx context.Context, m movies.Movie, v mov
 			break
 		}
 		rel := byKey[p.Key]
-		if err := c.importDebridMovie(ctx, m, v, profile, rel, p); err != nil {
+		rel.InfoHash = p.Hash
+		*st = pickState{}
+		if err := c.importDebridMovie(ctx, st, m, v, profile, rel, p); err != nil {
 			c.log.Info("debrid: TorBox pick not used; downloading as usual", "movie", m.Title, "release", rel.Title, "err", err)
 			continue
 		}
@@ -239,6 +316,9 @@ func (c *Coordinator) debridMovieFrom(ctx context.Context, m movies.Movie, v mov
 	}
 	return took, false
 }
+
+// hashKey is the key a grab pass marks a taken info hash under, beside download URLs.
+func hashKey(h string) string { return "btih:" + strings.ToLower(h) }
 
 // errNotForTorBox is a pick that can't be used, found before anything was added.
 var errNotForTorBox = errors.New("not for TorBox")
@@ -258,7 +338,7 @@ func movieVideo(files []debrid.File) (debrid.File, bool) {
 // importDebridMovie adds a cached release to the account, links its video at the track's
 // library path and records it as the track's import. Any failure undoes what it did and
 // returns an error (the caller grabs as always).
-func (c *Coordinator) importDebridMovie(ctx context.Context, m movies.Movie, v movies.Version, profile string, rel indexer.Release, p debrid.Pick) error {
+func (c *Coordinator) importDebridMovie(ctx context.Context, st *pickState, m movies.Movie, v movies.Version, profile string, rel indexer.Release, p debrid.Pick) error {
 	kind, rowID := movieRow(m, v)
 	// Name it before adding anything, from the cached torrent's own file list when TorBox
 	// gave one, so a target with something local at it is found before the account is.
@@ -273,6 +353,8 @@ func (c *Coordinator) importDebridMovie(ctx context.Context, m movies.Movie, v m
 	if err != nil {
 		return err
 	}
+	st.setAcq(acq)
+	debridStep("acquired")
 	file, ok := movieVideo(acq.Item.Files)
 	if !ok {
 		c.debrid.Discard(acq)
@@ -284,6 +366,7 @@ func (c *Coordinator) importDebridMovie(ctx context.Context, m movies.Movie, v m
 		return err
 	}
 	link, acq, err := c.linkDebrid(ctx, debrid.LinkRequest{Kind: kind, ID: rowID, LibraryPath: target, File: file}, acq)
+	st.setAcq(acq)
 	if err != nil {
 		c.debrid.Discard(acq)
 		return err
@@ -291,9 +374,13 @@ func (c *Coordinator) importDebridMovie(ctx context.Context, m movies.Movie, v m
 	// A failed record puts everything back: the link (removed, or pointed back where it
 	// was), the row's record, and the item, removed from the account only if Arrmada added
 	// it.
+	back := debrid.UnlinkRequest{Kind: kind, ID: rowID, LibraryPath: target, Target: link.Target,
+		FileID: link.FileID, Previous: link.Previous, PrevFileID: link.PrevFileID}
+	st.pending = []debrid.UnlinkRequest{back}
+	debridStep("film-linked")
 	undo := func() {
-		c.debrid.Unlink(ctx, debrid.UnlinkRequest{Kind: kind, ID: rowID, LibraryPath: target, Target: link.Target,
-			FileID: link.FileID, Previous: link.Previous, PrevFileID: link.PrevFileID})
+		st.pending = nil
+		c.debrid.Unlink(ctx, back)
 		c.debrid.Discard(acq)
 	}
 	// Again, right before the record: the track must still be there (a track removed
@@ -327,6 +414,8 @@ func (c *Coordinator) importDebridMovie(ctx context.Context, m movies.Movie, v m
 		undo()
 		return err
 	}
+	st.pending, st.recorded, st.took = nil, true, rel
+	debridStep("film-recorded")
 	// An upgrade that renamed: the old link was removed by MarkImported; make sure the
 	// track is still recorded as served by the new file.
 	c.ensureDebridRecord(ctx, debrid.LinkRequest{Kind: kind, ID: rowID, LibraryPath: target, Item: acq.Item, File: file, Reused: !acq.Added}, link.FileID)
@@ -463,8 +552,9 @@ func sameSeasons(a, b parser.Release) bool {
 
 // debridSeason tries TorBox for a season-level release the plan chose for show s (alts:
 // the other releases that meet the profile, best first). It reports the release taken.
-func (c *Coordinator) debridSeason(ctx context.Context, s series.Series, profile string, rel indexer.Release, alts []indexer.Release, upgrade bool) (_ indexer.Release, ok bool) {
-	defer c.debridRecover(s.Title, &ok)
+func (c *Coordinator) debridSeason(ctx context.Context, s series.Series, profile string, rel indexer.Release, alts []indexer.Release, upgrade bool) (took indexer.Release, ok bool) {
+	st := &pickState{}
+	defer c.debridRecover(ctx, s.Title, st, &took, &ok)
 	if !c.debridRequests(ctx) || c.series == nil {
 		return indexer.Release{}, false
 	}
@@ -501,7 +591,8 @@ func (c *Coordinator) debridSeason(ctx context.Context, s series.Series, profile
 			break
 		}
 		got := byKey[p.Key]
-		n, err := c.importDebridSeason(ctx, s, profile, got, p)
+		*st = pickState{took: got}
+		n, err := c.importDebridSeason(ctx, st, s, profile, got, p)
 		if err != nil || n == 0 {
 			c.log.Info("debrid: TorBox pick not used; downloading as usual", "series", s.Title, "release", got.Title, "err", err)
 			continue
@@ -622,7 +713,7 @@ func cachedFiles(cd debrid.Cached) []debrid.File {
 // importDebridSeason adds a cached season to the account and links each file the plan
 // wants at its library path, recording each episode as an import does. It answers how
 // many episodes it placed; 0 with nothing left behind when none could be.
-func (c *Coordinator) importDebridSeason(ctx context.Context, s series.Series, profile string, rel indexer.Release, p debrid.Pick) (int, error) {
+func (c *Coordinator) importDebridSeason(ctx context.Context, st *pickState, s series.Series, profile string, rel indexer.Release, p debrid.Pick) (int, error) {
 	// Planned from TorBox's cached file list before anything is added, when it gave one.
 	var plan []seasonFile
 	if len(p.Cached.Files) > 0 {
@@ -639,6 +730,7 @@ func (c *Coordinator) importDebridSeason(ctx context.Context, s series.Series, p
 	if err != nil {
 		return 0, err
 	}
+	st.setAcq(acq)
 	if plan == nil {
 		if plan, err = c.planSeason(ctx, s, rel.Title, acq.Item.Files); err != nil {
 			c.debrid.Discard(acq)
@@ -652,8 +744,9 @@ func (c *Coordinator) importDebridSeason(ctx context.Context, s series.Series, p
 		if !ok {
 			continue
 		}
-		got, nacq := c.linkSeasonFile(ctx, s, imp, folder, sf, file, acq)
+		got, nacq := c.linkSeasonFile(ctx, st, s, imp, folder, sf, file, acq)
 		acq = nacq
+		st.setAcq(acq)
 		if len(got) > 0 {
 			placed = append(placed, got...)
 			placedBytes += file.Size
@@ -681,19 +774,16 @@ func (c *Coordinator) importDebridSeason(ctx context.Context, s series.Series, p
 
 // linkSeasonFile links one file at its first wanted episode's library path and records
 // every episode it's wanted for. A link whose record fails is taken back.
-func (c *Coordinator) linkSeasonFile(ctx context.Context, s series.Series, imp *library.Importer, folder string, sf seasonFile, file debrid.File, acq debrid.Acquired) ([]series.EpisodeRef, debrid.Acquired) {
+func (c *Coordinator) linkSeasonFile(ctx context.Context, st *pickState, s series.Series, imp *library.Importer, folder string, sf seasonFile, file debrid.File, acq debrid.Acquired) ([]series.EpisodeRef, debrid.Acquired) {
 	first := sf.wanted[0]
 	target, err := imp.EpisodeImportTarget(folder, s.Title, s.Year, first.Season, first.Episode, sf.rel, filepath.Ext(file.Name))
 	if err != nil {
 		c.log.Warn("debrid: no library path for a TorBox file", "series", s.Title, "file", file.Name, "err", err)
 		return nil, acq
 	}
-	type linked struct {
-		ref  series.EpisodeRef
-		id   int64
-		link debrid.LinkResult
-	}
-	var done []linked
+	step := &seasonStep{target: target, placed: map[int64]bool{}}
+	st.season = step
+	defer func() { st.season = nil }()
 	for _, w := range sf.wanted {
 		if c.episodeHasLocalFile(ctx, s.ID, w.Season, w.Episode) {
 			continue // a local file landed meanwhile: it stays
@@ -704,15 +794,16 @@ func (c *Coordinator) linkSeasonFile(ctx context.Context, s series.Series, imp *
 		}
 		var res debrid.LinkResult
 		res, acq, err = c.linkDebrid(ctx, debrid.LinkRequest{Kind: debrid.RowEpisode, ID: id, LibraryPath: target, File: file}, acq)
+		st.setAcq(acq)
 		if err != nil {
 			c.log.Info("debrid: couldn't link a TorBox file", "series", s.Title, "path", target, "err", err)
 			continue
 		}
-		done = append(done, linked{ref: w, id: id, link: res})
+		step.done = append(step.done, linkedEpisode{ref: w, id: id, link: res})
 	}
 	var placed []series.EpisodeRef
-	var failed []linked
-	for _, d := range done {
+	var failed []linkedEpisode
+	for _, d := range step.done {
 		escape := false
 		for _, e := range sf.escapes {
 			if e == d.ref {
@@ -724,21 +815,36 @@ func (c *Coordinator) linkSeasonFile(ctx context.Context, s series.Series, imp *
 			failed = append(failed, d)
 			continue
 		}
+		step.placed[d.id] = true
+		st.recorded = true
 		c.ensureDebridRecord(ctx, debrid.LinkRequest{Kind: debrid.RowEpisode, ID: d.id, LibraryPath: target, Item: acq.Item, File: file, Reused: !acq.Added}, d.link.FileID)
 		placed = append(placed, d.ref)
 	}
-	// Episodes whose record failed get their old record back (local, or the TorBox file
-	// they were served by). The link itself is put back only when no episode was placed
-	// with it: removed when it was new, pointed back when it replaced an earlier TorBox
-	// link at that path.
+	c.undoSeasonRows(ctx, target, failed, step.done, len(placed) > 0)
+	return placed, acq
+}
+
+// undoSeasonRows puts back the episodes linked at target whose record failed, so each
+// row's record matches what's at its path:
+//   - another episode was placed with the link (it stays on the new file): a row whose
+//     recorded file is at target keeps the new record, since the link there serves the
+//     new file; any other row gets its old record back (its own path wasn't touched);
+//   - none was: the link is put back (removed when it was new, pointed back when it
+//     replaced an earlier TorBox link at that path) along with the first row's record,
+//     and every other row gets its old record back.
+func (c *Coordinator) undoSeasonRows(ctx context.Context, target string, failed, done []linkedEpisode, linkStays bool) {
 	for _, d := range failed {
 		u := debrid.UnlinkRequest{Kind: debrid.RowEpisode, ID: d.id, LibraryPath: target, FileID: d.link.FileID, PrevFileID: d.link.PrevFileID}
-		if len(placed) == 0 && d.id == done[0].id {
+		if linkStays {
+			var path string
+			if err := c.db.QueryRowContext(ctx, `SELECT file_path FROM episodes WHERE id = ?`, d.id).Scan(&path); err != nil || path == target {
+				continue
+			}
+		} else if len(done) > 0 && d.id == done[0].id {
 			u.Target, u.Previous = d.link.Target, d.link.Previous
 		}
 		c.debrid.Unlink(ctx, u)
 	}
-	return placed, acq
 }
 
 // ---- Equivalents (the indicator's 🟡) ----

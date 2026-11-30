@@ -97,11 +97,12 @@ func (s *Service) PickCached(ctx context.Context, policy Policy, rels []Release)
 	if s.outage() {
 		return nil, ErrNotAvailable
 	}
+	parent := ctx
 	ctx, cancel := context.WithTimeout(ctx, pickTimeout)
 	defer cancel()
 	acct, err := s.Provider.Account(ctx)
 	if err != nil {
-		s.tripOutage(err)
+		s.tripOutage(parent, err)
 		return nil, fmt.Errorf("TorBox account check: %w", err)
 	}
 	if !acct.Paid {
@@ -121,7 +122,7 @@ func (s *Service) PickCached(ctx context.Context, policy Policy, rels []Release)
 	}
 	cached, err := s.Provider.CheckCached(ctx, hashes)
 	if err != nil {
-		s.tripOutage(err)
+		s.tripOutage(parent, err)
 		return nil, fmt.Errorf("TorBox cache check: %w", err)
 	}
 	var out []Pick
@@ -168,15 +169,41 @@ func (s *Service) CachedAmong(ctx context.Context, hashes []string) (map[string]
 const outagePause = 5 * time.Minute
 
 // outage reports whether a recent failed call pauses the request path.
-func (s *Service) outage() bool { return s.now().Unix() < s.pausedUntil.Load() }
+func (s *Service) outage() bool {
+	s.pauseMu.Lock()
+	defer s.pauseMu.Unlock()
+	return s.now().Before(s.pausedUntil)
+}
 
-// tripOutage pauses the request path for outagePause after a failed TorBox call (a
-// timeout, a network error, an error answer): until then every grab downloads as before
-// without asking TorBox. The cache indicator and serving aren't affected.
-func (s *Service) tripOutage(err error) {
-	until := s.now().Add(outagePause).Unix()
-	if old := s.pausedUntil.Swap(until); old < s.now().Unix() {
-		s.log().Warn("debrid: TorBox call failed; new downloads skip TorBox for 5 minutes", "err", err)
+// transient is a provider error that says the provider itself is unwell (TorBox's client:
+// a network error, a timeout, a 5xx or 429 answer), as opposed to a refusal about this
+// one item or this account.
+type transient interface{ Transient() bool }
+
+// tripOutage pauses the request path for outagePause after a TorBox call failed because
+// TorBox is unwell: until then every grab downloads as before without asking it. A refusal
+// about the item (too large, a duplicate, a limit, any other 4xx) and the caller's own
+// cancellation (parent ended) don't pause it; TorBox running out the call's own time
+// does. The pause is kept as a time.Time, so it follows the monotonic clock. The cache
+// indicator and serving aren't affected.
+func (s *Service) tripOutage(parent context.Context, err error) {
+	if err == nil || parent.Err() != nil {
+		return
+	}
+	var tr transient
+	if !(errors.As(err, &tr) && tr.Transient()) && !errors.Is(err, context.DeadlineExceeded) {
+		return
+	}
+	now := s.now()
+	was := func() bool {
+		s.pauseMu.Lock()
+		defer s.pauseMu.Unlock()
+		was := now.Before(s.pausedUntil)
+		s.pausedUntil = now.Add(outagePause)
+		return was
+	}()
+	if !was {
+		s.log().Warn("debrid: TorBox didn't answer; new downloads skip TorBox for 5 minutes", "err", err)
 	}
 }
 
@@ -221,6 +248,7 @@ func (s *Service) Acquire(ctx context.Context, hash string) (Acquired, error) {
 	if !validHash(hash) {
 		return Acquired{}, fmt.Errorf("%w: not an info hash", ErrNotCached)
 	}
+	parent := ctx
 	ctx, cancel := context.WithTimeout(ctx, acquireTimeout)
 	defer cancel()
 	if s.outage() {
@@ -228,27 +256,32 @@ func (s *Service) Acquire(ctx context.Context, hash string) (Acquired, error) {
 	}
 	items, err := s.Provider.List(ctx)
 	if err != nil {
-		s.tripOutage(err)
+		s.tripOutage(parent, err)
 		return Acquired{}, fmt.Errorf("TorBox list: %w", err)
 	}
 	var acq Acquired
+	listed := map[string]bool{}
 	for _, it := range items {
-		if normHash(it.Hash) == hash && !s.beingRemoved(ctx, it.ID) {
+		listed[it.ID] = true
+		if acq.Item.ID == "" && normHash(it.Hash) == hash && !s.beingRemoved(ctx, it.ID) {
 			acq.Item = it
-			break
 		}
 	}
 	if acq.Item.ID == "" {
 		added, err := s.Provider.Add(ctx, "magnet:?xt=urn:btih:"+hash)
 		if err != nil {
-			s.tripOutage(err)
+			s.tripOutage(parent, err)
 			return Acquired{}, fmt.Errorf("TorBox add: %w", err)
 		}
 		if added.ID == "" {
 			return Acquired{}, errors.New("TorBox add: no torrent id in the answer")
 		}
-		acq.Item, acq.Added = Item{ID: added.ID, Hash: hash}, true
-		s.log().Info("debrid: added a cached torrent to the TorBox account", "torrent_id", added.ID, "hash", hash)
+		// An id the account already listed (TorBox answering an add with the item it has),
+		// or one ever recorded as not Arrmada's, wasn't added by Arrmada.
+		acq.Item, acq.Added = Item{ID: added.ID, Hash: hash}, !listed[added.ID] && !s.everUnowned(ctx, added.ID)
+		if acq.Added {
+			s.log().Info("debrid: added a cached torrent to the TorBox account", "torrent_id", added.ID, "hash", hash)
+		}
 	}
 	it, err := s.waitFiles(ctx, acq.Item)
 	if err != nil {
@@ -263,11 +296,20 @@ func (s *Service) Acquire(ctx context.Context, hash string) (Acquired, error) {
 }
 
 // beingRemoved reports whether Arrmada is removing torrent remote from the account: such
-// an item may vanish any moment, so a request adds the hash again instead.
+// an item may vanish any moment, so a request adds the hash again instead. An item Arrmada
+// didn't add is never removed, so it never is.
 func (s *Service) beingRemoved(ctx context.Context, remote string) bool {
 	var status string
-	err := s.DB.QueryRowContext(ctx, `SELECT status FROM debrid_items WHERE provider = 'torbox' AND remote_id = ?`, remote).Scan(&status)
+	err := s.DB.QueryRowContext(ctx, `SELECT status FROM debrid_items WHERE provider = 'torbox' AND remote_id = ? AND owned = 1`, remote).Scan(&status)
 	return err == nil && (status == itemDeleting || status == itemDeleted)
+}
+
+// everUnowned reports whether torrent remote was ever recorded as not Arrmada's. An
+// unreadable answer says yes: nothing is taken for Arrmada's on a guess.
+func (s *Service) everUnowned(ctx context.Context, remote string) bool {
+	var n int
+	err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM debrid_items WHERE provider = 'torbox' AND remote_id = ? AND owned = 0`, remote).Scan(&n)
+	return err != nil || n > 0
 }
 
 // waitFiles asks for the item until it lists its files, ready, or the wait runs out.
@@ -347,8 +389,9 @@ func (s *Service) Discard(acq Acquired) {
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		now := s.now().Unix()
-		res, ierr := s.DB.ExecContext(ctx, `INSERT INTO debrid_items (provider, remote_id, info_hash, name, added_at, last_seen_at, status)
-			VALUES ('torbox', ?, ?, ?, ?, ?, ?)`, acq.Item.ID, normHash(acq.Item.Hash), acq.Item.Name, now, now, itemDeleting)
+		// Only reached for an item Acquire added itself (acq.Added): it's Arrmada's.
+		res, ierr := s.DB.ExecContext(ctx, `INSERT INTO debrid_items (provider, remote_id, info_hash, name, added_at, last_seen_at, status, owned)
+			VALUES ('torbox', ?, ?, ?, ?, ?, ?, 1)`, acq.Item.ID, normHash(acq.Item.Hash), acq.Item.Name, now, now, itemDeleting)
 		if ierr != nil {
 			s.log().Warn("debrid: couldn't queue an unused TorBox item's removal", "torrent_id", acq.Item.ID, "err", ierr)
 			return
@@ -382,43 +425,62 @@ type UnlinkRequest struct {
 // Unlink takes back what LinkFile did for a request whose import failed:
 //   - the link: a new one is removed, a relinked one pointed back at Previous, and only
 //     while it's still the link LinkFile made (never anything else at the path);
-//   - the row's record: back to the file it was served by, or local;
+//   - the row's record: back to the file it was served by while that file is still
+//     recorded and its item isn't being removed (else local, and the link removed);
 //   - the TorBox file and item, forgotten once nothing uses them, and the item removed
 //     from the account only when Arrmada added it (deleteItem).
-func (s *Service) Unlink(ctx context.Context, u UnlinkRequest) {
+func (s *Service) Unlink(_ context.Context, u UnlinkRequest) {
 	table, ok := u.Kind.table()
 	if !ok {
 		return
 	}
 	lib := filepath.Clean(u.LibraryPath)
+	// The path's lock first, then cleanupMu: LinkFile's order.
 	if u.Target != "" {
 		unlock := debridpath.Lock(lib)
+		defer unlock()
+	}
+	ctx, cancel := bookkeeping()
+	defer cancel()
+	s.cleanupMu.Lock()
+	defer s.cleanupMu.Unlock()
+	// The earlier file is put back only while it's still recorded and its item isn't being
+	// removed; otherwise the row is local and the link goes, rather than pointing at a
+	// TorBox item that's going away.
+	prev := u.PrevFileID
+	if prev > 0 {
+		var status string
+		var owned int
+		err := s.DB.QueryRowContext(ctx, `SELECT i.status, i.owned FROM debrid_files f JOIN debrid_items i ON i.id = f.item_id WHERE f.id = ?`, prev).Scan(&status, &owned)
+		if err != nil || (owned == 1 && (status == itemDeleting || status == itemDeleted)) {
+			prev = 0
+		}
+	}
+	if u.Target != "" {
 		if t, err := os.Readlink(lib); err == nil && t == u.Target {
 			var err error
-			if u.Previous != "" && u.Previous != u.Target {
+			switch {
+			case prev > 0 && u.Previous != "" && u.Previous != u.Target:
 				err = debridpath.SwapLinkLocked(lib, u.Target, u.Previous)
-			} else if u.Previous == "" {
+			case prev > 0 && u.Previous == u.Target:
+				// The same target: nothing to move.
+			default:
 				err = os.Remove(lib)
 			}
 			if err != nil {
 				s.log().Warn("debrid: couldn't take back a link", "path", lib, "err", err)
 			}
 		}
-		unlock()
 	}
-	ctx, cancel := bookkeeping()
-	defer cancel()
-	s.cleanupMu.Lock()
-	defer s.cleanupMu.Unlock()
 	source := "local"
-	if u.PrevFileID > 0 {
+	if prev > 0 {
 		source = "debrid"
 	}
 	if _, err := s.DB.ExecContext(ctx, `UPDATE `+table+` SET source = ?, debrid_file_id = ? WHERE id = ? AND debrid_file_id = ?`,
-		source, u.PrevFileID, u.ID, u.FileID); err != nil {
+		source, prev, u.ID, u.FileID); err != nil {
 		s.log().Warn("debrid: couldn't undo a link's record", "path", lib, "err", err)
 	}
-	if u.FileID > 0 && u.FileID != u.PrevFileID {
+	if u.FileID > 0 && u.FileID != prev {
 		if err := s.dropUnusedFileLocked(ctx, u.FileID); err != nil {
 			s.log().Warn("debrid: couldn't forget an unused TorBox file", "err", err)
 		}

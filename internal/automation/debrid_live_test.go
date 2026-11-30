@@ -185,7 +185,7 @@ func TestLiveRequestFromTorBox(t *testing.T) {
 	// The cached branch, as a missing-film grab takes it.
 	start := time.Now()
 	took, ok := c.debridMovieFrom(ctx, m, vs[0], profile, debrid.PolicyPrefer,
-		[]indexer.Release{{Title: "Sintel.2010.1080p.WEB-DL", Indexer: "live", DownloadURL: liveSintelMagnet}})
+		[]indexer.Release{{Title: "Sintel.2010.1080p.WEB-DL", Indexer: "live", DownloadURL: liveSintelMagnet}}, nil)
 	if !ok {
 		t.Fatalf("the cached branch didn't take Sintel; log:\n%s", scrub(logs.String()))
 	}

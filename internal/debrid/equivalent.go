@@ -27,8 +27,8 @@ const equivalentKeep = int64(7 * 24 * time.Hour / time.Second)
 // SetEquivalentFinder installs the search behind the equivalent state.
 func (s *Service) SetEquivalentFinder(f EquivalentFinder) {
 	s.taskMu.Lock()
+	defer s.taskMu.Unlock()
 	s.equivalents = f
-	s.taskMu.Unlock()
 }
 
 func (s *Service) equivalentFinder() EquivalentFinder {

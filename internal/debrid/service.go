@@ -77,9 +77,10 @@ type Service struct {
 	// SetEquivalentFinder); nil = equivalents aren't looked for.
 	equivalents EquivalentFinder
 
-	// pausedUntil is when the request path may ask TorBox again after a failed call (unix
-	// seconds; outagePause), so a sweep doesn't wait on a dead TorBox for every title.
-	pausedUntil atomic.Int64
+	// pausedUntil is when the request path may ask TorBox again after it failed to answer
+	// (outagePause), so a sweep doesn't wait on a dead TorBox for every title.
+	pauseMu     sync.Mutex
+	pausedUntil time.Time
 }
 
 // ErrBusy is a check that waited for a running library check and gave up.
@@ -288,6 +289,6 @@ func (s *Service) servedFiles(ctx context.Context) (int, error) {
 		(SELECT COUNT(*) FROM movie_versions WHERE source = 'debrid') +
 		(SELECT COUNT(*) FROM episodes WHERE source = 'debrid') +
 		(SELECT COUNT(*) FROM debrid_files) +
-		(SELECT COUNT(*) FROM debrid_items WHERE status <> 'deleted')`).Scan(&n)
+		(SELECT COUNT(*) FROM debrid_items WHERE status NOT IN ('deleted', 'forgotten'))`).Scan(&n)
 	return n, err
 }

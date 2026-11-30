@@ -22,6 +22,7 @@ type reqProvider struct {
 	next    int
 	adds    int
 	noFiles bool
+	addID   string // the id Add answers with, when set (TorBox answering with an item it has)
 }
 
 func newReqFixture(t *testing.T) (serveFixture, *reqProvider) {
@@ -39,6 +40,9 @@ func (p *reqProvider) Add(_ context.Context, magnet string) (Added, error) {
 	h := strings.TrimPrefix(magnet, "magnet:?xt=urn:btih:")
 	p.next++
 	id := fmt.Sprint(p.next)
+	if p.addID != "" {
+		id = p.addID
+	}
 	p.account[id] = Item{ID: id, Hash: h, Name: "Sintel", State: "cached",
 		Files: []File{{ID: "1", Name: "Sintel/Sintel.mkv", Size: 4096}, {ID: "2", Name: "Sintel/Sintel.srt", Size: 10}}}
 	return Added{ID: id, Hash: h, Cached: true}, nil
@@ -439,9 +443,19 @@ func TestOutagePausesRequests(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	s.Now = func() time.Time { return now }
 	rel := []Release{{Key: "x", Hash: strings.Repeat("a", 40)}}
-	p.cacheErr = errors.New("TorBox answered 502")
-	if _, err := s.PickCached(ctx, PolicyPrefer, rel); err == nil {
-		t.Fatal("a failed cache check picked something")
+	// A refusal about the item, or the caller giving up, pauses nothing.
+	p.cacheErr = errors.New("TorBox answered 400 (BAD_HASH)")
+	if _, err := s.PickCached(ctx, PolicyPrefer, rel); err == nil || s.outage() {
+		t.Fatalf("a 4xx refusal paused TorBox: %v", err)
+	}
+	p.cacheErr = unwell{}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := s.PickCached(cancelled, PolicyPrefer, rel); err == nil || s.outage() {
+		t.Fatalf("the caller's own cancellation paused TorBox: %v", err)
+	}
+	if _, err := s.PickCached(ctx, PolicyPrefer, rel); err == nil || !s.outage() {
+		t.Fatal("TorBox not answering didn't pause the request path")
 	}
 	p.cacheErr = nil
 	before := p.callCount()
@@ -469,5 +483,120 @@ func TestPolicyUnreadableIsNever(t *testing.T) {
 	exec(t, db, `DROP TABLE debrid_policies`)
 	if got := s.Policy(ctx, "custom:1"); got != PolicyNever {
 		t.Fatalf("an unreadable policy read as %q", got)
+	}
+}
+
+// unwell is a provider error that says TorBox itself is unwell (a 5xx, a timeout).
+type unwell struct{}
+
+func (unwell) Error() string   { return "TorBox answered 502" }
+func (unwell) Transient() bool { return true }
+
+// An item Arrmada didn't add stays the owner's for good: deleting its title forgets its
+// rows (the row stays, "forgotten"), and acquiring the hash again reuses it, still not
+// Arrmada's, and never removes it. Also when TorBox answers an add with that item, and
+// when its row went in the meantime.
+func TestUnownedItemStaysTheOwners(t *testing.T) {
+	ctx := context.Background()
+	f, p := newReqFixture(t)
+	p.account["300"] = Item{ID: "300", Hash: sintelHash, Name: "Sintel", State: "cached",
+		Files: []File{{ID: "1", Name: "Sintel/Sintel.mkv", Size: 4096}}}
+	lib := filepath.Join(f.lib, "movies", "Sintel (2010)", "Sintel (2010).mkv")
+	cycle := func(label string) {
+		t.Helper()
+		acq, err := f.s.Acquire(ctx, sintelHash)
+		if err != nil || acq.Added || acq.Item.ID != "300" {
+			t.Fatalf("%s: acquire %+v %v; want the owner's item, not added", label, acq, err)
+		}
+		if _, err := f.s.LinkFile(ctx, LinkRequest{Kind: RowMovie, ID: 1, LibraryPath: lib, Item: acq.Item, File: acq.Item.Files[0], Reused: !acq.Added}); err != nil {
+			t.Fatalf("%s: link %v", label, err)
+		}
+		exec(t, f.s.DB, `UPDATE movies SET has_file = 1, movie_file_path = ? WHERE id = 1`, lib)
+		var owned int
+		_ = f.s.DB.QueryRow(`SELECT owned FROM debrid_items WHERE remote_id = '300'`).Scan(&owned)
+		if owned != 0 {
+			t.Fatalf("%s: the owner's item recorded as Arrmada's", label)
+		}
+		f.s.Discard(acq)
+		if gone, err := debridpath.RemoveLink(lib); !gone || err != nil {
+			t.Fatalf("%s: remove %v %v", label, gone, err)
+		}
+		f.s.WaitCleanup()
+		if d := p.deletes(); len(d) != 0 {
+			t.Fatalf("%s: the owner's item was removed: %v", label, d)
+		}
+		var status string
+		_ = f.s.DB.QueryRow(`SELECT status FROM debrid_items WHERE remote_id = '300'`).Scan(&status)
+		if status != itemForgotten {
+			t.Fatalf("%s: row status %q, want forgotten", label, status)
+		}
+	}
+	cycle("first")
+	cycle("again") // a forgotten row isn't "being removed": the listed item is reused
+
+	// The row went meanwhile (as if pruned) and the list shows the item without its hash:
+	// TorBox answers the add with the item it has. Listed, so not Arrmada's.
+	exec(t, f.s.DB, `DELETE FROM debrid_items`)
+	it := p.account["300"]
+	it.Hash = ""
+	p.account["300"] = it
+	p.addID = "300"
+	acq, err := f.s.Acquire(ctx, sintelHash)
+	if err != nil || acq.Added {
+		t.Fatalf("an add answered with a listed item counted as Arrmada's: %+v %v", acq, err)
+	}
+	// Not listed at all, but recorded once as the owner's: still not Arrmada's.
+	exec(t, f.s.DB, `INSERT INTO debrid_items (remote_id, info_hash, status, owned) VALUES ('300', ?, 'forgotten', 0)`, sintelHash)
+	delete(p.account, "300")
+	acq, err = f.s.Acquire(ctx, sintelHash)
+	if err != nil || acq.Added {
+		t.Fatalf("an id once recorded as the owner's counted as Arrmada's: %+v %v", acq, err)
+	}
+	f.s.Discard(acq)
+	f.s.WaitCleanup()
+	if d := p.deletes(); len(d) != 0 {
+		t.Fatalf("removed: %v", d)
+	}
+
+	// Defense in depth: a removal queued for a row of an id ever recorded as the owner's
+	// never reaches TorBox.
+	exec(t, f.s.DB, `INSERT INTO debrid_items (id, remote_id, status, owned) VALUES (77, '300', 'deleting', 1)`)
+	f.s.queueItemDelete(77)
+	f.s.WaitCleanup()
+	if d := p.deletes(); len(d) != 0 {
+		t.Fatalf("an owned row for the owner's id was removed: %v", d)
+	}
+	// The Off guard doesn't count forgotten items.
+	exec(t, f.s.DB, `DELETE FROM debrid_items WHERE status <> 'forgotten'`)
+	if n, err := f.s.servedFiles(ctx); err != nil || n != 0 {
+		t.Fatalf("served %d %v; forgotten rows must not block Off", n, err)
+	}
+}
+
+// Unlink only puts back an earlier file that's still recorded and whose item isn't going
+// away; otherwise the row is local and the link removed.
+func TestUnlinkDoesntRestoreAGoingItem(t *testing.T) {
+	ctx := context.Background()
+	f, _ := newReqFixture(t)
+	lib, old := f.movieLink(t)
+	acq, err := f.s.Acquire(ctx, sintelHash)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := f.s.LinkFile(ctx, LinkRequest{Kind: RowMovie, ID: 1, LibraryPath: lib, Item: acq.Item, File: acq.Item.Files[0]})
+	if err != nil || res.PrevFileID != old.FileID {
+		t.Fatalf("relink: %+v %v", res, err)
+	}
+	exec(t, f.s.DB, `UPDATE debrid_items SET status = 'deleting' WHERE remote_id = ?`, bbbItem.ID)
+	f.s.Unlink(ctx, UnlinkRequest{Kind: RowMovie, ID: 1, LibraryPath: lib, Target: res.Target, FileID: res.FileID, Previous: res.Previous, PrevFileID: res.PrevFileID})
+	f.s.WaitCleanup()
+	if _, err := os.Lstat(lib); !os.IsNotExist(err) {
+		t.Fatalf("the link was pointed back at an item that's going away: %v", err)
+	}
+	var source string
+	var fid int64
+	_ = f.s.DB.QueryRow(`SELECT source, debrid_file_id FROM movies WHERE id = 1`).Scan(&source, &fid)
+	if source != "local" || fid != 0 {
+		t.Fatalf("row %s %d, want local", source, fid)
 	}
 }

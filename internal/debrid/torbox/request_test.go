@@ -3,6 +3,7 @@ package torbox
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -54,5 +55,41 @@ func TestRequestReads(t *testing.T) {
 	_, err = c.Item(ctx, "7")
 	if err == nil || strings.Contains(err.Error(), testKey) {
 		t.Fatalf("a missing item's error must come back without the key: %v", err)
+	}
+}
+
+// Transient: TorBox unwell (no answer, a timeout, 5xx, 429) pauses the request path; a
+// refusal (another 4xx, a bad key) or the caller's cancellation doesn't.
+func TestTransient(t *testing.T) {
+	status := 503
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(map[string]any{"success": false, "error": "SOME_ERROR", "detail": "no"})
+	}))
+	t.Cleanup(srv.Close)
+	c := NewWithKey(testKey, WithBaseURL(srv.URL), WithInterval(time.Millisecond))
+	ctx := context.Background()
+	isTransient := func(err error) bool {
+		var tr interface{ Transient() bool }
+		return errors.As(err, &tr) && tr.Transient()
+	}
+	for _, c2 := range []struct {
+		status int
+		want   bool
+	}{{503, true}, {500, true}, {429, true}, {400, false}, {404, false}, {401, false}, {403, false}} {
+		status = c2.status
+		_, err := c.Account(ctx)
+		if err == nil || isTransient(err) != c2.want {
+			t.Errorf("HTTP %d: transient=%v, want %v (%v)", c2.status, isTransient(err), c2.want, err)
+		}
+	}
+	dead := NewWithKey(testKey, WithBaseURL("http://127.0.0.1:1"), WithInterval(time.Millisecond))
+	if _, err := dead.Account(ctx); !isTransient(err) {
+		t.Errorf("no answer: %v", err)
+	}
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if _, err := dead.Account(cancelled); isTransient(err) {
+		t.Errorf("the caller's cancellation read as TorBox unwell: %v", err)
 	}
 }

@@ -177,6 +177,21 @@ func (e *redactedError) Error() string { return e.msg }
 // Is reports whether the original error matched target. It hands nothing back.
 func (e *redactedError) Is(target error) bool { return errors.Is(e.orig, target) }
 
+// Transient reports whether the failure says TorBox itself is unwell: no answer (a
+// network error, a timeout), an answer that isn't TorBox's JSON, or a 5xx or 429. A
+// refusal (any other 4xx, a TorBox error code, a key it doesn't take) and a caller's
+// cancellation aren't.
+func (e *redactedError) Transient() bool {
+	if errors.Is(e.orig, context.Canceled) || errors.Is(e.orig, ErrUnauthorized) || errors.Is(e.orig, debrid.ErrNoKey) {
+		return false
+	}
+	var api *APIError
+	if errors.As(e.orig, &api) {
+		return api.Status >= 500 || api.Status == http.StatusTooManyRequests
+	}
+	return true
+}
+
 // As finds only the (already redacted) APIError.
 func (e *redactedError) As(target any) bool {
 	if p, ok := target.(**APIError); ok {

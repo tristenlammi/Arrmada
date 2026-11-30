@@ -176,13 +176,15 @@ func (s *Service) LinkFile(ctx context.Context, req LinkRequest) (LinkResult, er
 		return res, err
 	}
 	var fileRow int64
-	s.cleanupMu.Lock() // not while a queued removal of this item is deciding (cleanup.go)
-	err := store.WithTx(ctx, s.DB, func(tx *sql.Tx) error {
-		var err error
-		fileRow, err = recordLink(ctx, tx, table, req, s.now().Unix())
-		return err
-	})
-	s.cleanupMu.Unlock()
+	err := func() error {
+		s.cleanupMu.Lock() // not while a queued removal of this item is deciding (cleanup.go)
+		defer s.cleanupMu.Unlock()
+		return store.WithTx(ctx, s.DB, func(tx *sql.Tx) error {
+			var err error
+			fileRow, err = recordLink(ctx, tx, table, req, s.now().Unix())
+			return err
+		})
+	}()
 	s.bumpDAV()
 	if err != nil {
 		if prev == "" {
@@ -201,9 +203,12 @@ func (s *Service) LinkFile(ctx context.Context, req LinkRequest) (LinkResult, er
 func recordLink(ctx context.Context, tx *sql.Tx, table string, req LinkRequest, now int64) (int64, error) {
 	var itemRow int64
 	var status string
-	err := tx.QueryRowContext(ctx, `SELECT id, status FROM debrid_items WHERE provider = 'torbox' AND remote_id = ?`, req.Item.ID).Scan(&itemRow, &status)
+	var owned int
+	err := tx.QueryRowContext(ctx, `SELECT id, status, owned FROM debrid_items WHERE provider = 'torbox' AND remote_id = ?`, req.Item.ID).Scan(&itemRow, &status, &owned)
 	switch {
-	case err == nil && (status == itemDeleting || status == itemDeleted):
+	// An item Arrmada didn't add is never removed from the account, so it's linked again
+	// whatever its row says.
+	case err == nil && owned == 1 && (status == itemDeleting || status == itemDeleted):
 		// Being removed from the account (or just removed): this torrent id may be gone
 		// any moment. The caller adds it again and links the new one.
 		return 0, ErrItemRemoved

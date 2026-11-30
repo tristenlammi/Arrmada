@@ -21,9 +21,11 @@ const SweepTask = "debrid-cache-sweep"
 // when it goes On or Paused, unregistered when it goes Off, so an install with debrid Off
 // (never used, or turned off again) has no such task on the Tasks page or anywhere else.
 func (s *Service) AttachScheduler(ctx context.Context, sch TaskScheduler) {
-	s.taskMu.Lock()
-	s.sched = sch
-	s.taskMu.Unlock()
+	func() {
+		s.taskMu.Lock()
+		defer s.taskMu.Unlock()
+		s.sched = sch
+	}()
 	s.syncTask(ctx)
 }
 
@@ -54,9 +56,11 @@ func (s *Service) syncTask(ctx context.Context) {
 // AttachServing hands the service the scheduler for the repoint sweep (Phase 2), which,
 // like the cache sweep, exists only while the switch is On or Paused.
 func (s *Service) AttachServing(ctx context.Context, sch TaskScheduler) {
-	s.taskMu.Lock()
-	s.serveSched = sch
-	s.taskMu.Unlock()
+	func() {
+		s.taskMu.Lock()
+		defer s.taskMu.Unlock()
+		s.serveSched = sch
+	}()
 	s.syncTask(ctx)
 }
 
