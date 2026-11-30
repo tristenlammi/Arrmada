@@ -2269,10 +2269,10 @@ func pickMediaFile(contentPath string, strict bool) (string, int64, error) {
 }
 
 func isVideo(p string) bool {
-	// Never one of Arrmada's own temp names (a TorBox link being swapped, a local file set
-	// aside by Delete (Locally)): no scan, listing or import takes one for a video. Such names
-	// only exist while TorBox is on or after it was used.
-	return videoExts[strings.ToLower(filepath.Ext(p))] && !debridpath.IsTempName(filepath.Base(p))
+	// While TorBox is in use, never one of Arrmada's own temp names (a TorBox link being
+	// swapped, a local file set aside by Delete (Locally)): no scan, listing or import takes
+	// one for a video. Off, a stray one is an ordinary file again, as on main.
+	return videoExts[strings.ToLower(filepath.Ext(p))] && !(debridpath.Active() && debridpath.IsTempName(filepath.Base(p)))
 }
 
 // IsVideoFile reports whether p has a video file's extension.
@@ -2600,7 +2600,11 @@ func (im *Importer) linkOrCopy(src, dst string) (string, error) {
 			// so a different release of identical size was never placed while its name
 			// and quality were stamped onto the old file. A failed comparison counts as
 			// different: the old file goes to the bin first, so nothing is lost.
-			same, cerr := sameContent(src, dst, si, di)
+			var same bool
+			var cerr error
+			if !debridpath.IsLink(dst) { // never read a TorBox file over the network to compare
+				same, cerr = sameContent(src, dst, si, di)
+			}
 			if cerr != nil {
 				im.log.Warn("couldn't compare the import with the library file — treating them as different", "src", src, "target", dst, "err", cerr)
 			}

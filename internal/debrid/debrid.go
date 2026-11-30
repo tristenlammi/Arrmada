@@ -153,10 +153,11 @@ func (s State) Active() bool { return s == StateOn || s == StatePaused }
 
 // Errors the API layer turns into messages.
 var (
-	ErrOff        = errors.New("TorBox is switched off")
-	ErrNoKey      = errors.New("no TorBox API key is saved")
-	ErrFreePlan   = errors.New("this TorBox account is on the free plan, which has no API access; a paid plan is needed")
-	ErrBadState   = errors.New("unknown state; use off, on or paused")
-	ErrKeyInUse   = errors.New("switch TorBox off before removing its key")
-	ErrHasServing = errors.New("some films or episodes are served from TorBox: choose whether to bring them back locally or drop them")
+	ErrOff            = errors.New("TorBox is switched off")
+	ErrNoKey          = errors.New("no TorBox API key is saved")
+	ErrFreePlan       = errors.New("this TorBox account is on the free plan, which has no API access; a paid plan is needed")
+	ErrBadState       = errors.New("unknown state; use off, on or paused")
+	ErrKeyInUse       = errors.New("switch TorBox off before removing its key")
+	ErrOffloadPending = errors.New("an interrupted Delete (Locally) is still being put right; try again in a few minutes")
+	ErrHasServing     = errors.New("some films or episodes are served from TorBox: choose whether to bring them back locally or drop them")
 )

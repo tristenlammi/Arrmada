@@ -44,7 +44,7 @@ func (a *api) writeBinRefusal(w http.ResponseWriter, err error) bool {
 		})
 		return true
 	}
-	if errors.Is(err, library.ErrBinRefused) || errors.Is(err, library.ErrReplacementRefused) {
+	if errors.Is(err, library.ErrBinRefused) || errors.Is(err, library.ErrReplacementRefused) || errors.Is(err, library.ErrFileChanging) {
 		a.writeError(w, http.StatusConflict, err.Error())
 		return true
 	}

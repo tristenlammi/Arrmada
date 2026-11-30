@@ -477,8 +477,12 @@ func (s *Service) Offload(ctx context.Context, req OffloadRequest) (res OffloadR
 		}
 		release()
 		s.log().Error("debrid: a Delete (Locally) swap failed part way; putting the local file back", "path", lib, "err", err)
-		if s.recoverLocked(ctx, entry) {
+		settled, back := s.recoverLocked(ctx, entry, want)
+		switch {
+		case settled && back:
 			return res, fmt.Errorf("%w (the local file was put back)", err)
+		case settled:
+			return res, fmt.Errorf("%w (another file took its path meanwhile, so the local file went the way Delete file sends it)", err)
 		}
 		return res, fmt.Errorf("%w (the local file is safe beside its path and will be put back)", err)
 	}
@@ -498,7 +502,7 @@ func (s *Service) Offload(ctx context.Context, req OffloadRequest) (res OffloadR
 			err = fmt.Errorf("Delete (Locally) failed part way: %v", r)
 		}
 		release() // let go before the undo, which forgets the file when nothing else holds it
-		if uerr := s.undoSwap(ctx, entry, want); uerr != nil && !s.recoverLocked(ctx, entry) {
+		if uerr := s.undoSwap(ctx, entry, want); uerr != nil && !s.recovered(ctx, entry, want) {
 			s.log().Error("debrid: couldn't put a local file back after a failed Delete (Locally); it's safe beside its path and will be put back by the next sweep",
 				"path", lib, "aside", tmp, "err", uerr)
 			err = fmt.Errorf("%w (the local file is safe at %s and will be put back)", err, tmp)
@@ -780,74 +784,103 @@ func (s *Service) recoverOne(ctx context.Context, e journalEntry) {
 	if s.isRunning(e.Path) {
 		return
 	}
-	s.recoverLocked(ctx, e)
+	s.recoverLocked(ctx, e, nil)
 }
 
-// recoverLocked puts right one interrupted swap; the caller holds Lock(e.Path). It reports
-// whether the entry is settled (and cleared): false leaves it for the next sweep.
-func (s *Service) recoverLocked(ctx context.Context, e journalEntry) bool {
+// recovered is recoverLocked's "settled".
+func (s *Service) recovered(ctx context.Context, e journalEntry, want fs.FileInfo) bool {
+	settled, _ := s.recoverLocked(ctx, e, want)
+	return settled
+}
+
+// recoverLocked puts right one interrupted swap; the caller holds Lock(e.Path). want is
+// the original file as Delete (Locally) checked it, when the swap is still in hand (nil at
+// start-up recovery: then the size recorded in the journal stands for it). It reports
+// whether the entry is settled (and cleared; false leaves it for the next sweep), and
+// whether the original local file is at its path now (back). "Put back" is only ever said
+// with back true.
+func (s *Service) recoverLocked(ctx context.Context, e journalEntry, want fs.FileInfo) (settled, back bool) {
 	// Only an entry naming one of our temp names beside its path is acted on.
 	if e.Path == "" || !filepath.IsAbs(e.Path) || filepath.Dir(e.Aside) != filepath.Dir(e.Path) || !debridpath.IsAsideName(filepath.Base(e.Aside)) {
 		s.log().Warn("debrid: ignored a Delete (Locally) journal entry that doesn't name its own temp file", "path", e.Path)
 		s.journal(ctx, nil, e.Path)
-		return true
+		return true, false
 	}
 	li, lerr := os.Lstat(e.Path)
 	pathFile := lerr == nil && li.Mode().IsRegular()
-	// The link made but never swapped in: only the link goes.
-	if fi, err := os.Lstat(e.Aside); err == nil && fi.Mode()&fs.ModeSymlink != 0 && pathFile {
+	// The original set aside, at the swap's temp name or a fallback exchange's: looked for
+	// first, so a file that took the path while the original sits beside it is never taken
+	// for the original.
+	local := debridpath.FindAside(e.Path, e.Aside, e.Size)
+	original := pathFile && li.Size() == e.Size && (want == nil || debridpath.SameFile(li, want))
+	// The link made but never swapped in, and the original still at its path: only the
+	// link goes.
+	if fi, err := os.Lstat(e.Aside); err == nil && fi.Mode()&fs.ModeSymlink != 0 && local == "" && original {
 		_ = debridpath.RemoveOffloadLink(e.Aside)
 		s.settle(ctx, e)
-		return true
+		return true, true
 	}
-	local := debridpath.FindAside(e.Path, e.Aside, e.Size)
 	if local == "" {
+		if pathFile && !original {
+			// A file that isn't the original is at the path and the original is nowhere
+			// beside it: nothing is put back or deleted; the entry stays for a look later
+			// (an exchange may still be finishing).
+			s.log().Error("debrid: an interrupted Delete (Locally) left another file at its path and the original can't be found beside it; leaving both as they are",
+				"path", e.Path)
+			return false, false
+		}
 		// The delete finished (the rows were recorded before it): nothing to put back.
 		_ = debridpath.RemoveOffloadLink(e.Aside)
 		s.journal(ctx, nil, e.Path)
-		return true
+		return true, false
 	}
 	lf, err := os.Lstat(local)
 	if err != nil {
-		return false
+		return false, false
 	}
 	switch {
 	case pathFile && os.SameFile(li, lf):
 		// A swap back on a filesystem without atomic renames stopped after linking the file
 		// back to its path: both names are the same file, and the extra name goes.
 		if err := os.Remove(local); err != nil {
-			return false
+			return false, false
 		}
 		_ = debridpath.RemoveOffloadLink(e.Aside)
 		s.settle(ctx, e)
 		s.log().Warn("debrid: finished putting back a local file an interrupted Delete (Locally) left", "path", e.Path)
-		return true
+		return true, true
 	case pathFile:
 		// Another file took the path meanwhile (an import). The admin asked for the file set
 		// aside to be deleted: it goes the normal way (the recycle bin), never over anything.
 		if s.RemoveLocal == nil {
 			s.log().Error("debrid: an interrupted Delete (Locally) left a local file beside its path, and another file is at the path now; it stays",
 				"path", e.Path, "file", local)
-			return false
+			return false, false
 		}
 		if err := s.RemoveLocal(local, e.Path); err != nil {
 			s.log().Error("debrid: an interrupted Delete (Locally) left a local file beside its path; the normal delete refused it", "path", e.Path, "file", local, "err", err)
-			return false
+			return false, false
 		}
 		_ = debridpath.RemoveOffloadLink(e.Aside)
 		s.settle(ctx, e)
 		s.log().Warn("debrid: another file is at the path now, so the file an interrupted Delete (Locally) set aside went the normal way (as asked)", "path", e.Path)
-		return true
+		return true, false
 	}
 	if err := debridpath.PutBack(e.Path, local, e.Size); err != nil {
 		s.log().Error("debrid: an interrupted Delete (Locally) left a local file beside its path, and it couldn't be put back",
 			"path", e.Path, "file", local, "err", err)
-		return false // the entry stays; the next sweep tries again
+		return false, false // the entry stays; the next sweep tries again
 	}
 	_ = debridpath.RemoveOffloadLink(e.Aside)
 	s.settle(ctx, e)
 	s.log().Warn("debrid: put back a local file an interrupted Delete (Locally) left aside", "path", e.Path)
-	return true
+	return true, true
+}
+
+// offloadsPending reports whether an interrupted Delete (Locally) is still recorded (a
+// local file may sit beside its path under a temp name). Turning off waits for none.
+func (s *Service) offloadsPending(ctx context.Context) bool {
+	return s.Settings != nil && len(s.journalRead(ctx)) > 0
 }
 
 // settle sets an interrupted swap's rows back to local and clears its entry.

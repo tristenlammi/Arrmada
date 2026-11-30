@@ -85,7 +85,7 @@ func localFile(path string, fn func() error) error {
 			if tries < 3 {
 				continue // a link was swapped in meanwhile: it goes the link's way
 			}
-			return fmt.Errorf("%s keeps changing; nothing was deleted", filepath.Base(path))
+			return fmt.Errorf("%s: %w", filepath.Base(path), ErrFileChanging)
 		}
 		err := fn()
 		unlock()
@@ -310,6 +310,9 @@ func RemoveToBin(bin Bin, path string) (string, error) {
 			return dst, nil
 		}
 	}
+	if errors.Is(err, ErrFileChanging) {
+		return "", err
+	}
 	return "", &binError{name: filepath.Base(path), err: err}
 }
 
@@ -372,6 +375,11 @@ func CheckBin(bin Bin, path string) error {
 	}
 	return nil
 }
+
+// ErrFileChanging is a delete whose file kept changing (a TorBox link swapped in and out)
+// while it was being removed: nothing was deleted, and trying again is fine. It isn't the
+// bin refusing.
+var ErrFileChanging = errors.New("the file changed while being removed; nothing was deleted, try again")
 
 // ErrBinRefused matches (errors.Is) any RemoveToBin failure, so a handler can answer
 // "the bin said no" (409) apart from other failures.

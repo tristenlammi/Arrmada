@@ -148,7 +148,8 @@ func (s *Service) BeginTurnOff(ctx context.Context, mode string) error {
 	if err != nil {
 		return err
 	}
-	if n == 0 {
+	s.RecoverOffloads(ctx)
+	if n == 0 && !s.offloadsPending(ctx) {
 		_, err := s.SetState(ctx, StateOff)
 		return err
 	}
@@ -396,6 +397,12 @@ func (s *Service) settleRow(ctx context.Context, table string, r servedRow) erro
 func (s *Service) finishIfDone(ctx context.Context) bool {
 	n, err := s.servedFiles(ctx)
 	if err != nil || n > 0 {
+		return false
+	}
+	// An interrupted Delete (Locally) is put right first: its local file must be back (or
+	// gone the normal way) before Off, which never looks at the journal again.
+	s.RecoverOffloads(ctx)
+	if s.offloadsPending(ctx) {
 		return false
 	}
 	for _, q := range []string{

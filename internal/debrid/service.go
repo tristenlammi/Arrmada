@@ -310,6 +310,11 @@ func (s *Service) SetState(ctx context.Context, to State) (CheckResult, error) {
 			if n > 0 {
 				return res, ErrHasServing
 			}
+			// An interrupted Delete (Locally) must be put right while recovery still runs.
+			s.RecoverOffloads(ctx)
+			if s.offloadsPending(ctx) {
+				return res, ErrOffloadPending
+			}
 		}
 	default:
 		return res, ErrBadState

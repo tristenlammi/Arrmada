@@ -37,6 +37,13 @@ var (
 	fault       string
 )
 
+// SetMidExchangeForTest makes fn run inside the fallback exchange between its two renames
+// (a file landing at the path right then); restore removes it. Tests only.
+func SetMidExchangeForTest(fn func(path string)) (restore func()) {
+	midExchange = fn
+	return func() { midExchange = nil }
+}
+
 // SetFallbackFaultForTest makes the next fallback step named step fail once: "remove-after-
 // link" (removing the old name after a hard link) or "final-rename" (the exchange's last
 // rename). Tests only.
