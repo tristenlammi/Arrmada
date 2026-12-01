@@ -198,6 +198,7 @@ type Layout struct {
 	// left out; "" for an untagged track). Read for an equivalent's checks (offload_equiv.go).
 	Width, Height int
 	AudioLangs    []string
+	Chapters      int
 }
 
 // HasVideo reports whether the layout has a real video stream.
@@ -223,7 +224,7 @@ func FFprobeLayout(ctx context.Context, path string) (Layout, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	out, err := toolrun.Command(ctx, toolrun.Normal, "ffprobe", "-v", "error", "-print_format", "json",
-		"-show_format", "-show_streams", path).Output()
+		"-show_format", "-show_streams", "-show_chapters", path).Output()
 	if err != nil {
 		return Layout{}, fmt.Errorf("ffprobe %s: %w", filepath.Base(path), err)
 	}
@@ -247,6 +248,7 @@ func ParseLayout(b []byte) (Layout, error) {
 		Format struct {
 			Duration string `json:"duration"`
 		} `json:"format"`
+		Chapters []json.RawMessage `json:"chapters"`
 	}
 	if err := json.Unmarshal(b, &o); err != nil {
 		return Layout{}, err
@@ -269,6 +271,7 @@ func ParseLayout(b []byte) (Layout, error) {
 		}
 	}
 	l.Seconds, _ = strconv.ParseFloat(o.Format.Duration, 64)
+	l.Chapters = len(o.Chapters)
 	return l, nil
 }
 
@@ -363,6 +366,9 @@ type journalEntry struct {
 	Restore  []RowValues `json:"restore,omitempty"`
 	NewPath  string      `json:"new_path,omitempty"`
 	OldAside string      `json:"old_aside,omitempty"`
+	// Dirs are the folders a moved swap made for NewPath (deepest first), removed again
+	// by an undo while they're empty.
+	Dirs []string `json:"dirs,omitempty"`
 }
 
 // moved reports an equivalent's swap to another library path.

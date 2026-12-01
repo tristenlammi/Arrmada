@@ -115,9 +115,21 @@ func (c *Coordinator) debridHash(ctx context.Context, rel indexer.Release, fetch
 // debridOffer resolves the releases' hashes, best first, skipping usenet and the
 // unreadable, for at most debridCandidates releases.
 func (c *Coordinator) debridOffer(ctx context.Context, rels []indexer.Release) ([]debrid.Release, map[string]indexer.Release) {
+	return c.debridOfferBudget(ctx, rels, &offerBudget{fetches: debridFetches})
+}
+
+// offerBudget is the .torrent fetches left for one pick (or one film or season of the
+// search for other releases, shared by its tracks), and the hashes already read, by
+// download link (nil: none kept).
+type offerBudget struct {
+	fetches int
+	hashes  map[string]string
+}
+
+// debridOfferBudget is debridOffer drawing on b.
+func (c *Coordinator) debridOfferBudget(ctx context.Context, rels []indexer.Release, b *offerBudget) ([]debrid.Release, map[string]indexer.Release) {
 	byKey := map[string]indexer.Release{}
 	var out []debrid.Release
-	fetches := debridFetches
 	for _, rel := range rels {
 		if len(out) >= debridCandidates {
 			break
@@ -125,7 +137,16 @@ func (c *Coordinator) debridOffer(ctx context.Context, rels []indexer.Release) (
 		if _, dup := byKey[rel.Title]; dup {
 			continue
 		}
-		h := c.debridHash(ctx, rel, &fetches)
+		h, known := "", false
+		if b.hashes != nil && rel.DownloadURL != "" {
+			h, known = b.hashes[rel.DownloadURL]
+		}
+		if !known {
+			h = c.debridHash(ctx, rel, &b.fetches)
+			if b.hashes != nil && rel.DownloadURL != "" {
+				b.hashes[rel.DownloadURL] = h
+			}
+		}
 		if h == "" {
 			continue
 		}

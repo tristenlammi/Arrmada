@@ -264,4 +264,5 @@ func (s *Service) checkEquivalents(ctx context.Context, q EquivalentQuery) {
 		return
 	}
 	s.noteTitleSearched(context.WithoutCancel(ctx), q, err)
+	s.forgetEquivProgress()
 }

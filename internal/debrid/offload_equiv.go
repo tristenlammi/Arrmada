@@ -98,18 +98,27 @@ func (l Layout) ResolutionRank() int {
 }
 
 // SameContent checks another release's copy against the local file: it has a video
-// stream, its duration is within 2% or 3 minutes (whichever is smaller) of the local
-// file's, and its resolution isn't lower.
-func SameContent(local, copy Layout) error {
+// stream; its length is within 0.5% of the local file's, or 10 seconds for a film (5 for an
+// episode) when that's more (a different cut, or a neighbouring episode, is minutes off);
+// when both have more than one chapter, the same number of chapters; and its resolution
+// isn't lower.
+func SameContent(local, copy Layout, episode bool) error {
 	if !copy.HasVideo() {
 		return fmt.Errorf("%w: it has no video stream", ErrNotSameContent)
 	}
 	if local.Seconds <= 0 || copy.Seconds <= 0 {
 		return fmt.Errorf("%w: its length can't be read", ErrNotSameContent)
 	}
-	tol := math.Min(0.02*math.Max(local.Seconds, copy.Seconds), 180)
+	floor := 10.0
+	if episode {
+		floor = 5
+	}
+	tol := math.Max(floor, 0.005*math.Max(local.Seconds, copy.Seconds))
 	if math.Abs(local.Seconds-copy.Seconds) > tol {
 		return fmt.Errorf("%w: %s long here, %s on TorBox", ErrNotSameContent, length(local.Seconds), length(copy.Seconds))
+	}
+	if local.Chapters > 1 && copy.Chapters > 1 && local.Chapters != copy.Chapters {
+		return fmt.Errorf("%w: %d chapters here, %d on TorBox", ErrNotSameContent, local.Chapters, copy.Chapters)
 	}
 	if lr, cr := local.ResolutionRank(), copy.ResolutionRank(); cr == 0 || cr < lr {
 		return fmt.Errorf("%w: its picture is smaller (%dx%d on TorBox, %dx%d here)", ErrNotSameContent, copy.Width, copy.Height, local.Width, local.Height)
@@ -314,8 +323,12 @@ func (s *Service) offloadMoved(ctx context.Context, req OffloadRequest, lib, new
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return res, err
 	}
-	if err := os.MkdirAll(filepath.Dir(newPath), 0o755); err != nil {
+	// Another row recording the new name (even one whose file is missing) would end up on
+	// this link.
+	if taken, err := s.pathRecordedByOthers(ctx, newPath, req.Rows); err != nil {
 		return res, err
+	} else if taken {
+		return res, fmt.Errorf("%s is recorded for another film or episode: %w", filepath.Base(newPath), ErrPathTaken)
 	}
 
 	fileRow, err := s.recordPending(ctx, req)
@@ -329,13 +342,22 @@ func (s *Service) offloadMoved(ctx context.Context, req OffloadRequest, lib, new
 		release()
 		s.dropFile(fileRow)
 	}
+	// The new name's folder, made only now (after the cheap checks); every undo removes the
+	// folders this swap made, and only while they're empty.
+	dirs, err := makeDirs(filepath.Dir(newPath))
+	if err != nil {
+		forget()
+		return res, err
+	}
 	tmp, err := debridpath.MakeOffloadLink(newPath, target)
 	if err != nil {
+		removeDirs(dirs)
 		forget()
 		return res, err
 	}
 	pre := func(e error) (OffloadResult, error) {
 		_ = debridpath.RemoveOffloadLink(tmp)
+		removeDirs(dirs)
 		forget()
 		return OffloadResult{}, e
 	}
@@ -355,23 +377,18 @@ func (s *Service) offloadMoved(ctx context.Context, req OffloadRequest, lib, new
 		return pre(err)
 	}
 	entry := journalEntry{Path: lib, Aside: tmp, NewPath: newPath, OldAside: debridpath.AsideName(lib), Target: target,
-		Size: want.Size(), FileID: fileRow, Rows: req.Rows, Restore: snap, At: s.now().Unix()}
+		Size: want.Size(), FileID: fileRow, Rows: req.Rows, Restore: snap, Dirs: dirs, At: s.now().Unix()}
 	if err := s.journal(ctx, &entry); err != nil {
 		return pre(fmt.Errorf("write the journal: %w", err))
 	}
-	if err := debridpath.PlaceLink(newPath, tmp, target); err != nil {
-		s.journal(ctx, nil, lib)
-		if errors.Is(err, fs.ErrExist) {
-			err = fmt.Errorf("%s: %w", filepath.Base(newPath), ErrPathTaken)
-		}
-		return pre(err)
-	}
-	// The link is at its new path. Anything from here on that fails, panics included, takes
-	// it back and puts the rows and the local file back as they were.
-	placed := true
+	// The link is placed from here on, or may be (a fallback rename that failed part way
+	// can leave it at the new path too). Anything that fails, panics included, goes through
+	// the recovery: it takes back only our link, puts the rows and the local file back, and
+	// keeps the journal entry when it can't finish.
+	undo := true
 	defer func() {
 		r := recover()
-		if !placed {
+		if !undo {
 			if r != nil {
 				panic(r)
 			}
@@ -388,6 +405,12 @@ func (s *Service) offloadMoved(ctx context.Context, req OffloadRequest, lib, new
 		}
 		res = OffloadResult{}
 	}()
+	if err = debridpath.PlaceLink(newPath, tmp, target); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			err = fmt.Errorf("%s: %w", filepath.Base(newPath), ErrPathTaken)
+		}
+		return res, err
+	}
 	step("placed")
 	if err = s.recordEquivRows(ctx, req.Rows, lib, newPath, fileRow, want.Size(), vals); err != nil {
 		return res, err
@@ -404,20 +427,112 @@ func (s *Service) offloadMoved(ctx context.Context, req OffloadRequest, lib, new
 		err = errors.New("the normal delete left the local file in place")
 		return res, err
 	}
-	placed = false
+	undo = false
 	step("deleted")
-	s.journal(ctx, nil, lib)
+	if jerr := s.journal(ctx, nil, lib); jerr != nil {
+		// The swap is done; the entry left behind settles as done on the next sweep (the
+		// original is gone and the rows are recorded at the new path).
+		s.log().Warn("debrid: a finished Delete (Locally) is still in the journal; the next sweep clears it", "path", lib, "err", jerr)
+	}
 	s.bumpDAV()
 	s.log().Info("debrid: deleted a local file; another release is served from TorBox now", "path", lib, "new_path", newPath,
 		"torrent_id", req.Item.ID, "bytes", want.Size())
 	return OffloadResult{FileID: fileRow, Target: target, Freed: want.Size(), Shared: debridpath.LinkCount(want) > 1}, nil
 }
 
+// pathRecordedByOthers reports whether a film track or episode other than rows records a
+// file at p (has_file or not).
+func (s *Service) pathRecordedByOthers(ctx context.Context, p string, rows []RowRef) (bool, error) {
+	mine := map[RowRef]bool{}
+	for _, r := range rows {
+		mine[r] = true
+	}
+	for _, k := range []RowKind{RowMovie, RowVersion, RowEpisode} {
+		table, col, _ := rowTable(k)
+		q, err := s.DB.QueryContext(ctx, `SELECT id FROM `+table+` WHERE `+col+` = ?`, p)
+		if err != nil {
+			return false, err
+		}
+		for q.Next() {
+			var id int64
+			if err := q.Scan(&id); err != nil {
+				q.Close()
+				return false, err
+			}
+			if !mine[RowRef{Kind: k, ID: id}] {
+				q.Close()
+				return true, nil
+			}
+		}
+		q.Close()
+		if err := q.Err(); err != nil {
+			return false, err
+		}
+	}
+	return false, nil
+}
+
+// makeDirs makes dir and any missing parents, and answers the ones it made, deepest first.
+func makeDirs(dir string) ([]string, error) {
+	var made []string
+	for d := filepath.Clean(dir); ; d = filepath.Dir(d) {
+		if _, err := os.Lstat(d); err == nil {
+			break
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+		made = append(made, d)
+		if filepath.Dir(d) == d {
+			break
+		}
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	return made, nil
+}
+
+// removeDirs removes the folders a swap made (deepest first), each only while it's empty.
+func removeDirs(dirs []string) {
+	for _, d := range dirs {
+		if err := os.Remove(d); err != nil {
+			return // not empty (something else is there now), or gone: leave it and its parents
+		}
+	}
+}
+
+// ourLinkAt reports whether p is the link a moved swap placed: a symlink to e.Target, or to
+// a file of the same name under TorBox's own mount (the repoint moved it), and no row other
+// than one this swap recorded (served by e.FileID) records p.
+func (s *Service) ourLinkAt(ctx context.Context, e journalEntry, p string) bool {
+	t, ok := debridpath.Target(p)
+	if !ok {
+		return false
+	}
+	twin := false
+	if r, ok := debridpath.Current(); ok && r.TorBox != "" {
+		twin = debridpath.Within(t, debridpath.Roots{TorBox: r.TorBox}) && filepath.Base(t) == filepath.Base(e.Target)
+	}
+	if filepath.Clean(t) != filepath.Clean(e.Target) && !twin {
+		return false
+	}
+	for _, k := range []RowKind{RowMovie, RowVersion, RowEpisode} {
+		table, col, _ := rowTable(k)
+		var n int
+		if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table+` WHERE `+col+` = ? AND NOT (source = 'debrid' AND debrid_file_id = ?)`,
+			p, e.FileID).Scan(&n); err != nil || n > 0 {
+			return false
+		}
+	}
+	return true
+}
+
 // recoverMovedLocked puts right an equivalent's swap to another path that didn't finish
 // (the caller holds both paths' locks). While the local file is at its path, or beside it
-// (it goes back), everything is undone: the rows get their old record, the link at the new
-// path and the temp link go. With the local file gone and the rows recorded, the delete
-// finished. It reports whether the entry is settled (and cleared).
+// (it goes back), everything is undone: the rows get their old record, our link at the new
+// path and the temp link go, and the folders the swap made (while empty). With the local
+// file gone and the rows recorded, the delete finished. It reports whether the entry is
+// settled (and cleared).
 func (s *Service) recoverMovedLocked(ctx context.Context, e journalEntry) bool {
 	if !filepath.IsAbs(e.Path) || !filepath.IsAbs(e.NewPath) ||
 		filepath.Dir(e.Aside) != filepath.Dir(e.NewPath) || !debridpath.IsAsideName(filepath.Base(e.Aside)) ||
@@ -432,7 +547,16 @@ func (s *Service) recoverMovedLocked(ctx context.Context, e journalEntry) bool {
 		return false
 	}
 	atPath := lerr == nil && li.Mode().IsRegular() && li.Size() == e.Size
-	if !atPath {
+	if atPath {
+		// A fallback rename that stopped after linking the file aside leaves a second name of
+		// the very file beside it: that name goes, never the file.
+		if ai, err := os.Lstat(e.OldAside); err == nil && ai.Mode().IsRegular() && os.SameFile(li, ai) {
+			if err := os.Remove(e.OldAside); err != nil {
+				s.noteStuck(e.Path, err)
+				return false
+			}
+		}
+	} else {
 		aside, ferr := debridpath.FindAsideChecked(e.Path, e.OldAside, e.Size)
 		switch {
 		case ferr != nil:
@@ -460,21 +584,33 @@ func (s *Service) recoverMovedLocked(ctx context.Context, e journalEntry) bool {
 	if !atPath && recorded {
 		// The local file went the normal way after the rows were recorded: done.
 		_ = debridpath.RemoveOffloadLink(e.Aside)
-		s.journal(ctx, nil, e.Path)
+		if err := s.journal(ctx, nil, e.Path); err != nil {
+			return false
+		}
 		s.noteStuck(e.Path, nil)
 		return true
 	}
-	// The local file is at its path (or was never recorded away): undo the rest.
+	// The local file is at its path (or was never recorded away): undo the rest. Our link
+	// goes first, while the rows still say it's theirs.
+	if s.ourLinkAt(ctx, e, e.NewPath) {
+		if err := debridpath.RemovePlacedLink(e.NewPath); err != nil {
+			s.log().Warn("debrid: couldn't take back a Delete (Locally)'s link at its new path", "path", e.NewPath, "err", err)
+			s.noteStuck(e.Path, err)
+			return false
+		}
+	} else if _, ok := debridpath.Target(e.NewPath); ok {
+		s.log().Warn("debrid: left a TorBox link at a Delete (Locally)'s new path that isn't this swap's", "path", e.NewPath)
+	}
 	if recorded {
 		s.unrecord(ctx, e)
 	} else {
 		s.dropFile(e.FileID)
 	}
-	if err := debridpath.RemovePlacedLink(e.NewPath); err != nil {
-		s.log().Warn("debrid: left something at a Delete (Locally)'s new path as it is", "path", e.NewPath, "err", err)
-	}
 	_ = debridpath.RemoveOffloadLink(e.Aside)
-	s.journal(ctx, nil, e.Path)
+	removeDirs(e.Dirs)
+	if err := s.journal(ctx, nil, e.Path); err != nil {
+		return false
+	}
 	s.noteStuck(e.Path, nil)
 	if atPath {
 		s.log().Warn("debrid: put back a local file a Delete (Locally) left unfinished", "path", e.Path)

@@ -28,11 +28,15 @@ const EquivTask = "debrid-equivalent-search"
 const (
 	keyEquivRate = "debrid.equiv_rate" // searches an hour
 	keyEquivLast = "debrid.equiv_last" // unix seconds of the last search started
+	// keyEquivNow is a search asked for now (Check library now); keyEquivNowAt when the last
+	// such search ran: at most one a gap, however often it's asked.
+	keyEquivNow   = "debrid.equiv_now"
+	keyEquivNowAt = "debrid.equiv_now_at"
 )
 
 // Limits on the search rate.
 const (
-	EquivRateDefault = 30
+	EquivRateDefault = 10
 	EquivRateMin     = 1
 	EquivRateMax     = 60
 )
@@ -43,6 +47,7 @@ const (
 	equivSearchEvery = int64(14 * 24 * time.Hour / time.Second)
 	equivRetry       = int64(24 * time.Hour / time.Second)
 	equivTimeout     = 5 * time.Minute
+	equivGrace       = 5 // seconds
 )
 
 // ErrBadRate is a search rate outside EquivRateMin…EquivRateMax.
@@ -73,6 +78,10 @@ func (s *Service) SetEquivRate(ctx context.Context, n int) error {
 type equivState struct {
 	once sync.Once
 	sem  chan struct{}
+	// The card's progress, kept a minute (EquivProgress).
+	pmu        sync.Mutex
+	progress   *EquivProgress
+	progressAt time.Time
 }
 
 func (e *equivState) init() { e.once.Do(func() { e.sem = make(chan struct{}, 1) }) }
@@ -144,7 +153,9 @@ func equivDue(now, at int64, e string) bool {
 
 // nextEquivUnit is the biggest film or season due for a search, ok false when none is.
 func (s *Service) nextEquivUnit(ctx context.Context) (EquivUnit, bool, error) {
-	rows, err := s.DB.QueryContext(ctx, unitsSQL+` ORDER BY u.bytes DESC, u.media, u.title_id, u.season`)
+	// Never searched first, then the longest ago, then the biggest: a big library's first
+	// pass reaches everything before anything is searched twice.
+	rows, err := s.DB.QueryContext(ctx, unitsSQL+` ORDER BY COALESCE(x.searched_at, 0) > 0, COALESCE(x.searched_at, 0), u.bytes DESC, u.media, u.title_id, u.season`)
 	if err != nil {
 		return EquivUnit{}, false, err
 	}
@@ -181,11 +192,37 @@ type EquivProgress struct {
 	Failed int `json:"failed,omitempty"`
 }
 
-// EquivProgress reads the search's progress. Only while On or Paused.
+// equivProgressTTL is how long the card's progress is reused: it reads the whole library.
+const equivProgressTTL = time.Minute
+
+// EquivProgress reads the search's progress (at most once a minute; the rate is always
+// current). Only while On or Paused.
 func (s *Service) EquivProgress(ctx context.Context) *EquivProgress {
 	if !s.Active(ctx) {
 		return nil
 	}
+	s.equiv.pmu.Lock()
+	defer s.equiv.pmu.Unlock()
+	if p := s.equiv.progress; p != nil && s.now().Sub(s.equiv.progressAt) < equivProgressTTL && !s.now().Before(s.equiv.progressAt) {
+		out := *p
+		out.PerHour = s.EquivRate(ctx)
+		out.LastAt, _ = strconv.ParseInt(s.Settings.Get(ctx, keyEquivLast, ""), 10, 64)
+		return &out
+	}
+	p := s.readEquivProgress(ctx)
+	s.equiv.progress, s.equiv.progressAt = p, s.now()
+	cp := *p
+	return &cp
+}
+
+// forgetEquivProgress drops the cached progress (a search or a title check changed it).
+func (s *Service) forgetEquivProgress() {
+	s.equiv.pmu.Lock()
+	s.equiv.progress = nil
+	s.equiv.pmu.Unlock()
+}
+
+func (s *Service) readEquivProgress(ctx context.Context) *EquivProgress {
 	p := &EquivProgress{PerHour: s.EquivRate(ctx)}
 	p.LastAt, _ = strconv.ParseInt(s.Settings.Get(ctx, keyEquivLast, ""), 10, 64)
 	rows, err := s.DB.QueryContext(ctx, unitsSQL)
@@ -281,7 +318,28 @@ func (s *Service) SearchEquivalentsIfDue(ctx context.Context) error {
 	now := s.now().Unix()
 	last, _ := strconv.ParseInt(s.Settings.Get(ctx, keyEquivLast, ""), 10, 64)
 	gap := int64(3600 / s.EquivRate(ctx))
-	if scheduler.TriggerOf(ctx) != scheduler.TriggerManual && last > 0 && now-last < gap && now >= last {
+	// A few seconds' grace, so a minute's tick that lands just short of the gap doesn't
+	// push the search a whole minute later (and the real rate under the setting).
+	due := last <= 0 || now < last || now-last >= gap-equivGrace
+	asked := scheduler.TriggerOf(ctx) == scheduler.TriggerManual || s.Settings.Get(ctx, keyEquivNow, "") != ""
+	if !due {
+		// Run now, or Check library now: one search at once, then no more than one a gap,
+		// however often it's asked.
+		nowAt, _ := strconv.ParseInt(s.Settings.Get(ctx, keyEquivNowAt, ""), 10, 64)
+		if !asked || (nowAt > 0 && now >= nowAt && now-nowAt < gap-equivGrace) {
+			return nil
+		}
+	}
+	// TorBox out, or the account not usable: no indexer search is spent on a check that
+	// can't be made, and nothing is stamped.
+	if s.outage() {
+		return nil
+	}
+	actx, cancel := context.WithTimeout(ctx, pickTimeout)
+	acct, aerr := s.Provider.Account(actx)
+	cancel()
+	if aerr != nil || !acct.Paid {
+		s.log().Info("debrid: not searching for other releases now: TorBox's account can't be checked", "err", aerr)
 		return nil
 	}
 	u, ok, err := s.nextEquivUnit(ctx)
@@ -293,6 +351,13 @@ func (s *Service) SearchEquivalentsIfDue(ctx context.Context) error {
 	if err := s.Settings.Set(ctx, keyEquivLast, strconv.FormatInt(now, 10)); err != nil {
 		return err
 	}
+	if asked {
+		_ = s.Settings.Set(ctx, keyEquivNow, "")
+		if !due {
+			_ = s.Settings.Set(ctx, keyEquivNowAt, strconv.FormatInt(now, 10))
+		}
+	}
+	defer s.forgetEquivProgress()
 	sctx, cancel := context.WithTimeout(ctx, equivTimeout)
 	defer cancel()
 	q := EquivalentQuery{Media: u.Media, ID: u.TitleID, Season: u.Season}
@@ -306,10 +371,11 @@ func (s *Service) SearchEquivalentsIfDue(ctx context.Context) error {
 	return nil
 }
 
-// ContinueEquivalents lets the next tick search at once ("Check library now").
+// ContinueEquivalents asks the next tick to search at once ("Check library now"): at most
+// one such search a gap, however often it's asked.
 func (s *Service) ContinueEquivalents(ctx context.Context) {
 	if s.Active(ctx) {
-		_ = s.Settings.Set(ctx, keyEquivLast, "")
+		_ = s.Settings.Set(ctx, keyEquivNow, "1")
 	}
 }
 

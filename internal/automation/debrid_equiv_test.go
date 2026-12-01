@@ -200,14 +200,21 @@ func TestDeleteLocallyOntoAnotherReleaseRefusals(t *testing.T) {
 	cases := map[string]struct {
 		local string
 		setup func(r *offloadRig, p string)
-		adds  bool // TorBox gets an add before it stops
+		adds  bool   // TorBox gets an add before it stops
+		rel   string // the release recorded afterwards, when the setup changed it
 	}{
 		"not cached any more": {local: heatOld, setup: func(r *offloadRig, _ string) {
 			r.tb.mu.Lock()
 			r.tb.cached = map[string]debrid.Cached{}
 			r.tb.mu.Unlock()
 		}},
-		"worse quality": {local: heatUHD}, // the local file is 2160p; the copy 1080p
+		// The local file is 2160p now (recorded after the search found the 1080p copy, which
+		// the search no longer records for a 2160p file: see TestSearchRecordsOnlyWhatCanGo).
+		"worse quality": {local: heatOld, setup: func(r *offloadRig, _ string) {
+			if _, err := r.c.db.Exec(`UPDATE movies SET source_release = ? WHERE id = ?`, heatUHD, r.movieID); err != nil {
+				t.Fatal(err)
+			}
+		}, rel: heatUHD},
 		"duration mismatch": {local: heatOld, adds: true, setup: func(r *offloadRig, _ string) {
 			name := heatAlt + "/" + heatAlt + ".mkv"
 			bigMedia(2, 30).put(t, filepath.Join(r.mnt.Arrmada, "601", filepath.FromSlash(name)))
@@ -224,6 +231,26 @@ func TestDeleteLocallyOntoAnotherReleaseRefusals(t *testing.T) {
 		}},
 		"the new name is taken": {local: heatOld, adds: true, setup: func(r *offloadRig, p string) {
 			put(t, heatTarget(t, r), []byte("someone else's"))
+		}},
+		"another cut": {local: heatOld, setup: func(r *offloadRig, p string) {
+			// The local file is the extended cut; the cached release isn't.
+			if _, err := r.c.db.Exec(`UPDATE movies SET source_release = ? WHERE id = ?`, "Heat.1995.EXTENDED.1080p.BluRay.x264-OLD", r.movieID); err != nil {
+				t.Fatal(err)
+			}
+		}, rel: "Heat.1995.EXTENDED.1080p.BluRay.x264-OLD"},
+		"the recycle bin is off": {local: heatOld, setup: func(r *offloadRig, _ string) {
+			r.c.SetBin(library.SingleBin(""))
+		}},
+		"a dropped audio language": {local: heatOld, adds: true, setup: func(r *offloadRig, _ string) {
+			r.d.Probe = func(ctx context.Context, p string) (debrid.Layout, error) {
+				l, err := wideProbe(ctx, p)
+				if debridpath.IsLink(p) || strings.Contains(p, ".arrmada-offload-") {
+					l.AudioLangs = []string{"jpn"}
+				} else {
+					l.AudioLangs = []string{"eng", "jpn"}
+				}
+				return l, err
+			}
 		}},
 		"a crash part way": {local: heatOld, adds: true, setup: func(r *offloadRig, _ string) {
 			t.Cleanup(debrid.SetOffloadStepForTest(func(step string) {
@@ -255,7 +282,11 @@ func TestDeleteLocallyOntoAnotherReleaseRefusals(t *testing.T) {
 				}
 				_ = os.Remove(taken)
 			}
-			r.heatIntact(t, p, content, c.local)
+			rel := c.local
+			if c.rel != "" {
+				rel = c.rel
+			}
+			r.heatIntact(t, p, content, rel)
 			if got := r.tb.count("add"); (got > 0) != c.adds {
 				t.Errorf("TorBox got %d adds", got)
 			}
@@ -414,6 +445,11 @@ func TestNoEquivalentSearchRemovesLocalFiles(t *testing.T) {
 		}
 	}
 	check("on")
+	var epState string
+	_ = r.c.db.QueryRow(`SELECT cache_state FROM episodes WHERE series_id = ? AND season_number = 1 AND episode_number = 1`, s.ID).Scan(&epState)
+	if epState != debrid.CacheEquivalent {
+		t.Fatalf("the episode reads %q, want equivalent (the search found nothing to prove anything)", epState)
+	}
 	if _, err := r.d.SetState(r.ctx, debrid.StatePaused); err != nil {
 		t.Fatal(err)
 	}
@@ -433,6 +469,13 @@ func TestNoEquivalentSearchRemovesLocalFiles(t *testing.T) {
 		t.Fatal("the search ran while Off")
 	}
 	check("off")
+	if _, err := r.c.DeleteMovieLocally(r.ctx, r.movieID, nil); !errors.Is(err, debrid.ErrNotOn) {
+		t.Fatalf("Delete (Locally) while Off: %v", err)
+	}
+	if _, err := r.c.DeleteSeriesLocally(r.ctx, s.ID, 1, 0); !errors.Is(err, debrid.ErrNotOn) {
+		t.Fatalf("Delete (Locally) of a season while Off: %v", err)
+	}
+	check("off, asked to delete")
 	if _, err := r.d.SetState(r.ctx, debrid.StateOn); err != nil {
 		t.Fatal(err)
 	}
@@ -445,5 +488,31 @@ func TestNoEquivalentSearchRemovesLocalFiles(t *testing.T) {
 	}
 	if !epBytes.at(ep) {
 		t.Fatal("the episode changed")
+	}
+}
+
+// The search records only a release Delete (Locally) would take: a 2160p file's 1080p copy
+// isn't recorded, so no badge or total counts it and no Delete (Locally) is offered.
+func TestSearchRecordsOnlyWhatCanGo(t *testing.T) {
+	r := newEquivRig(t)
+	p := filepath.Join(r.movies, "Heat (1995)", heatUHD+".mkv")
+	content := bigMedia(1, 100)
+	content.put(t, p)
+	if _, err := r.c.db.Exec(`UPDATE movies SET has_file = 1, movie_file_path = ?, media_json = ?, source_release = ? WHERE id = ?`,
+		p, fmt.Sprintf(`{"size_bytes": %d}`, content.size), heatUHD, r.movieID); err != nil {
+		t.Fatal(err)
+	}
+	r.ix.offer(heatAlt)
+	r.tb.cache(heatAlt, tbFile(heatAlt+"/"+heatAlt+".mkv", bigMedia(2, 100).size))
+	files, err := r.d.CheckMovie(r.ctx, r.movieID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := files.Files[0]; f.State == debrid.CacheEquivalent || f.Other != nil {
+		t.Fatalf("a release the delete would refuse was recorded: %+v", f)
+	}
+	sum, err := r.c.DeleteMovieLocally(r.ctx, r.movieID, nil)
+	if err != nil || sum.Moved != 0 || len(sum.Results) != 0 {
+		t.Fatalf("Delete (Locally) offered something: %+v %v", sum, err)
 	}
 }

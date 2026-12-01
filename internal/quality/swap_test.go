@@ -34,7 +34,7 @@ func TestSwapAcceptable(t *testing.T) {
 		setRanking(t, s, mode)
 		ref := upgradeProfile(t, s, StoredProfile{Name: "swap " + mode, AllowedResolutions: []string{"720p", "1080p", "2160p"}, UpgradeTrigger: TriggerAny})
 		for _, c := range cases {
-			ok, why := s.SwapAcceptable(ctx, ref, c.cand, c.gb, c.cur)
+			ok, why := s.SwapAcceptable(ctx, ref, c.cand, c.gb, 0, c.cur)
 			if ok != c.want || (!ok && !strings.Contains(why, c.why)) {
 				t.Errorf("%s: %v %q", c.name, ok, why)
 			}
@@ -45,7 +45,7 @@ func TestSwapAcceptable(t *testing.T) {
 			t.Fatal(err)
 		}
 		off := "custom:" + strconv.FormatInt(saved.ID, 10)
-		if ok, why := s.SwapAcceptable(ctx, off, "Film.2021.1080p.WEB-DL.x264-NEW", 8, file("Film.2021.1080p.WEB-DL.x264-OLD")); !ok {
+		if ok, why := s.SwapAcceptable(ctx, off, "Film.2021.1080p.WEB-DL.x264-NEW", 8, 0, file("Film.2021.1080p.WEB-DL.x264-OLD")); !ok {
 			t.Errorf("upgrades off: %s", why)
 		}
 	})
@@ -59,13 +59,13 @@ func TestSwapAcceptableLanguages(t *testing.T) {
 		s, ctx := testService(t)
 		setRanking(t, s, mode)
 		ref := escapeProfile(t, s, itaWantEngAvoid, TriggerAny)
-		if ok, _ := s.SwapAcceptable(ctx, ref, escITA1080, 8, escapeFile("2160p", "eng")); ok {
+		if ok, _ := s.SwapAcceptable(ctx, ref, escITA1080, 8, 0, escapeFile("2160p", "eng")); ok {
 			t.Error("the language escape's lower resolution was taken")
 		}
-		if ok, why := s.SwapAcceptable(ctx, ref, escITA2160, 20, escapeFile("2160p", "eng")); !ok {
+		if ok, why := s.SwapAcceptable(ctx, ref, escITA2160, 20, 0, escapeFile("2160p", "eng")); !ok {
 			t.Errorf("ITA 2160p over ENG 2160p: %s", why)
 		}
-		if ok, _ := s.SwapAcceptable(ctx, ref, escENG2160, 20, escapeFile("1080p", "ita")); ok {
+		if ok, _ := s.SwapAcceptable(ctx, ref, escENG2160, 20, 0, escapeFile("1080p", "ita")); ok {
 			t.Error("an English-only release replaced an Italian file")
 		}
 	})
@@ -86,6 +86,10 @@ func TestSwapAudioFits(t *testing.T) {
 		{[]string{"eng"}, []string{"eng", "rus"}, false}, // an avoided language added
 		{[]string{"eng", "rus"}, []string{"eng", "rus"}, true},
 		{[]string{"fre"}, []string{"fre"}, true}, // no Must to lose
+		{[]string{"eng", "jpn"}, []string{"jpn", "eng"}, true},
+		{[]string{"jpn"}, []string{"jpn", "eng"}, true},
+		{[]string{"", "jpn"}, []string{"jpn"}, true}, // an untagged track counts neither way
+		{[]string{"jpn"}, []string{"jpn", ""}, true},
 	}
 	for i, c := range cases {
 		if why := s.SwapAudioFits(ctx, ref, "en", c.local, c.copy); (why == "") != c.ok {
@@ -93,7 +97,37 @@ func TestSwapAudioFits(t *testing.T) {
 		}
 	}
 	plain := upgradeProfile(t, s, StoredProfile{Name: "no rules", AllowedResolutions: []string{"1080p"}})
-	if why := s.SwapAudioFits(ctx, plain, "en", []string{"eng"}, []string{"rus"}); why != "" {
+	if why := s.SwapAudioFits(ctx, plain, "en", []string{"eng"}, []string{"eng", "rus"}); why != "" {
 		t.Errorf("a profile with no language rules: %q", why)
 	}
+	// Any language the local file has must still be there, rules or not: English and
+	// Japanese becoming Japanese only is refused.
+	for _, ref := range []string{plain, ref} {
+		if why := s.SwapAudioFits(ctx, ref, "ja", []string{"eng", "jpn"}, []string{"jpn"}); why == "" {
+			t.Error("a dropped English track passed")
+		}
+	}
+}
+
+// With the length known (Delete (Locally) passes what ffprobe read), the release is judged
+// as a grab would be: under the profile's bitrate floor, or over its ceiling, it's refused.
+func TestSwapAcceptableBitrateWindow(t *testing.T) {
+	forEachRanking(t, func(t *testing.T, mode string) {
+		s, ctx := testService(t)
+		setRanking(t, s, mode)
+		ref := upgradeProfile(t, s, StoredProfile{Name: "window " + mode, AllowedResolutions: []string{"1080p"},
+			Ideal: &IdealFile{Bitrate: map[string]BitrateWindow{"1080p": {Min: 5, Max: 30}}}})
+		cur := CurrentFile{Release: "Film.2021.1080p.BluRay.x264-OLD", SizeGB: 10, RuntimeMin: 120, OrigLanguage: "en"}
+		// 2 GB for two hours is about 2.4 Mb/s: under the 5 Mb/s floor.
+		if ok, _ := s.SwapAcceptable(ctx, ref, "Film.2021.1080p.BluRay.x264-NEW", 2, 120, cur); ok {
+			t.Error("a starved encode under the floor passed")
+		}
+		// Not known yet (no length): judged by name, as the search records it.
+		if ok, why := s.SwapAcceptable(ctx, ref, "Film.2021.1080p.BluRay.x264-NEW", 2, 0, cur); !ok {
+			t.Errorf("by name: %s", why)
+		}
+		if ok, why := s.SwapAcceptable(ctx, ref, "Film.2021.1080p.BluRay.x264-NEW", 10, 120, cur); !ok {
+			t.Errorf("inside the window: %s", why)
+		}
+	})
 }

@@ -81,7 +81,7 @@ function EquivalentsSearch({ e, busy, onRate }: { e: DebridEquivalents; busy: bo
         {(e.failed ?? 0) > 0 ? ` ${plural(e.failed ?? 0, "search", "searches")} failed; each is tried again in a day.` : ""}
       </p>
       <p className="m-0 text-xs text-ink-faint">
-        For files TorBox doesn&apos;t have exactly, Arrmada searches your indexers for another release your quality profile accepts, biggest first, a few an hour. Each film or season is searched again after 14 days. It only notes what it finds.
+        For files TorBox doesn&apos;t have exactly, Arrmada searches your indexers for another release your quality profile accepts, biggest first, a few an hour. Torrent indexers only. Each search may also fetch a few .torrent files from your indexers. Each film or season is searched again after 14 days. It only notes what it finds.
       </p>
       <div className="flex flex-wrap items-end gap-2">
         <Field label="Searches an hour" hint={`${EQUIV_RATE_MIN} to ${EQUIV_RATE_MAX}. Lower is gentler on your indexers.`}>

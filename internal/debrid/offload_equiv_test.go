@@ -68,7 +68,7 @@ func (e equivFixture) check(ctx context.Context, local, link string) ([]RowValue
 	if err != nil {
 		return nil, err
 	}
-	if err := SameContent(a, b); err != nil {
+	if err := SameContent(a, b, false); err != nil {
 		return nil, err
 	}
 	return []RowValues{{Row: RowRef{Kind: RowMovie, ID: 1}, Cols: map[string]any{
@@ -473,25 +473,41 @@ func TestSameContent(t *testing.T) {
 		copy Layout
 		ok   bool
 	}{
-		{Layout{Seconds: 6100, Streams: []string{"video:hevc"}, Width: 1920, Height: 800}, true}, // 100 s off, scope crop
-		{Layout{Seconds: 6200, Streams: []string{"video:hevc"}, Width: 1920, Height: 1080}, false},
+		{Layout{Seconds: 6025, Streams: []string{"video:hevc"}, Width: 1920, Height: 800}, true}, // 25 s off (0.5% is 30 s), scope crop
+		{Layout{Seconds: 6040, Streams: []string{"video:hevc"}, Width: 1920, Height: 1080}, false},
+		{Layout{Seconds: 6120, Streams: []string{"video:hevc"}, Width: 1920, Height: 1080}, false}, // 2 minutes: another cut
 		{Layout{Seconds: 6000, Streams: []string{"video:hevc"}, Width: 3840, Height: 2160}, true},
 		{Layout{Seconds: 6000, Streams: []string{"video:hevc"}, Width: 1280, Height: 720}, false},
 		{Layout{Seconds: 6000, Streams: []string{"audio:aac"}}, false},
 		{Layout{Seconds: 0, Streams: []string{"video:h264"}, Width: 1920, Height: 1080}, false},
 	}
 	for i, c := range cases {
-		if err := SameContent(hd, c.copy); (err == nil) != c.ok {
+		if err := SameContent(hd, c.copy, false); (err == nil) != c.ok {
 			t.Errorf("case %d: %v", i, err)
 		}
 	}
-	// An episode: 2% of 22 minutes is under 3 minutes.
-	ep := Layout{Seconds: 1320, Streams: []string{"video:h264"}, Width: 1920, Height: 1080}
-	if SameContent(ep, Layout{Seconds: 1350, Streams: []string{"video:h264"}, Width: 1920, Height: 1080}) == nil {
-		t.Error("30 s off a 22-minute episode passed")
+	// A short film: the 10 s floor.
+	short := Layout{Seconds: 600, Streams: []string{"video:h264"}, Width: 1920, Height: 1080}
+	if SameContent(short, Layout{Seconds: 609, Streams: []string{"video:h264"}, Width: 1920, Height: 1080}, false) != nil {
+		t.Error("9 s off a 10-minute film failed")
 	}
-	if SameContent(ep, Layout{Seconds: 1340, Streams: []string{"video:h264"}, Width: 1920, Height: 1080}) != nil {
-		t.Error("20 s off a 22-minute episode failed")
+	// An episode: 0.5% of 22 minutes is under the 5 s floor.
+	ep := Layout{Seconds: 1320, Streams: []string{"video:h264"}, Width: 1920, Height: 1080}
+	if SameContent(ep, Layout{Seconds: 1330, Streams: []string{"video:h264"}, Width: 1920, Height: 1080}, true) == nil {
+		t.Error("10 s off a 22-minute episode passed (a neighbouring episode, another order)")
+	}
+	if SameContent(ep, Layout{Seconds: 1324, Streams: []string{"video:h264"}, Width: 1920, Height: 1080}, true) != nil {
+		t.Error("4 s off a 22-minute episode failed")
+	}
+	// Chapters: compared only when both have more than one.
+	ch := func(n int) Layout {
+		return Layout{Seconds: 6000, Streams: []string{"video:h264"}, Width: 1920, Height: 1080, Chapters: n}
+	}
+	if SameContent(ch(12), ch(14), false) == nil {
+		t.Error("12 chapters against 14 passed")
+	}
+	if SameContent(ch(12), ch(12), false) != nil || SameContent(ch(12), ch(1), false) != nil || SameContent(ch(0), ch(14), false) != nil {
+		t.Error("chapters compared where one side has none")
 	}
 }
 
@@ -540,6 +556,12 @@ func TestEquivalentSearchPacing(t *testing.T) {
 		t.Fatal("progress while Off")
 	}
 	turnOn(t, s)
+	if s.EquivRate(ctx) != 10 {
+		t.Fatalf("default rate %d, want 10", s.EquivRate(ctx))
+	}
+	if err := s.SetEquivRate(ctx, 30); err != nil {
+		t.Fatal(err)
+	}
 	// The biggest first: Heat 4K (4000), Usenet (3000), Alien (2000)…
 	if err := s.SearchEquivalentsIfDue(ctx); err != nil {
 		t.Fatal(err)

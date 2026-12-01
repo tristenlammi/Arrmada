@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"time"
 
 	"github.com/tristenlammi/arrmada/internal/store"
 )
@@ -50,11 +49,6 @@ type EquivalentQuery struct {
 // main) and answers the rows with a file that a cached release meeting the profile would
 // serve, with the release for each.
 type EquivalentFinder func(ctx context.Context, q EquivalentQuery) ([]EquivalentRow, error)
-
-// equivalentKeep is how long the daily sweep leaves an equivalent as it is: a little longer
-// than the library search waits before it looks again (equivSearchEvery), so the search,
-// not the sweep, is what refreshes or clears it.
-const equivalentKeep = int64(16 * 24 * time.Hour / time.Second)
 
 // SetEquivalentFinder installs the search behind the equivalent state.
 func (s *Service) SetEquivalentFinder(f EquivalentFinder) {
