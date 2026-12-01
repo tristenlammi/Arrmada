@@ -243,6 +243,9 @@ func newTBRig(t *testing.T, state debrid.State) *tbRig {
 	}
 	log := slog.New(slog.NewTextHandler(&syncWriter{w: r.logs}, nil))
 	h.c.log = log
+	// Local grabs here are tens or hundreds of GB on paper; the disk check must not depend
+	// on what the test machine has free. A test that wants a full disk overrides this.
+	h.c.freeGBFn = func(string) (float64, bool) { return 10000, true }
 	h.c.movies = movies.NewService(h.c.db, nil, nil, r.movies, "", nil, log)
 	h.c.series = series.NewService(h.c.db, nil, r.tv, log)
 	h.c.imp = library.NewImporter(r.tv, log)
