@@ -256,6 +256,25 @@ func (s *Service) CheckSeries(ctx context.Context, seriesID int64) (TitleFiles, 
 	return out, err
 }
 
+// seriesIsAnime reports a show flagged anime (only same-file swaps are offered for it).
+func (s *Service) seriesIsAnime(ctx context.Context, id int64) bool {
+	var t string
+	_ = s.DB.QueryRowContext(ctx, `SELECT series_type FROM series WHERE id = ?`, id).Scan(&t)
+	return t == "anime"
+}
+
+// clearSeriesEquivalents forgets every other release recorded for a show's episodes.
+func (s *Service) clearSeriesEquivalents(ctx context.Context, id int64) {
+	if _, err := s.DB.ExecContext(ctx, `DELETE FROM debrid_equivalents WHERE kind = 'episode' AND row_id IN (SELECT id FROM episodes WHERE series_id = ?)`, id); err != nil {
+		s.log().Warn("debrid: couldn't forget other releases", "err", err)
+		return
+	}
+	if _, err := s.DB.ExecContext(ctx, `UPDATE episodes SET cache_state = '', cache_checked_at = 0 WHERE series_id = ? AND cache_state = ?`, id, CacheEquivalent); err != nil {
+		s.log().Warn("debrid: couldn't forget other releases", "err", err)
+	}
+	s.forgetEquivProgress()
+}
+
 // checkEquivalents is a title check's search for other cached releases. It counts as the
 // library search's look at the title's film or the seasons it searched, so that doesn't
 // search them again soon, and it moves the search's shared clock on by the searches it
@@ -270,6 +289,12 @@ func (s *Service) checkEquivalents(ctx context.Context, q EquivalentQuery) strin
 	}
 	defer s.equiv.release()
 	now := s.now().Unix()
+	if q.Media == MediaSeries && s.seriesIsAnime(ctx, q.ID) {
+		// Anime: only same-file swaps. Clearing what was recorded before asks no indexer, so
+		// it doesn't wait for the pace, and doesn't move it.
+		s.clearSeriesEquivalents(ctx, q.ID)
+		return ""
+	}
 	if wait := s.titleCheckWait(ctx, now); wait > 0 {
 		return fmt.Sprintf("The search for other releases ran for a title %s ago, to spare your indexers; it can run again in %s.",
 			length(float64(s.equivGap(ctx)-wait)), length(float64(wait)))
@@ -280,7 +305,9 @@ func (s *Service) checkEquivalents(ctx context.Context, q EquivalentQuery) strin
 		return ""
 	}
 	bg := context.WithoutCancel(ctx)
-	s.stampPace(bg, now, res.Queries)
+	if res.Queries > 0 {
+		s.stampPace(bg, now, res.Queries)
+	}
 	s.noteTitleSearched(bg, q, res, err)
 	s.forgetEquivProgress()
 	return ""

@@ -308,7 +308,8 @@ func (s *Service) noteTitleSearched(ctx context.Context, q EquivalentQuery, res 
 		return
 	}
 	for _, n := range res.Seasons {
-		s.noteSearched(ctx, EquivUnit{Media: MediaSeries, TitleID: q.ID, Season: n}, 0, nil)
+		// Searched, but what came after (TorBox's check, the record) failed: retried in a day.
+		s.noteSearched(ctx, EquivUnit{Media: MediaSeries, TitleID: q.ID, Season: n}, 0, serr)
 	}
 	for _, n := range res.Failed {
 		s.noteSearched(ctx, EquivUnit{Media: MediaSeries, TitleID: q.ID, Season: n}, 0, errors.New("the search failed"))

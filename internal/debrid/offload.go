@@ -569,9 +569,16 @@ func (s *Service) Offload(ctx context.Context, req OffloadRequest) (res OffloadR
 		}
 		release() // let go before the undo, which forgets the file when nothing else holds it
 		if uerr := s.undoSwap(ctx, entry, want); uerr != nil && !s.recovered(ctx, entry, want) {
-			s.log().Error("debrid: couldn't put a local file back after a failed Delete (Locally); it's safe beside its path and will be put back by the next sweep",
-				"path", lib, "aside", tmp, "err", uerr)
-			err = fmt.Errorf("%w (the local file is safe at %s and will be put back)", err, tmp)
+			if fi, lerr := os.Lstat(lib); lerr == nil && debridpath.SameFile(fi, want) {
+				// The file is back; only its record couldn't be put back yet.
+				s.log().Error("debrid: a failed Delete (Locally) put the local file back, but its record couldn't be; the next sweep fixes it",
+					"path", lib, "err", uerr)
+				err = fmt.Errorf("%w (the local file is back at its path; its record is fixed on the next sweep)", err)
+			} else {
+				s.log().Error("debrid: couldn't put a local file back after a failed Delete (Locally); it's safe beside its path and will be put back by the next sweep",
+					"path", lib, "aside", tmp, "err", uerr)
+				err = fmt.Errorf("%w (the local file is safe at %s and will be put back)", err, tmp)
+			}
 		}
 		res = OffloadResult{}
 	}()

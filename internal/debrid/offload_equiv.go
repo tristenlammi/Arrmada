@@ -311,15 +311,10 @@ func (s *Service) restoreRowsLocked(ctx context.Context, e journalEntry) error {
 	return failed
 }
 
-// restoreFault and ourLinkFault, when set (tests only), fail the record's restore and the
-// recovery's look at the new path's link: a database error.
-var restoreFault, ourLinkFault func() error
-
-// SetRecoveryFaultsForTest installs the faults; restore removes them. Tests only.
-func SetRecoveryFaultsForTest(restoreErr, linkErr func() error) (restore func()) {
-	restoreFault, ourLinkFault = restoreErr, linkErr
-	return func() { restoreFault, ourLinkFault = nil, nil }
-}
+// restoreFault, ourLinkFault and recordedFault are nil in the app: tests set them (through
+// setRecoveryFaults in a _test.go file) to fail the record's restore, the recovery's look at
+// the new path's link, or its look at the rows, as a database error would.
+var restoreFault, ourLinkFault, recordedFault func() error
 
 // offloadMoved is Offload for another release whose library name (newPath) isn't the local
 // file's (lib): link placed at newPath, rows recorded, then the local file set aside and
@@ -426,7 +421,11 @@ func (s *Service) offloadMoved(ctx context.Context, req OffloadRequest, lib, new
 		release()
 		if !s.recoverMovedLocked(ctx, entry) {
 			s.log().Error("debrid: couldn't put things back after a failed Delete (Locally); the next sweep tries again", "path", lib)
-			err = fmt.Errorf("%w (the local file is safe and will be put back)", err)
+			if fi, lerr := os.Lstat(lib); lerr == nil && debridpath.SameFile(fi, want) {
+				err = fmt.Errorf("%w (the local file is at its path; its record is fixed on the next sweep)", err)
+			} else {
+				err = fmt.Errorf("%w (the local file is safe beside its path and will be put back)", err)
+			}
 		}
 		res = OffloadResult{}
 	}()
@@ -584,7 +583,12 @@ func (s *Service) recoverMovedLocked(ctx context.Context, e journalEntry) bool {
 			return false
 		}
 	}
-	recorded := s.movedRecorded(ctx, e)
+	recorded, err := s.movedRecorded(ctx, e)
+	if err != nil {
+		// Can't tell whether the rows moved: never settled on a guess.
+		s.noteStuck(e.Path, fmt.Errorf("couldn't read the record: %w", err))
+		return false
+	}
 	if !atPath && recorded {
 		// The local file went the normal way after the rows were recorded: done.
 		_ = debridpath.RemoveOffloadLink(e.Aside)
@@ -638,7 +642,13 @@ func (s *Service) recoverMovedLocked(ctx context.Context, e journalEntry) bool {
 
 // movedRecorded reports whether any of a moved swap's rows is recorded at its new path,
 // served by its TorBox file.
-func (s *Service) movedRecorded(ctx context.Context, e journalEntry) bool {
+// A database error is an error, never a "no".
+func (s *Service) movedRecorded(ctx context.Context, e journalEntry) (bool, error) {
+	if recordedFault != nil {
+		if err := recordedFault(); err != nil {
+			return false, err
+		}
+	}
 	for _, r := range e.Rows {
 		table, col, ok := rowTable(r.Kind)
 		if !ok {
@@ -647,9 +657,12 @@ func (s *Service) movedRecorded(ctx context.Context, e journalEntry) bool {
 		var one int
 		err := s.DB.QueryRowContext(ctx, `SELECT 1 FROM `+table+` WHERE id = ? AND source = 'debrid' AND debrid_file_id = ? AND `+col+` = ?`,
 			r.ID, e.FileID, e.NewPath).Scan(&one)
-		if err == nil {
-			return true
+		switch {
+		case err == nil:
+			return true, nil
+		case !errors.Is(err, sql.ErrNoRows):
+			return false, err
 		}
 	}
-	return false
+	return false, nil
 }

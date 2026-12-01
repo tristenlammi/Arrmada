@@ -406,6 +406,12 @@ The owner's library reported "577 of 26,905 files cached exactly; 22,283 have no
 - **TorBox out or its account failing:** the account is asked at most every 15 minutes while it fails, each change logged once; nothing is searched or stamped. A stale "search now" with nothing to search is cleared.
 - **Folders** made for a new name are never removed (an import may be about to use one; an empty folder is harmless), so nothing needs journaling for them.
 
+### Pre-merge fixes (2026-12-01)
+- `debrid_equivalents.local_path` is a library path column (`libfolders.pathColumns`): a folder move repoints it, so the record still matches its file.
+- Whether a moved swap's rows were recorded is an error when it can't be read (stuck, entry kept), like whose link is at the new path. The faults the tests inject are set only from a `_test.go` file.
+- A show's check whose searches ran but whose TorBox check or record failed stamps those seasons failed (the day's retry). An anime show's check moves no pace and isn't held back by it: it only clears what was recorded before.
+- A failed swap whose file is back but whose record couldn't be put back says so ("back at its path; its record is fixed on the next sweep").
+
 ## Decisions (2026-11-30)
 - **Arrmada never deletes local files because of debrid.** Freeing disk is the admin's choice, title by title, via **Delete (Locally)**, offered only on `exact` matches. No bulk offload job and no offload retention setting. **Changed 2026-12-01 (the owner):** Delete (Locally) is also offered on `equivalent` files, with the gates in "As built (equivalents)"; still title by title, never on its own.
 - **TorBox is for new requests**; existing titles only show the indicator.

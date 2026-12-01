@@ -113,11 +113,11 @@ func TestEquivalentPaceIsShared(t *testing.T) {
 	}
 }
 
-// Recovery never settles on a database error: whose link is at the new path, or putting
-// the record back, failing keeps the entry and the link; once the database answers, all
-// is put back.
+// Recovery never settles on a database error: whose link is at the new path, whether the
+// rows moved, or putting the record back, failing keeps the entry and the link; once the
+// database answers, all is put back.
 func TestEquivalentRecoveryDBError(t *testing.T) {
-	for _, fault := range []string{"link", "restore"} {
+	for _, fault := range []string{"link", "restore", "recorded"} {
 		t.Run(fault, func(t *testing.T) {
 			e := newEquivFixture(t, true)
 			ctx := context.Background()
@@ -140,10 +140,13 @@ func TestEquivalentRecoveryDBError(t *testing.T) {
 			e.s.markPending(fileRow, false)
 			boom := func() error { return errors.New("database is locked") }
 			var undo func()
-			if fault == "link" {
-				undo = SetRecoveryFaultsForTest(nil, boom)
-			} else {
-				undo = SetRecoveryFaultsForTest(boom, nil)
+			switch fault {
+			case "link":
+				undo = setRecoveryFaults(nil, boom, nil)
+			case "restore":
+				undo = setRecoveryFaults(boom, nil, nil)
+			default:
+				undo = setRecoveryFaults(nil, nil, boom)
 			}
 			e.s.RecoverOffloads(ctx)
 			if len(e.s.journalRead(ctx)) != 1 {
@@ -185,4 +188,59 @@ func TestEquivalentUndoAfterPrune(t *testing.T) {
 	}
 	exec(t, e.s.DB, `UPDATE movies SET cache_state = 'equivalent', cache_checked_at = 77 WHERE id = 1`)
 	e.assertIntact(t)
+}
+
+// A show's check whose searches ran but whose TorBox check failed after them stamps those
+// seasons failed (the day's retry), not searched.
+func TestEquivalentTitleCheckFailsAfterSearching(t *testing.T) {
+	ctx := context.Background()
+	s, _, db, _ := newService(t)
+	librarySetup(t, db)
+	s.SetEquivalentFinder(func(context.Context, EquivalentQuery) (EquivalentResult, error) {
+		return EquivalentResult{Seasons: []int{1, 2}, Queries: 2}, errors.New("TorBox's cache check failed")
+	})
+	turnOn(t, s)
+	if _, err := s.CheckSeries(ctx, 10); err != nil {
+		t.Fatal(err)
+	}
+	var failed int
+	_ = db.QueryRow(`SELECT COUNT(*) FROM debrid_equiv_searches WHERE media = 'series' AND title_id = 10 AND error != ''`).Scan(&failed)
+	if failed != 2 {
+		t.Fatalf("%d seasons stamped failed, want 2", failed)
+	}
+}
+
+// An anime show's check asks no indexer and doesn't move the pace, and clears what was
+// recorded before even when the pace would refuse a search.
+func TestAnimeTitleCheckClearsWithoutPace(t *testing.T) {
+	ctx := context.Background()
+	s, _, db, _ := newService(t)
+	librarySetup(t, db)
+	searches := 0
+	s.SetEquivalentFinder(func(context.Context, EquivalentQuery) (EquivalentResult, error) {
+		searches++
+		return EquivalentResult{Queries: 1}, nil
+	})
+	turnOn(t, s)
+	if _, err := s.CheckMovie(ctx, 3); err != nil { // stamps the pace: a check now would wait
+		t.Fatal(err)
+	}
+	next := s.equivNext(ctx)
+	exec(t, db, `UPDATE series SET series_type = 'anime' WHERE id = 10`)
+	exec(t, db, `UPDATE episodes SET cache_state = 'equivalent' WHERE series_id = 10 AND season_number = 1 AND episode_number = 1`)
+	exec(t, db, `INSERT INTO debrid_equivalents (kind, row_id, info_hash, local_path) SELECT 'episode', id, ?, file_path FROM episodes WHERE series_id = 10 AND season_number = 1 AND episode_number = 1`, h('f'))
+	out, err := s.CheckSeries(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if searches != 1 || out.EquivNote != "" || s.equivNext(ctx) != next {
+		t.Fatalf("anime check: %d searches, note %q, pace moved %v", searches, out.EquivNote, s.equivNext(ctx) != next)
+	}
+	var st string
+	var recs int
+	_ = db.QueryRow(`SELECT cache_state FROM episodes WHERE series_id = 10 AND season_number = 1 AND episode_number = 1`).Scan(&st)
+	_ = db.QueryRow(`SELECT COUNT(*) FROM debrid_equivalents`).Scan(&recs)
+	if st == CacheEquivalent || recs != 0 {
+		t.Fatalf("not cleared: %q, %d records", st, recs)
+	}
 }
