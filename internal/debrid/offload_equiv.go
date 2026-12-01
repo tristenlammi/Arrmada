@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"sort"
 	"sync"
+	"time"
 
 	"github.com/tristenlammi/arrmada/internal/debrid/debridpath"
 	"github.com/tristenlammi/arrmada/internal/store"
@@ -108,12 +109,17 @@ func SameContent(local, copy Layout) error {
 	}
 	tol := math.Min(0.02*math.Max(local.Seconds, copy.Seconds), 180)
 	if math.Abs(local.Seconds-copy.Seconds) > tol {
-		return fmt.Errorf("%w: %.0f minutes long here, %.0f on TorBox", ErrNotSameContent, local.Seconds/60, copy.Seconds/60)
+		return fmt.Errorf("%w: %s long here, %s on TorBox", ErrNotSameContent, length(local.Seconds), length(copy.Seconds))
 	}
 	if lr, cr := local.ResolutionRank(), copy.ResolutionRank(); cr == 0 || cr < lr {
 		return fmt.Errorf("%w: its picture is smaller (%dx%d on TorBox, %dx%d here)", ErrNotSameContent, copy.Width, copy.Height, local.Width, local.Height)
 	}
 	return nil
+}
+
+// length is a duration in seconds as "1h52m3s".
+func length(sec float64) string {
+	return (time.Duration(sec * float64(time.Second))).Round(time.Second).String()
 }
 
 // lockPair takes the locks of two library paths in a fixed order (one lock when they're
