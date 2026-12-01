@@ -105,6 +105,14 @@ func TestDebridDAVRoute(t *testing.T) {
 	if rec := s.dav("PROPFIND", "/dav/debrid/", lan, "arrmada", m.Password, "text/xml", body); rec.Code != http.StatusMultiStatus {
 		t.Errorf("text/xml body: HTTP %d", rec.Code)
 	}
+	// rclone sends its PROPFIND body with no Content-Type at all.
+	if rec := s.dav("PROPFIND", "/dav/debrid/", lan, "arrmada", m.Password, "", body); rec.Code != http.StatusMultiStatus {
+		t.Errorf("untyped body (rclone): HTTP %d %s", rec.Code, rec.Body)
+	}
+	// Any other declared type is still refused.
+	if rec := s.dav("PROPFIND", "/dav/debrid/", lan, "arrmada", m.Password, "text/plain", body); rec.Code != http.StatusUnsupportedMediaType {
+		t.Errorf("text/plain body: HTTP %d, want 415", rec.Code)
+	}
 	if rec := s.dav("OPTIONS", "/dav/debrid/", lan, "arrmada", m.Password, "", ""); rec.Code != http.StatusOK || rec.Header().Get("DAV") == "" {
 		t.Errorf("options: HTTP %d", rec.Code)
 	}

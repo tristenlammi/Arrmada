@@ -126,8 +126,14 @@ func bodyTypeAllowed(r *http.Request, upload bool) bool {
 	return mt == "application/json" || (upload && mt == "multipart/form-data")
 }
 
-// davBody reports whether a WebDAV request's body is XML (rclone's PROPFIND).
+// davBody reports whether a WebDAV request's body is XML or untyped. rclone sends its
+// PROPFIND body with no Content-Type at all. A browser can't send PROPFIND cross-site
+// without asking first (CORS), and the WebDAV route signs callers in itself (no cookie).
 func davBody(r *http.Request) bool {
-	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	ct := strings.TrimSpace(r.Header.Get("Content-Type"))
+	if ct == "" {
+		return true
+	}
+	mt, _, err := mime.ParseMediaType(ct)
 	return err == nil && (mt == "application/xml" || mt == "text/xml")
 }
