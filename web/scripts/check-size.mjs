@@ -25,8 +25,13 @@ const dist = process.argv[2] ?? fileURLToPath(new URL("../../internal/webui/dist
 // Raised to 98 KB in Nov 2026: the first load had grown to within 41 bytes of 97 KB, and the
 // chunk hashes it imports by name don't compress, so a change to a staff page alone moved
 // it ±50 bytes with no byte of first-load code added. The raw budget is the one that counts.
-const BUDGET_RAW = 350 * 1024;
-const BUDGET_BR = 98 * 1024;
+// Raised to 370 KB / 107 KB in Dec 2026 for react-router 7: 6.x has no fix for its
+// advisories (GHSA-x8j4-g9rr-8j87 and others), and 7 adds 28 KB raw / 8.3 KB brotli to the
+// first load (336.0 → 364.2 KB raw, 97.1 → 105.4 KB brotli) with no app code changed.
+// Brotli stays under the roadmap's 110 KB; the raw figure goes past its 350 KB cap by that
+// library alone. Win it back by lazy-loading, not by raising this again.
+const BUDGET_RAW = 370 * 1024;
+const BUDGET_BR = 107 * 1024;
 
 const REQUESTER_PAGE = "src/pages/Discover.tsx";
 const ADMIN_ONLY = ["Quality", "Convert", "Insights", "Settings", "AudiobooksAdmin"].map((p) => `src/pages/${p}.tsx`);
