@@ -16,9 +16,16 @@ import { Input } from "../../ui/Input";
 // only whether one is saved.
 export const DEBRID_QUERY = "debrid-status";
 
+// The setup guide: the rclone mounts and container paths TorBox playback needs.
+export const DEBRID_GUIDE = "https://github.com/tristenlammi/Arrmada/blob/main/docs/debrid.md";
+
+function GuideLink({ children = "setup guide" }: { children?: string }) {
+  return <a href={DEBRID_GUIDE} target="_blank" rel="noreferrer" className="underline" style={{ color: "var(--accent-text)" }}>{children}</a>;
+}
+
 const STATES: { key: DebridState; label: string; hint: string }[] = [
   { key: "off", label: "Off", hint: "Arrmada doesn't use TorBox at all." },
-  { key: "on", label: "On", hint: "Shows which of your files TorBox has cached." },
+  { key: "on", label: "On", hint: "Shows which of your files TorBox has cached, and lets new requests and Delete (Locally) use TorBox. Playback needs the setup guide done first." },
   { key: "paused", label: "Paused", hint: "Keeps what's there; nothing new goes to TorBox." },
 ];
 
@@ -196,7 +203,7 @@ function MountLogin() {
       <span className="text-sm font-semibold">Playing files from TorBox</span>
       <p className="m-0 text-xs text-ink-faint">
         Films and episodes served from TorBox are links into two rclone mounts, at the same paths in Arrmada&apos;s and
-        your media server&apos;s containers. The setup guide has the steps.
+        your media server&apos;s containers. Until you&apos;ve followed the <GuideLink />, nothing plays from TorBox.
       </p>
       {!m ? (
         <div>
@@ -235,6 +242,7 @@ export function DebridCard() {
   // The turn-off dialog: which way it opens on, or null when it's closed.
   const [asking, setAsking] = useState<DebridTurnOffMode | null>(null);
   const [askError, setAskError] = useState<string | null>(null);
+  const [confirmOn, setConfirmOn] = useState(false);
 
   const data = q.data;
   const turning = !!data?.turn_off;
@@ -293,6 +301,11 @@ export function DebridCard() {
     if (to === "off" && ((data.traces ?? 0) > 0 || (data.served ?? 0) > 0)) {
       // Something is still on TorBox: ask what happens to it first.
       ask();
+      return Promise.resolve();
+    }
+    if (to === "on" && data.state !== "on") {
+      // On sends new requests to TorBox: make sure the mounts are set up first.
+      setConfirmOn(true);
       return Promise.resolve();
     }
     return switchTo(to);
@@ -356,6 +369,11 @@ export function DebridCard() {
         Optional. TorBox keeps a large cache of torrents. With this on, Arrmada shows which of your films and
         episodes TorBox has cached. It never deletes or changes a local file. Needs a paid TorBox plan.
       </p>
+      <div role="note" aria-label="TorBox setup needed" className="rounded-md p-2.5 text-xs" style={{ border: "1px solid var(--accent)", background: "var(--panel-2)" }}>
+        <span className="font-semibold">Setup needed.</span> A key alone isn&apos;t enough. To play anything from TorBox you
+        must follow the <GuideLink />: it sets up two rclone mounts and adds them to Arrmada&apos;s and your media
+        server&apos;s containers. Without them, films and episodes from TorBox won&apos;t play.
+      </div>
 
       <Field label="API key" hint={data.key_set ? "A key is saved. It's never shown; type a new one to replace it." : "From torbox.app → Settings → API key."}>
         <Input type="password" value={key} onChange={(e) => setKey(e.target.value)} placeholder={data.key_set ? "••••••••" : "Paste your TorBox API key"} autoComplete="off" spellCheck={false} aria-label="TorBox API key" />
@@ -414,6 +432,19 @@ export function DebridCard() {
       )}
       {data.state !== "off" && (data.unfinished_deletes?.length ?? 0) > 0 && (
         <UnfinishedDeletes items={data.unfinished_deletes!} busy={busy !== ""} onForget={(p) => { setForgetError(null); setForgetting(p); }} />
+      )}
+      {confirmOn && (
+        <ConfirmDialog
+          title="Turn TorBox on?"
+          body={<>New requests will come from TorBox when it has them cached, and Delete (Locally) becomes available. These only play if you&apos;ve followed the <GuideLink /> (rclone mounts plus a path in Arrmada&apos;s and your media server&apos;s containers). If you haven&apos;t, set it up first, or use Paused to just see what TorBox has.</>}
+          tone="accent"
+          confirmLabel="I've set it up, turn on"
+          busyLabel="Turning on…"
+          busy={busy === "on"}
+          error={null}
+          onConfirm={() => { setConfirmOn(false); void switchTo("on"); }}
+          onCancel={() => setConfirmOn(false)}
+        />
       )}
       {forgetting && (
         <ConfirmDialog

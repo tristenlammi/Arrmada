@@ -76,7 +76,20 @@ test.describe("admin, off", () => {
     await expect(card.getByLabel("TorBox API key")).toHaveValue("");
     expect(api.callsTo("PUT", "/api/v1/debrid/key")[0]?.body).toEqual({ value: "tb-key-from-torbox" });
 
+    // The card says up front that the setup guide is needed.
+    await expect(card.getByRole("note", { name: "TorBox setup needed" })).toContainText("must follow the setup guide");
+    await expect(card.getByRole("link", { name: "setup guide" }).first()).toHaveAttribute("href", /docs\/debrid\.md$/);
+
+    // On asks first; Cancel changes nothing.
     await card.getByRole("radio", { name: "On" }).click();
+    const confirm = page.getByRole("dialog", { name: "Turn TorBox on?" });
+    await expect(confirm).toContainText("only play if you've followed the setup guide");
+    await confirm.getByRole("button", { name: "Cancel" }).click();
+    await expect(card.getByRole("radio", { name: "Off" })).toHaveAttribute("aria-checked", "true");
+    expect(api.calls.filter((c) => c.method === "PUT" && c.path === "/api/v1/debrid")).toHaveLength(0);
+
+    await card.getByRole("radio", { name: "On" }).click();
+    await page.getByRole("dialog", { name: "Turn TorBox on?" }).getByRole("button", { name: "I've set it up, turn on" }).click();
     await expect(card.getByRole("radio", { name: "On" })).toHaveAttribute("aria-checked", "true");
     expect(api.calls.filter((c) => c.method === "PUT" && c.path === "/api/v1/debrid")[0]?.body).toEqual({ state: "on" });
 
