@@ -239,3 +239,75 @@ func PutBack(p, aside string, size int64) error {
 	}
 	return SwapBack(p, aside, t, size, nil)
 }
+
+// Delete (Locally) onto another release whose library name differs from the local file's
+// (internal/debrid, offload_equiv.go). Then there is no exchange: the link is made at a
+// temp name beside its new path, placed there without replacing anything, recorded, and
+// only then is the local file set aside beside its own path and deleted the normal way.
+// The caller holds Lock on both paths.
+
+// AsideName is a fresh offload temp name beside p, for setting p's file aside.
+func AsideName(p string) string { return tempName(tempOffloadPrefix, p) }
+
+// PlaceLink renames the link at tmp (a symlink to target) to p, never over anything: a
+// taken p answers an fs.ErrExist error and nothing changes. Afterwards it checks that p is
+// that link.
+func PlaceLink(p, tmp, target string) error {
+	if err := expectLink(tmp, target); err != nil {
+		return fmt.Errorf("the temp link changed: %w", ErrChanged)
+	}
+	if _, err := os.Lstat(p); err == nil {
+		return fmt.Errorf("%s: %w", filepath.Base(p), fs.ErrExist)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if err := renameNoReplace(tmp, p); err != nil {
+		return err
+	}
+	if err := expectLink(p, target); err != nil {
+		return fmt.Errorf("%s: %w", filepath.Base(p), ErrChanged)
+	}
+	return nil
+}
+
+// SetAside renames the regular file at p, which must be the same file as want, to aside
+// (beside it), never over anything, and checks that what moved is that file; anything else
+// is renamed straight back (ErrChanged). The bytes are never touched.
+func SetAside(p, aside string, want fs.FileInfo) error {
+	if err := expectFile(p, want); err != nil {
+		return err
+	}
+	if filepath.Dir(p) != filepath.Dir(aside) || !IsAsideName(filepath.Base(aside)) {
+		return fmt.Errorf("%s isn't a temp name beside %s", aside, p)
+	}
+	if err := renameNoReplace(p, aside); err != nil {
+		return err
+	}
+	if err := expectFile(aside, want); err != nil {
+		if xerr := renameNoReplace(aside, p); xerr != nil {
+			return fmt.Errorf("%s changed while being set aside and couldn't be put back (it's at %s): %w", p, aside, xerr)
+		}
+		return fmt.Errorf("%s: %w", filepath.Base(p), ErrChanged)
+	}
+	return nil
+}
+
+// RemovePlacedLink removes the debrid link at p (one PlaceLink made, maybe pointed at
+// TorBox's own mount since). Only a symlink into a mount goes; nothing at p is fine; a
+// file, a folder or any other link is left and answered with an error.
+func RemovePlacedLink(p string) error {
+	fi, err := os.Lstat(p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if fi.Mode()&fs.ModeSymlink == 0 {
+		return fmt.Errorf("%s isn't a link: %w", filepath.Base(p), fs.ErrExist)
+	}
+	if _, ok := Target(p); !ok {
+		return fmt.Errorf("%s isn't a TorBox link: %w", filepath.Base(p), fs.ErrExist)
+	}
+	return os.Remove(p)
+}

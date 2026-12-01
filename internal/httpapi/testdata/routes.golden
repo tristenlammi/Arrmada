@@ -606,6 +606,7 @@ PUT /api/v1/books/{id}/profile staff -
 PUT /api/v1/convert/exclusions staff -
 PUT /api/v1/convert/settings staff -
 PUT /api/v1/debrid admin -
+PUT /api/v1/debrid/equivalents admin -
 PUT /api/v1/debrid/key admin -
 PUT /api/v1/debrid/mount admin -
 PUT /api/v1/debrid/movies/{id}/keep-local staff -

@@ -1,0 +1,94 @@
+package quality
+
+import (
+	"context"
+	"sort"
+	"strings"
+)
+
+// Swapping a library file for another release without downloading it: TorBox's Delete
+// (Locally) onto an "equivalent" (internal/automation, debrid_equiv.go). The admin frees the
+// disk; the file is replaced by a different release TorBox has cached. That's only allowed
+// when the profile would never call it a step down, judged by the rules an upgrade is
+// judged by (upgradeBar), from the other side: the release must be one the profile would
+// grab, at no lower a resolution, carrying nothing the profile avoids that the file
+// doesn't (formats and languages, intoAvoid and the language escape's guards), and ranked
+// no lower than the file (noWorse: the score under classic ranking, the avoid and quality
+// keys under v2, against a converted file's original too). Unlike an upgrade it needn't be
+// better, and the profile needn't have upgrades on. The language escape's lower-resolution
+// pick is never taken here: a swap never drops resolution.
+
+// SwapAcceptable reports whether candRelease (candSizeGB, 0 when unknown) may replace the
+// current file under the profile ref, and why not when it may not.
+func (s *Service) SwapAcceptable(ctx context.Context, ref, candRelease string, candSizeGB float64, current CurrentFile) (bool, string) {
+	if strings.TrimSpace(candRelease) == "" {
+		return false, "the release has no name to judge"
+	}
+	if strings.TrimSpace(current.Release) == "" && current.Facts == nil {
+		return false, "the local file's quality isn't known, so it can't be compared"
+	}
+	p, e := s.Resolve(ctx, ref)
+	bar := current.upgradeBar(p, e)
+	if bar.resRank == 0 {
+		return false, "the local file's resolution isn't known, so it can't be compared"
+	}
+	ev := e.Evaluate(p, current.arriving(candRelease, candSizeGB))
+	if !ev.Eligible {
+		why := "the quality profile wouldn't take it"
+		if ev.RejectReason != "" {
+			why += " (" + ev.RejectReason + ")"
+		}
+		return false, why
+	}
+	if resRank[ev.Candidate.Release.Resolution] < bar.resRank {
+		return false, "its resolution is lower than the local file's"
+	}
+	if bar.intoAvoid(ev) {
+		return false, "it has something the profile avoids that the local file doesn't"
+	}
+	if p.avoidsALanguage() && bar.namesAvoided(candRelease) && !(bar.langAvoided && bar.recordedAvoided()) {
+		return false, "its audio is only in languages the profile avoids"
+	}
+	if !bar.noWorse(ev) {
+		return false, "it ranks below the local file under the quality profile"
+	}
+	return true, ""
+}
+
+// SwapAudioFits checks a replacement's audio tracks (their language tags, as ffprobe read
+// them) against the local file's under the profile's Audio language rules: a Must language
+// the local file has must still be there, and no language the profile avoids may be added.
+// "" when it fits, else why not.
+func (s *Service) SwapAudioFits(ctx context.Context, ref, origLang string, local, copy []string) string {
+	p, _ := s.Resolve(ctx, ref)
+	rules := langRules(p.Languages, origLang)
+	if len(rules) == 0 {
+		return ""
+	}
+	has := func(set []string, code string) bool {
+		for _, l := range set {
+			if l != "" && baseLang(l) == code {
+				return true
+			}
+		}
+		return false
+	}
+	codes := make([]string, 0, len(rules))
+	for c := range rules {
+		codes = append(codes, c)
+	}
+	sort.Strings(codes)
+	for _, code := range codes {
+		switch rules[code] {
+		case PrefMust:
+			if has(local, code) && !has(copy, code) {
+				return "TorBox's copy has no " + langNames([]string{code}) + " audio track, which the profile requires"
+			}
+		case PrefAvoid:
+			if !p.NoUnwanted && has(copy, code) && !has(local, code) {
+				return "TorBox's copy adds " + langNames([]string{code}) + " audio, which the profile avoids"
+			}
+		}
+	}
+	return ""
+}

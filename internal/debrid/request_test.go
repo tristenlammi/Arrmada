@@ -358,12 +358,12 @@ func TestEquivalentOnDemand(t *testing.T) {
 	turnOn(t, s)
 	calls := 0
 	var answer []EquivalentRow
-	s.SetEquivalentFinder(func(_ context.Context, media string, id int64) ([]EquivalentRow, error) {
+	s.SetEquivalentFinder(func(_ context.Context, _ EquivalentQuery) ([]EquivalentRow, error) {
 		calls++
 		return answer, nil
 	})
 	const movieID = 2 // Alien: no recorded torrent, so never exact
-	answer = []EquivalentRow{{Kind: RowMovie, ID: movieID}}
+	answer = []EquivalentRow{{Kind: RowMovie, ID: movieID, Release: EquivalentRelease{Hash: sintelHash, Title: "Alien.1979.1080p.BluRay.x264-GRP"}}}
 	out, err := s.CheckMovie(ctx, movieID)
 	if err != nil || calls != 1 {
 		t.Fatalf("check: %v, %d searches", err, calls)

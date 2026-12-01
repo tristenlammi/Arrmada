@@ -330,3 +330,23 @@ func (s *Service) EnsureMedia(ctx context.Context, id int64) {
 		}
 	}
 }
+
+// MediaJSONFor reads the file at probePath the way an import reads a new file, describing
+// it as the file at path: the media info a track caches, and its size. Delete (Locally) onto
+// another release (Phase 4 of docs/roadmap/DEBRID.md, equivalents) reads the TorBox link at
+// its temp name before it takes the library name. "" when it can't be read.
+func (s *Service) MediaJSONFor(probePath, path string) (string, int64) {
+	f := nameFacts(path)
+	fi, err := s.statFile(probePath)
+	if err != nil {
+		return "", 0
+	}
+	f.SizeBytes = fi.Size()
+	f.MtimeUnix = fi.ModTime().Unix()
+	f.Subtitles = sidecarSubtitles(path)
+	f.OrphanSubtitles = orphanSubtitles(path)
+	if mi, err := s.probeFile(probePath); err == nil {
+		applyProbe(f, mi, parser.Parse(filepath.Base(path)))
+	}
+	return mediaJSONOf(f), f.SizeBytes
+}

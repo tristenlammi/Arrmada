@@ -50,6 +50,9 @@ type LocalDeleteResult struct {
 	Bytes     int64  `json:"bytes,omitempty"`  // freed
 	// Note: done, but its space isn't free yet (another copy of the file, still seeding).
 	Note string `json:"note,omitempty"`
+	// Release: the other release the file was swapped for (an equivalent), "" for the
+	// same file.
+	Release string `json:"release,omitempty"`
 }
 
 // LocalDeleteSummary is a Delete (Locally) run's outcome, file by file.
@@ -98,6 +101,9 @@ type offloadUnit struct {
 	path    string
 	result  LocalDeleteResult
 	seconds int
+	// equivalent: TorBox has another release cached, not this file (debrid_equiv.go).
+	equivalent        bool
+	movieID, seriesID int64
 }
 
 // DeleteMovieLocally runs Delete (Locally) on a film's tracks: versionIDs (0 = the main
@@ -147,11 +153,12 @@ func (c *Coordinator) DeleteMovieLocally(ctx context.Context, movieID int64, ver
 		}
 		res := LocalDeleteResult{Label: label, VersionID: vid}
 		f := files[vid]
-		if len(want) == 0 && (f.State != debrid.CacheExact || f.Served) {
+		if len(want) == 0 && offloadRefusal(f) != "" {
 			continue // the whole film: only what can go
 		}
 		kind, rid := movieRow(m, v)
-		units = append(units, offloadUnit{rows: []debrid.RowRef{{Kind: kind, ID: rid}}, path: v.FilePath, result: res, seconds: c.recordedSeconds(ctx, kind, rid)})
+		units = append(units, offloadUnit{rows: []debrid.RowRef{{Kind: kind, ID: rid}}, path: v.FilePath, result: res, seconds: c.recordedSeconds(ctx, kind, rid),
+			equivalent: f.State == debrid.CacheEquivalent, movieID: m.ID})
 		if why := offloadRefusal(f); why != "" {
 			units[len(units)-1].result.Reason = why
 		}
@@ -163,7 +170,7 @@ func (c *Coordinator) DeleteMovieLocally(ctx context.Context, movieID int64, ver
 	}
 	for _, u := range units {
 		r := c.offloadUnit(ctx, u)
-		if r.Done {
+		if r.Done && !u.equivalent { // an equivalent's line names its release (afterEquivSwap)
 			c.movies.AddEvent(ctx, m.ID, "deleted_locally", DeletedLocally+": "+filepath.Base(u.path))
 		}
 		sum.add(r)
@@ -181,13 +188,13 @@ func slicesHasVersion(us []offloadUnit, vid int64) bool {
 }
 
 // offloadRefusal is why a file can't be deleted locally, by its indicator state ("" when
-// it can).
+// it can): TorBox has it cached exactly, or another release of it (an equivalent).
 func offloadRefusal(f debrid.FileCache) string {
 	switch {
 	case f.Served:
 		return "already served from TorBox"
-	case f.State != debrid.CacheExact:
-		return "TorBox doesn't have this exact file cached"
+	case f.State != debrid.CacheExact && f.State != debrid.CacheEquivalent:
+		return "TorBox doesn't have this file or another release of it cached"
 	}
 	return ""
 }
@@ -224,6 +231,7 @@ func (c *Coordinator) DeleteSeriesLocally(ctx context.Context, seriesID int64, s
 		inScope bool // one of its episodes was asked for
 		canGo   bool // one of the asked-for episodes can go
 		why     string
+		states  map[string]bool
 	}
 	byPath := map[string]*group{}
 	var order []string
@@ -234,15 +242,17 @@ func (c *Coordinator) DeleteSeriesLocally(ctx context.Context, seriesID int64, s
 			}
 			g := byPath[e.FilePath]
 			if g == nil {
-				g = &group{unit: offloadUnit{path: e.FilePath, result: LocalDeleteResult{Season: e.SeasonNumber, Episode: e.EpisodeNumber,
-					Label: fmt.Sprintf("S%02dE%02d", e.SeasonNumber, e.EpisodeNumber)}}}
+				g = &group{unit: offloadUnit{path: e.FilePath, seriesID: s.ID, result: LocalDeleteResult{Season: e.SeasonNumber, Episode: e.EpisodeNumber,
+					Label: fmt.Sprintf("S%02dE%02d", e.SeasonNumber, e.EpisodeNumber)}}, states: map[string]bool{}}
 				byPath[e.FilePath] = g
 				order = append(order, e.FilePath)
 			} else {
 				g.unit.result.Label += fmt.Sprintf("-E%02d", e.EpisodeNumber)
 			}
 			g.unit.rows = append(g.unit.rows, debrid.RowRef{Kind: debrid.RowEpisode, ID: e.ID})
-			why := offloadRefusal(files[[2]int{e.SeasonNumber, e.EpisodeNumber}])
+			fc := files[[2]int{e.SeasonNumber, e.EpisodeNumber}]
+			g.states[fc.State] = true
+			why := offloadRefusal(fc)
 			if why != "" && g.why == "" {
 				g.why = why
 			}
@@ -264,6 +274,10 @@ func (c *Coordinator) DeleteSeriesLocally(ctx context.Context, seriesID int64, s
 		if g.why != "" && len(g.unit.rows) > 1 && g.canGo {
 			g.why = "another episode in the same file can't go with it (" + g.why + ")"
 		}
+		if g.why == "" && len(g.states) > 1 {
+			g.why = "the episodes in this file aren't cached the same way on TorBox (one exactly, one as another release)"
+		}
+		g.unit.equivalent = g.states[debrid.CacheEquivalent] && len(g.states) == 1
 		g.unit.result.Reason = g.why
 		picked = append(picked, p)
 	}
@@ -277,7 +291,7 @@ func (c *Coordinator) DeleteSeriesLocally(ctx context.Context, seriesID int64, s
 	for _, p := range picked {
 		u := byPath[p].unit
 		r := c.offloadUnit(ctx, u)
-		if r.Done {
+		if r.Done && !u.equivalent { // an equivalent's line names its release (afterEquivSwap)
 			c.series.AddEvent(ctx, s.ID, "file.deleted_locally", r.Label+" "+lowerFirst(DeletedLocally))
 		}
 		sum.add(r)
@@ -300,9 +314,14 @@ func (c *Coordinator) offloadUnit(ctx context.Context, u offloadUnit) LocalDelet
 		return r
 	}
 	var res debrid.OffloadResult
+	var release string
 	err := safego.Call(c.log, "debrid: Delete (Locally)", func() error {
 		var err error
-		res, err = c.offloadFile(ctx, u)
+		if u.equivalent {
+			res, release, err = c.offloadEquivalentFile(ctx, u)
+		} else {
+			res, err = c.offloadFile(ctx, u)
+		}
 		return err
 	})
 	if err != nil {
@@ -310,7 +329,7 @@ func (c *Coordinator) offloadUnit(ctx context.Context, u offloadUnit) LocalDelet
 		c.log.Info("debrid: Delete (Locally) left a file local", "path", u.path, "err", err)
 		return r
 	}
-	r.Done, r.Bytes = true, res.Freed
+	r.Done, r.Bytes, r.Release = true, res.Freed, release
 	if res.Shared {
 		r.Note = "No space freed yet: another copy (seeding) still uses it."
 	}

@@ -1,0 +1,676 @@
+package automation
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/tristenlammi/arrmada/internal/debrid"
+	"github.com/tristenlammi/arrmada/internal/debrid/debridpath"
+	"github.com/tristenlammi/arrmada/internal/indexer"
+	"github.com/tristenlammi/arrmada/internal/library"
+	"github.com/tristenlammi/arrmada/internal/movies"
+	"github.com/tristenlammi/arrmada/internal/outbox"
+	"github.com/tristenlammi/arrmada/internal/parser"
+	"github.com/tristenlammi/arrmada/internal/quality"
+	"github.com/tristenlammi/arrmada/internal/series"
+)
+
+// TorBox copies of other releases ("equivalents"), docs/roadmap/DEBRID.md "As built
+// (equivalents)".
+//
+// Finding them (DebridEquivalents, the debrid service's EquivalentFinder): one indexer
+// search for a film or one season of a show (a title's Check TorBox searches the whole
+// show), the releases the profile would grab (Eligible; for a show only season packs or
+// bigger, as requests take them), their hashes read the way requests read them, and one
+// batched cache check. Per file the best cached one is recorded, preferring one that passes
+// the swap gate below.
+//
+// Deleting locally onto one (offloadEquivalent): an admin's Delete (Locally) on a file that
+// reads equivalent. Stricter than an exact match, because the replacement is a different
+// release:
+//   - the profile must accept it and rank it no lower than the local file
+//     (quality.SwapAcceptable: no lower resolution, nothing avoided added, the upgrade
+//     comparator's "no worse");
+//   - it must still be cached, and its file found in the torrent (for an episode, mapped
+//     the way a season grab maps a pack's files);
+//   - the link is probed before anything changes: the same content (a video stream, the
+//     length within 2% or 3 minutes), a resolution no lower, and the profile's audio
+//     language rules against the local file's tracks;
+//   - the link gets the library name an import of that release would get, and the rows the
+//     record such an import writes. The swap itself is the debrid service's (journal,
+//     locks, recovery), which deletes the local file last, the normal way.
+
+// ---- Finding them ----
+
+// DebridEquivalents finds, for a film or one season of a show (every season for a title
+// check), the files a cached release meeting the profile would serve, and the release.
+func (c *Coordinator) DebridEquivalents(ctx context.Context, q debrid.EquivalentQuery) ([]debrid.EquivalentRow, error) {
+	if c.debrid == nil {
+		return nil, nil
+	}
+	switch q.Media {
+	case debrid.MediaMovie:
+		return c.movieEquivalents(ctx, q.ID)
+	case debrid.MediaSeries:
+		return c.seriesEquivalents(ctx, q.ID, q.Season)
+	}
+	return nil, nil
+}
+
+// releaseQuality is "1080p WEB-DL" for a release name, and its resolution.
+func releaseQuality(name string) (label, res string) {
+	pr := parser.Parse(name)
+	res = string(pr.Resolution)
+	return strings.TrimSpace(res + " " + string(pr.Source)), res
+}
+
+// equivRelease is what's recorded for a cached release.
+func equivRelease(rel indexer.Release, hash string, f debrid.File) debrid.EquivalentRelease {
+	q, res := releaseQuality(rel.Title)
+	return debrid.EquivalentRelease{Hash: hash, Title: rel.Title, Indexer: rel.Indexer, FileName: f.Name, FileSize: f.Size, Quality: q, Resolution: res}
+}
+
+// localFile reports whether a row's recorded file is local (not served from TorBox).
+func localFile(has bool, path string) bool { return has && path != "" && !debridpath.IsLink(path) }
+
+func (c *Coordinator) movieEquivalents(ctx context.Context, id int64) ([]debrid.EquivalentRow, error) {
+	if c.movies == nil {
+		return nil, nil
+	}
+	m, err := c.movies.Get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	versions, err := c.movies.VersionRows(ctx, m.ID)
+	if err != nil {
+		return nil, err
+	}
+	var have []movies.Version
+	for _, v := range versions {
+		if localFile(v.HasFile, v.FilePath) {
+			have = append(have, v)
+		}
+	}
+	if len(have) == 0 {
+		return nil, nil
+	}
+	keys := c.movieKeys(ctx, m)
+	result, err := c.searchMovie(ctx, m, keys)
+	if err != nil {
+		return nil, err
+	}
+	byName, cands, err := c.candidatesFrom(ctx, m.ID, matchingMovieReleases(m, keys, result.Releases))
+	if err != nil {
+		return nil, err
+	}
+	type track struct {
+		v       movies.Version
+		profile string
+		offer   []debrid.Release
+		byKey   map[string]indexer.Release
+	}
+	var tracks []track
+	var all []string
+	for _, v := range have {
+		profile := c.effectiveProfile(ctx, v.QualityProfile, quality.MediaMovie)
+		decision := c.quality.Decide(ctx, profile, tagMovie(editionFilter(nil, cands, v, versions), m))
+		var rels []indexer.Release
+		for _, ev := range decision.Eligible {
+			rels = append(rels, byName[ev.Candidate.Name])
+		}
+		offer, byKey := c.debridOffer(ctx, rels)
+		for _, o := range offer {
+			all = append(all, o.Hash)
+		}
+		tracks = append(tracks, track{v: v, profile: profile, offer: offer, byKey: byKey})
+	}
+	if len(all) == 0 {
+		return nil, nil
+	}
+	cached, err := c.debrid.CachedAmong(ctx, all)
+	if err != nil {
+		return nil, err
+	}
+	var out []debrid.EquivalentRow
+	for _, t := range tracks {
+		cur := c.currentMovieFile(ctx, m, t.v)
+		var pick *debrid.EquivalentRelease
+		for _, o := range t.offer {
+			cd, ok := cached[o.Hash]
+			if !ok {
+				continue
+			}
+			rel := t.byKey[o.Key]
+			f, _ := movieVideo(cachedFiles(cd))
+			r := equivRelease(rel, o.Hash, f)
+			if pick == nil {
+				pick = &r // the best cached one, whatever the swap gate says
+			}
+			if ok, _ := c.quality.SwapAcceptable(ctx, t.profile, rel.Title, gbOf(rel.SizeBytes), cur); ok {
+				pick = &r // the best one Delete (Locally) would take
+				break
+			}
+		}
+		if pick != nil {
+			kind, rid := movieRow(m, t.v)
+			out = append(out, debrid.EquivalentRow{Kind: kind, ID: rid, Release: *pick})
+		}
+	}
+	return out, nil
+}
+
+// packEpisodes maps a season pack's files to the show's episodes the way a season grab maps
+// them (alias numbering, the series resolver, episode titles, only episodes the metadata
+// has). An episode two files claim is left out.
+func (c *Coordinator) packEpisodes(ctx context.Context, s series.Series, releaseName string, files []debrid.File) map[[2]int]debrid.File {
+	release := parser.Parse(releaseName)
+	out := map[[2]int]debrid.File{}
+	twice := map[[2]int]bool{}
+	for _, f := range files {
+		if !library.ListedEpisodeVideo(f.Name, f.Size) {
+			continue
+		}
+		base := filepath.Base(filepath.FromSlash(f.Name))
+		rel := inheritQuality(parser.Parse(base), release)
+		refs, ok := c.series.AliasEpisodes(ctx, s.ID, rel)
+		if !ok {
+			refs = c.series.ResolveEpisodes(ctx, s.ID, rel)
+		}
+		refs = c.correctRefsByTitle(ctx, s, base, refs)
+		for _, r := range refs {
+			if !c.series.EpisodeExists(ctx, s.ID, r.Season, r.Episode) {
+				continue
+			}
+			k := [2]int{r.Season, r.Episode}
+			if _, dup := out[k]; dup {
+				twice[k] = true
+			}
+			out[k] = f
+		}
+	}
+	for k := range twice {
+		delete(out, k)
+	}
+	return out
+}
+
+// episodeSource is the release an episode linked from a pack file is recorded under, as a
+// season grab records it: the file's own name, or the pack's when the file's states no
+// resolution and the pack's does.
+func episodeSource(fileName, releaseName string) string {
+	base := filepath.Base(filepath.FromSlash(fileName))
+	if base == "" || base == "." || (parser.Parse(base).StatedResolution() == "" && parser.Parse(releaseName).StatedResolution() != "") {
+		return releaseName
+	}
+	return base
+}
+
+// coversSeason reports whether a season-level release holds season n.
+func coversSeason(pr parser.Release, n int) bool {
+	if pr.Complete {
+		return true
+	}
+	for _, sn := range pr.Seasons {
+		if sn == n {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Coordinator) seriesEquivalents(ctx context.Context, id int64, season int) ([]debrid.EquivalentRow, error) {
+	if c.series == nil {
+		return nil, nil
+	}
+	s, err := c.series.Get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	seasons := map[int][]series.Episode{}
+	for _, sn := range s.Seasons {
+		if sn.SeasonNumber <= 0 || (season >= 0 && sn.SeasonNumber != season) {
+			continue
+		}
+		for _, e := range sn.Episodes {
+			if localFile(e.HasFile, e.FilePath) {
+				seasons[sn.SeasonNumber] = append(seasons[sn.SeasonNumber], e)
+			}
+		}
+	}
+	if len(seasons) == 0 {
+		return nil, nil
+	}
+	title := indexerQuery(s.Title)
+	var releases []indexer.Release
+	if season >= 0 {
+		// The library search: one search, for the one season.
+		q := seriesQuery(s, title, 100)
+		q.Season = season
+		res, err := c.search(ctx, q)
+		if err != nil {
+			return nil, err
+		}
+		releases = res.Releases
+	} else {
+		res, err := c.search(ctx, seriesQuery(s, title, 100))
+		if err != nil {
+			return nil, err
+		}
+		want := map[int]bool{}
+		for n := range seasons {
+			want[n] = true
+		}
+		releases = c.searchSeasons(ctx, s, title, sortedSeasons(want), res.Releases)
+	}
+	blocked, err := c.blockedSetSeries(ctx, s.ID)
+	if err != nil {
+		return nil, err
+	}
+	fit := c.seriesFit(ctx)
+	rts := newRuntimeIndex(s)
+	byName := map[string]indexer.Release{}
+	var cands []quality.Candidate
+	for _, rel := range c.networks(ctx).usable(ctx, releases) {
+		pr := parser.Parse(rel.Title)
+		if blocked[normTitle(rel.Title)] || !searchTitleMatches(fit, rel.Title, s) || !seasonLevel(pr) {
+			continue
+		}
+		covers := false
+		for n := range seasons {
+			covers = covers || coversSeason(pr, n)
+		}
+		if !covers {
+			continue
+		}
+		byName[rel.Title] = rel
+		cands = append(cands, c.newSeriesCandidate(ctx, s, rts, rel))
+	}
+	profile := c.effectiveProfile(ctx, s.QualityProfile, quality.MediaSeries)
+	decision := c.quality.Decide(ctx, profile, cands)
+	var rels []indexer.Release
+	for _, ev := range decision.Eligible {
+		rels = append(rels, byName[ev.Candidate.Name])
+	}
+	offer, byKey := c.debridOffer(ctx, rels)
+	if len(offer) == 0 {
+		return nil, nil
+	}
+	hashes := make([]string, 0, len(offer))
+	for _, o := range offer {
+		hashes = append(hashes, o.Hash)
+	}
+	cached, err := c.debrid.CachedAmong(ctx, hashes)
+	if err != nil {
+		return nil, err
+	}
+	// Each cached pack, best first, with its files mapped to episodes when TorBox listed them.
+	type pack struct {
+		rel   indexer.Release
+		hash  string
+		pr    parser.Release
+		files map[[2]int]debrid.File // nil: TorBox listed no files
+	}
+	var packs []pack
+	for _, o := range offer {
+		cd, ok := cached[o.Hash]
+		if !ok {
+			continue
+		}
+		p := pack{rel: byKey[o.Key], hash: o.Hash, pr: parser.Parse(byKey[o.Key].Title)}
+		if len(cd.Files) > 0 {
+			p.files = c.packEpisodes(ctx, s, p.rel.Title, cachedFiles(cd))
+		}
+		packs = append(packs, p)
+	}
+	var out []debrid.EquivalentRow
+	for n, eps := range seasons {
+		for _, e := range eps {
+			cur := c.currentEpisodeFileOrName(ctx, s, e)
+			var pick *debrid.EquivalentRelease
+			for _, p := range packs {
+				if !coversSeason(p.pr, n) {
+					continue
+				}
+				var f debrid.File
+				if p.files != nil {
+					got, ok := p.files[[2]int{e.SeasonNumber, e.EpisodeNumber}]
+					if !ok {
+						continue // the pack doesn't hold this episode
+					}
+					f = got
+				}
+				r := equivRelease(p.rel, p.hash, f)
+				if pick == nil {
+					pick = &r
+				}
+				src := p.rel.Title
+				if f.Name != "" {
+					src = episodeSource(f.Name, p.rel.Title)
+				}
+				if ok, _ := c.quality.SwapAcceptable(ctx, profile, src, gbOf(f.Size), cur); ok {
+					pick = &r
+					break
+				}
+			}
+			if pick != nil {
+				out = append(out, debrid.EquivalentRow{Kind: debrid.RowEpisode, ID: e.ID, Release: *pick})
+			}
+		}
+	}
+	return out, nil
+}
+
+// currentEpisodeFileOrName is the episode's file as the upgrade decisions judge it, read by
+// its file name when no release is recorded (a file Sonarr imported, a scan adopted): the
+// name is the only thing that says what it is, and the swap gate never runs on a guess (an
+// unknown resolution refuses).
+func (c *Coordinator) currentEpisodeFileOrName(ctx context.Context, s series.Series, e series.Episode) quality.CurrentFile {
+	cur := c.currentEpisodeFile(ctx, s, e)
+	if strings.TrimSpace(cur.Release) == "" && e.FilePath != "" {
+		cur.Release = filepath.Base(e.FilePath)
+	}
+	return cur
+}
+
+// ---- Delete (Locally) onto one ----
+
+// Reasons an equivalent's Delete (Locally) stops, each leaving the local file as it was.
+var (
+	ErrEquivWorse    = errors.New("TorBox's other release isn't as good as the local file under the quality profile")
+	ErrEquivGone     = errors.New("TorBox doesn't have that other release cached any more")
+	ErrEquivNoFile   = errors.New("TorBox's other release doesn't hold this file")
+	ErrEquivNoRecord = errors.New("no other release is recorded for this file; check TorBox again")
+)
+
+// equivTitle is what the swap needs to know about the film track or episode.
+type equivTitle struct {
+	profile  string
+	origLang string
+	current  quality.CurrentFile
+	// film
+	movie   *movies.Movie
+	version movies.Version
+	// show
+	show *series.Series
+	refs []series.EpisodeRef // every episode recorded at the path (a double episode)
+}
+
+// offloadEquivalentFile is one file's Delete (Locally) onto the other release recorded for
+// it. Any failure leaves the local file where and as it was.
+func (c *Coordinator) offloadEquivalentFile(ctx context.Context, u offloadUnit) (debrid.OffloadResult, string, error) {
+	rec, err := c.debrid.EquivalentFor(ctx, u.rows[0])
+	if err != nil {
+		return debrid.OffloadResult{}, "", fmt.Errorf("%w: %v", ErrEquivNoRecord, err)
+	}
+	for _, r := range u.rows[1:] {
+		other, err := c.debrid.EquivalentFor(ctx, r)
+		if err != nil || other.Hash != rec.Hash || other.FileName != rec.FileName {
+			return debrid.OffloadResult{}, "", fmt.Errorf("%w (its episodes found different releases)", debrid.ErrSharedFile)
+		}
+	}
+	if rec.LocalPath != u.path {
+		return debrid.OffloadResult{}, "", ErrEquivNoRecord
+	}
+	checked, err := os.Lstat(u.path)
+	if err != nil || !checked.Mode().IsRegular() || checked.Size() != rec.LocalSize {
+		return debrid.OffloadResult{}, "", debrid.ErrNotLocal
+	}
+	t, err := c.equivTitleOf(ctx, u)
+	if err != nil {
+		return debrid.OffloadResult{}, "", err
+	}
+	// The name-level gate first: nothing is added to TorBox for a release that can't go.
+	gateName := rec.Title
+	if t.show != nil && rec.FileName != "" {
+		gateName = episodeSource(rec.FileName, rec.Title)
+	}
+	if ok, why := c.quality.SwapAcceptable(ctx, t.profile, gateName, gbOf(rec.FileSize), t.current); !ok {
+		return debrid.OffloadResult{}, "", fmt.Errorf("%w: %s", ErrEquivWorse, why)
+	}
+	cached, err := c.debrid.CachedAmong(ctx, []string{rec.Hash})
+	if err != nil {
+		return debrid.OffloadResult{}, "", fmt.Errorf("TorBox cache check: %w", err)
+	}
+	if _, ok := cached[rec.Hash]; !ok {
+		return debrid.OffloadResult{}, "", ErrEquivGone
+	}
+	debridStep("equiv-checked")
+	acq, err := c.debrid.Acquire(ctx, rec.Hash)
+	if err != nil {
+		return debrid.OffloadResult{}, "", fmt.Errorf("couldn't add it to TorBox: %w", err)
+	}
+	keep := false
+	defer func() {
+		if !keep {
+			c.debrid.Discard(acq)
+		}
+	}()
+	debridStep("equiv-acquired")
+	for try := 0; ; try++ {
+		file, newPath, source, err := c.equivTarget(ctx, t, rec, acq.Item.Files)
+		if err != nil {
+			return debrid.OffloadResult{}, "", err
+		}
+		res, err := c.debrid.Offload(ctx, debrid.OffloadRequest{
+			Rows: u.rows, LibraryPath: u.path, Item: acq.Item, File: file, Reused: !acq.Added, Checked: checked,
+			Remove: func(aside, orig string) error {
+				dst, err := library.RemoveToBinAs(c.bin(), aside, orig)
+				if err == nil && dst != "" {
+					c.log.Info("moved to recycle bin", "from", orig, "to", dst)
+				}
+				return err
+			},
+			Equivalent: &debrid.EquivalentSwap{NewPath: newPath, Check: func(ctx context.Context, local, link string) ([]debrid.RowValues, error) {
+				return c.equivCheck(ctx, t, u, rec, file, source, newPath, local, link)
+			}},
+		})
+		if errors.Is(err, debrid.ErrItemRemoved) && try == 0 {
+			again, aerr := c.debrid.Acquire(ctx, rec.Hash)
+			if aerr != nil {
+				return debrid.OffloadResult{}, "", aerr
+			}
+			c.debrid.Discard(acq)
+			acq = again
+			continue
+		}
+		if err != nil {
+			return debrid.OffloadResult{}, "", err
+		}
+		keep = true
+		c.afterEquivSwap(ctx, t, u, rec, acq.Item, file, newPath)
+		return res, rec.Title, nil
+	}
+}
+
+// equivTitleOf reads the film track or episodes behind a unit.
+func (c *Coordinator) equivTitleOf(ctx context.Context, u offloadUnit) (equivTitle, error) {
+	var t equivTitle
+	switch u.rows[0].Kind {
+	case debrid.RowMovie, debrid.RowVersion:
+		if c.movies == nil {
+			return t, debrid.ErrNotLocal
+		}
+		m, err := c.movies.Get(ctx, u.movieID)
+		if err != nil {
+			return t, err
+		}
+		versions, err := c.movies.VersionRows(ctx, m.ID)
+		if err != nil {
+			return t, err
+		}
+		for _, v := range versions {
+			if k, id := movieRow(m, v); k == u.rows[0].Kind && id == u.rows[0].ID {
+				t.movie, t.version = &m, v
+			}
+		}
+		if t.movie == nil || t.version.FilePath != u.path {
+			return t, debrid.ErrNotLocal
+		}
+		t.profile = c.effectiveProfile(ctx, t.version.QualityProfile, quality.MediaMovie)
+		t.origLang = movieOrigLanguage(m)
+		t.current = c.currentMovieFile(ctx, m, t.version)
+	case debrid.RowEpisode:
+		if c.series == nil {
+			return t, debrid.ErrNotLocal
+		}
+		s, err := c.series.Get(ctx, u.seriesID)
+		if err != nil {
+			return t, err
+		}
+		t.show = &s
+		var first *series.Episode
+		for _, sn := range s.Seasons {
+			for i := range sn.Episodes {
+				e := sn.Episodes[i]
+				if e.HasFile && e.FilePath == u.path {
+					t.refs = append(t.refs, series.EpisodeRef{Season: e.SeasonNumber, Episode: e.EpisodeNumber})
+					if first == nil {
+						first = &e
+					}
+				}
+			}
+		}
+		if first == nil {
+			return t, debrid.ErrNotLocal
+		}
+		t.profile = c.effectiveProfile(ctx, s.QualityProfile, quality.MediaSeries)
+		t.origLang = seriesOrigLanguage(s)
+		t.current = c.currentEpisodeFileOrName(ctx, s, *first)
+	default:
+		return t, debrid.ErrBadLink
+	}
+	return t, nil
+}
+
+// equivTarget finds the file in the added torrent and the library path an import of it
+// would use. For a film: the recorded file (else the torrent's film). For episodes: every
+// episode at the path must map to one and the same file of the pack.
+func (c *Coordinator) equivTarget(ctx context.Context, t equivTitle, rec debrid.EquivalentRecord, files []debrid.File) (file debrid.File, newPath, source string, err error) {
+	if t.movie != nil {
+		f, ok := debrid.File{}, false
+		if rec.FileName != "" {
+			f, ok = sameFile(files, debrid.File{Name: rec.FileName, Size: rec.FileSize})
+		}
+		if !ok {
+			f, ok = movieVideo(files)
+		}
+		if !ok {
+			return file, "", "", fmt.Errorf("%w: no video in the torrent", ErrEquivNoFile)
+		}
+		_, target, err := c.movies.ImportTarget(ctx, t.movie.ID, t.version.ID, f.Name)
+		if err != nil {
+			return file, "", "", err
+		}
+		return f, target, rec.Title, nil
+	}
+	s := *t.show
+	mapped := c.packEpisodes(ctx, s, rec.Title, files)
+	var f debrid.File
+	for i, r := range t.refs {
+		got, ok := mapped[[2]int{r.Season, r.Episode}]
+		if !ok {
+			return file, "", "", fmt.Errorf("%w: the season pack has no file for S%02dE%02d", ErrEquivNoFile, r.Season, r.Episode)
+		}
+		if i > 0 && got.ID != f.ID {
+			return file, "", "", fmt.Errorf("%w: the pack splits S%02dE%02d's file", ErrEquivNoFile, r.Season, r.Episode)
+		}
+		f = got
+	}
+	// Episodes the pack file holds must all be the ones recorded at this path, or the swap
+	// would leave a sibling on a file it doesn't record.
+	for k, g := range mapped {
+		if g.ID != f.ID {
+			continue
+		}
+		in := false
+		for _, r := range t.refs {
+			in = in || (r.Season == k[0] && r.Episode == k[1])
+		}
+		if !in {
+			return file, "", "", fmt.Errorf("%w (the pack's file also holds S%02dE%02d)", debrid.ErrSharedFile, k[0], k[1])
+		}
+	}
+	source = episodeSource(f.Name, rec.Title)
+	imp, folder, err := c.seriesImportPlacement(ctx, s)
+	if err != nil {
+		return file, "", "", err
+	}
+	first := t.refs[0]
+	rel := inheritQuality(parser.Parse(filepath.Base(filepath.FromSlash(f.Name))), parser.Parse(rec.Title))
+	target, err := imp.EpisodeImportTarget(folder, s.Title, s.Year, first.Season, first.Episode, rel, filepath.Ext(f.Name))
+	if err != nil {
+		return file, "", "", err
+	}
+	return f, target, source, nil
+}
+
+// equivCheck probes the local file and TorBox's copy (the link at a temp name) and answers
+// each row's new record: what an import of the release writes.
+func (c *Coordinator) equivCheck(ctx context.Context, t equivTitle, u offloadUnit, rec debrid.EquivalentRecord, file debrid.File, source, newPath, local, link string) ([]debrid.RowValues, error) {
+	a, err := c.debrid.ProbeLayout(ctx, local)
+	if err != nil {
+		return nil, fmt.Errorf("%w: the local file can't be read (%v)", debrid.ErrProbe, err)
+	}
+	b, err := c.debrid.ProbeLayout(ctx, link)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", debrid.ErrProbe, err)
+	}
+	if !a.HasVideo() {
+		return nil, fmt.Errorf("%w: the local file has no video stream", debrid.ErrProbe)
+	}
+	if err := debrid.SameContent(a, b); err != nil {
+		return nil, err
+	}
+	if why := c.quality.SwapAudioFits(ctx, t.profile, t.origLang, a.AudioLangs, b.AudioLangs); why != "" {
+		return nil, fmt.Errorf("%w: %s", ErrEquivWorse, why)
+	}
+	var out []debrid.RowValues
+	for _, r := range u.rows {
+		cols := map[string]any{
+			"source_release": source, "converted_from_release": "", "converted_from_size": int64(0), "upgrade_hold": int64(0),
+		}
+		switch r.Kind {
+		case debrid.RowMovie, debrid.RowVersion:
+			media := ""
+			if c.movies != nil {
+				media, _ = c.movies.MediaJSONFor(link, newPath)
+			}
+			cols["media_json"] = media
+			if r.Kind == debrid.RowMovie {
+				cols["file_missing_since"] = nil
+			} else {
+				cols["size_bytes"] = file.Size
+			}
+		case debrid.RowEpisode:
+			cols["size_bytes"] = file.Size
+		}
+		out = append(out, debrid.RowValues{Row: r, Cols: cols})
+	}
+	return out, nil
+}
+
+// afterEquivSwap is the bookkeeping of a finished swap, as an import of the release does
+// it: the imports row (so the exact check finds the torrent), the history line, and the
+// outbox row that tells Plex and Jellyfin (and Subtitles) about the file.
+func (c *Coordinator) afterEquivSwap(ctx context.Context, t equivTitle, u offloadUnit, rec debrid.EquivalentRecord, it debrid.Item, f debrid.File, newPath string) {
+	line := fmt.Sprintf("%s, release %s)", strings.TrimSuffix(DeletedLocally, ")"), rec.Title)
+	if t.movie != nil {
+		vid := t.version.ID
+		if t.version.IsDefault {
+			vid = 0
+		}
+		c.recordDebridImport(ctx, library.ImportRecord{Hash: rec.Hash, TargetPath: newPath, Title: t.movie.Title, Year: t.movie.Year,
+			SizeBytes: f.Size, ReleaseName: rec.Title, MovieID: t.movie.ID, VersionID: vid}, it, f)
+		c.movies.AddEvent(ctx, t.movie.ID, "deleted_locally", line+": "+filepath.Base(u.path))
+		c.enqueue(ctx, outbox.TopicMovieImported, outbox.MovieImported{MovieID: t.movie.ID, VersionID: vid, Path: newPath, Upgrade: true}, "")
+		return
+	}
+	c.recordDebridImport(ctx, library.ImportRecord{Hash: rec.Hash, TargetPath: newPath, Title: t.show.Title, Year: t.show.Year,
+		SizeBytes: f.Size, ReleaseName: rec.Title}, it, f)
+	c.series.AddEvent(ctx, t.show.ID, "file.deleted_locally", u.result.Label+" "+lowerFirst(line))
+	c.seriesImported(ctx, t.show.ID, t.refs)
+}

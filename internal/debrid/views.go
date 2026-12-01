@@ -106,6 +106,10 @@ type FileCache struct {
 	// BringingBack: an admin asked for it on local disk again (Phase 4); its link stays
 	// until the local file is imported.
 	BringingBack bool `json:"bringing_back,omitempty"`
+	// Other is the other release TorBox has cached for an equivalent file: what Delete
+	// (Locally) would swap it for.
+	Other *EquivalentRelease `json:"other,omitempty"`
+	rowID int64
 }
 
 // TitleFiles is a title page's indicator.
@@ -134,6 +138,10 @@ func (s *Service) MovieFiles(ctx context.Context, movieID int64) (TitleFiles, er
 		return out, err
 	}
 	if hasFile == 1 {
+		f.rowID = movieID
+		if f.State == CacheEquivalent {
+			f.Other = s.equivalentsOf(ctx, RowMovie, []int64{movieID})[movieID]
+		}
 		out.Files = append(out.Files, f)
 	}
 	out.KeepLocal = s.KeepLocal(ctx, MediaMovie, movieID)
@@ -149,9 +157,34 @@ func (s *Service) MovieFiles(ctx context.Context, movieID int64) (TitleFiles, er
 		if err := rows.Scan(&v.VersionID, &v.Label, &v.State, &v.CheckedAt, &v.SizeBytes, &v.Served, &v.BringingBack); err != nil {
 			return out, err
 		}
+		v.rowID = v.VersionID
 		out.Files = append(out.Files, v)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return out, err
+	}
+	rows.Close()
+	s.attachOthers(ctx, out.Files, RowVersion, func(f FileCache) bool { return f.VersionID != 0 })
+	return out, nil
+}
+
+// attachOthers fills in the other release recorded for each equivalent file of kind.
+func (s *Service) attachOthers(ctx context.Context, files []FileCache, kind RowKind, mine func(FileCache) bool) {
+	var ids []int64
+	for _, f := range files {
+		if f.State == CacheEquivalent && mine(f) {
+			ids = append(ids, f.rowID)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	got := s.equivalentsOf(ctx, kind, ids)
+	for i, f := range files {
+		if f.State == CacheEquivalent && mine(f) {
+			files[i].Other = got[f.rowID]
+		}
+	}
 }
 
 // SeriesFiles is one series' episodes with files.
@@ -167,7 +200,7 @@ func (s *Service) SeriesFiles(ctx context.Context, seriesID int64) (TitleFiles, 
 		return out, err
 	}
 	out.KeepLocal = s.KeepLocal(ctx, MediaSeries, seriesID)
-	rows, err := s.DB.QueryContext(ctx, `SELECT season_number, episode_number, cache_state, cache_checked_at, size_bytes, source = 'debrid',
+	rows, err := s.DB.QueryContext(ctx, `SELECT id, season_number, episode_number, cache_state, cache_checked_at, size_bytes, source = 'debrid',
 		source = 'debrid' AND EXISTS (SELECT 1 FROM debrid_bring_back b WHERE b.kind = 'episode' AND b.row_id = episodes.id)
 		FROM episodes WHERE series_id = ? AND has_file = 1 AND file_path != '' ORDER BY season_number, episode_number`, seriesID)
 	if err != nil {
@@ -176,12 +209,17 @@ func (s *Service) SeriesFiles(ctx context.Context, seriesID int64) (TitleFiles, 
 	defer rows.Close()
 	for rows.Next() {
 		var e FileCache
-		if err := rows.Scan(&e.Season, &e.Episode, &e.State, &e.CheckedAt, &e.SizeBytes, &e.Served, &e.BringingBack); err != nil {
+		if err := rows.Scan(&e.rowID, &e.Season, &e.Episode, &e.State, &e.CheckedAt, &e.SizeBytes, &e.Served, &e.BringingBack); err != nil {
 			return out, err
 		}
 		out.Files = append(out.Files, e)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return out, err
+	}
+	rows.Close()
+	s.attachOthers(ctx, out.Files, RowEpisode, func(FileCache) bool { return true })
+	return out, nil
 }
 
 // CheckMovie checks one film now (exact hashes, then equivalents) and returns its files'
@@ -193,7 +231,7 @@ func (s *Service) CheckMovie(ctx context.Context, movieID int64) (TitleFiles, er
 	if _, err := s.Sweep(ctx, Scope{MovieID: movieID}); err != nil {
 		return TitleFiles{}, err
 	}
-	s.findEquivalents(ctx, MediaMovie, movieID)
+	s.checkEquivalents(ctx, EquivalentQuery{Media: MediaMovie, ID: movieID})
 	return s.MovieFiles(ctx, movieID)
 }
 
@@ -206,6 +244,24 @@ func (s *Service) CheckSeries(ctx context.Context, seriesID int64) (TitleFiles, 
 	if _, err := s.Sweep(ctx, Scope{SeriesID: seriesID}); err != nil {
 		return TitleFiles{}, err
 	}
-	s.findEquivalents(ctx, MediaSeries, seriesID)
+	s.checkEquivalents(ctx, EquivalentQuery{Media: MediaSeries, ID: seriesID, Season: -1})
 	return s.SeriesFiles(ctx, seriesID)
+}
+
+// checkEquivalents is a title check's search for other cached releases. It counts as the
+// library search's look at the title's films or seasons, so that doesn't search them
+// again soon. One search at a time with the library search.
+func (s *Service) checkEquivalents(ctx context.Context, q EquivalentQuery) {
+	if s.equivalentFinder() == nil {
+		return
+	}
+	if !s.equiv.wait(ctx) {
+		return
+	}
+	defer s.equiv.release()
+	_, _, err := s.findEquivalents(ctx, q)
+	if err != nil && ctx.Err() != nil {
+		return
+	}
+	s.noteTitleSearched(context.WithoutCancel(ctx), q, err)
 }
