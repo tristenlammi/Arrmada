@@ -251,9 +251,9 @@ func equivFailures(t *testing.T, moved bool) {
 				}
 			})
 		},
-		"panic after the swap": panicAt("swapped"),
-		"panic after placing": panicAt("placed"),
-		"panic after the record": panicAt("recorded"),
+		"panic after the swap":      panicAt("swapped"),
+		"panic after placing":       panicAt("placed"),
+		"panic after the record":    panicAt("recorded"),
 		"panic after setting aside": panicAt("aside"),
 		"recycle bin refuses": func(e *equivFixture, r *OffloadRequest) func() {
 			r.Remove = func(aside, orig string) error {

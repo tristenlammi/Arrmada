@@ -150,6 +150,12 @@ Phase 5: keeper
 - [ ] AirLock pinning: not built (no API for it is known; see Still open).
 - [x] Turning off: bring-back-local / drop flows with progress.
 
+Equivalents (2026-12-01, the owner's request)
+- [x] Paced library search for other cached releases (films and seasons not exact, biggest first, 30 an hour by default, 14 days between searches), with progress and the pace on the card.
+- [x] The chosen release remembered per file (migration 0359).
+- [x] Delete (Locally) on equivalents: the quality gate, the re-check, ffprobe of the link, the release's library name and record, a swap to a new path with the journal and recovery extended to two paths.
+- [x] Badges and the confirmation tell the same file from another release.
+
 Verification
 - [ ] End to end against a real TorBox account with Big Buck Bunny / Sintel (legal test media) plus a synthetic library: request → cached link → play in Plex and Jellyfin; Delete (Locally) → play; delete the item in TorBox → keeper restores; switch off both ways; Arrmada stopped → steady-state links still play.
 

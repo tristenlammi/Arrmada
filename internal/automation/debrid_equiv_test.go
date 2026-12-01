@@ -358,7 +358,7 @@ func TestDeleteSeasonLocallyOntoAnotherRelease(t *testing.T) {
 		}
 	}
 	var hist int
-	_ = r.c.db.QueryRow(`SELECT COUNT(*) FROM series_events WHERE series_id = ? AND detail LIKE '%deleted locally (now from TorBox, release ` + lightsPack + `)%'`, s.ID).Scan(&hist)
+	_ = r.c.db.QueryRow(`SELECT COUNT(*) FROM series_events WHERE series_id = ? AND detail LIKE '%deleted locally (now from TorBox, release `+lightsPack+`)%'`, s.ID).Scan(&hist)
 	if hist != 2 {
 		t.Errorf("%d history lines", hist)
 	}

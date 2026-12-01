@@ -862,4 +862,3 @@ func (c *Coordinator) undoSeasonRows(ctx context.Context, target string, failed,
 		c.debrid.Unlink(ctx, u)
 	}
 }
-

@@ -10,7 +10,9 @@ import (
 // profile takes, at no lower resolution, adding nothing avoided, and ranked no lower than
 // the file. In both rankings.
 func TestSwapAcceptable(t *testing.T) {
-	file := func(rel string) CurrentFile { return CurrentFile{Release: rel, SizeGB: 10, RuntimeMin: 120, OrigLanguage: "en"} }
+	file := func(rel string) CurrentFile {
+		return CurrentFile{Release: rel, SizeGB: 10, RuntimeMin: 120, OrigLanguage: "en"}
+	}
 	cases := []struct {
 		name string
 		cur  CurrentFile
