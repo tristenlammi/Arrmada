@@ -334,6 +334,10 @@ type seriesGrabber struct {
 	// recorded as grabbed for that special.
 	scopeOf map[string]GrabScope
 
+	// eligible is every release that meets the profile, best first: what TorBox may serve
+	// instead of the plan's pick (debrid.go). nil offers only the pick.
+	eligible []string
+
 	grabbed map[string]bool // by download URL
 	// grabbedGB tracks what this pass has already committed, so a series with many missing
 	// seasons can't queue past the free space by checking each pack against the same
@@ -347,6 +351,17 @@ type seriesGrabber struct {
 func (c *Coordinator) newSeriesGrabber(s series.Series, profile string, byName map[string]indexer.Release, pending map[string]bool, manual bool, scope GrabScope) *seriesGrabber {
 	return &seriesGrabber{c: c, s: s, profile: profile, byName: byName, pending: pending,
 		manual: manual, scope: scope, grabbed: map[string]bool{}}
+}
+
+// alternatives is the releases that meet the profile, best first.
+func (g *seriesGrabber) alternatives() []indexer.Release {
+	out := make([]indexer.Release, 0, len(g.eligible))
+	for _, name := range g.eligible {
+		if rel, ok := g.byName[name]; ok {
+			out = append(out, rel)
+		}
+	}
+	return out
 }
 
 // try grabs one release and returns whether it is now in flight — freshly grabbed, a
@@ -370,6 +385,16 @@ func (g *seriesGrabber) try(ctx context.Context, name, label string) bool {
 		notesFrom(ctx).mark(rel.Title, DropPending)
 		g.pendingHits++
 		return true
+	}
+	// TorBox first for a season-level release, when it's On and has one the profile allows
+	// cached (debrid.go). A grab on the user's say-so downloads as always.
+	if !g.manual {
+		if took, ok := c.debridSeason(ctx, s, g.profile, rel, g.alternatives(), false); ok {
+			g.grabbed[rel.DownloadURL] = true
+			g.n++
+			g.titles = append(g.titles, took.Title)
+			return true
+		}
 	}
 	// Space guard — the movie path has had this; TV (where packs are far bigger) did not.
 	if !c.diskOKFor(ctx, rel.Indexer, g.grabbedGB+rel.SizeGB()) {

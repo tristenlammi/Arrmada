@@ -2,11 +2,14 @@ package subtitles
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/tristenlammi/arrmada/internal/debrid/debridpath"
 )
 
 // jobAudio is one job's decoded audio. Reading a remux's soundtrack off a spinning disk
@@ -37,9 +40,16 @@ type trackResult struct {
 }
 
 // newJobAudio prepares (but doesn't extract) a job's audio.
+// errDebridAudio is the audio of a file served from TorBox, which is never read.
+var errDebridAudio = errors.New("served from TorBox: its audio isn't read")
+
 func (s *Service) newJobAudio(video string, mi *mediaInfo) *jobAudio {
 	ex := s.extractAudio
-	if ex == nil {
+	if debridpath.IsDebrid(video) {
+		// A file served from TorBox: its audio is never read (that's the whole file over the
+		// network). A sync check then can't run, as when the audio can't be decoded.
+		ex = func(context.Context, string, int, string) error { return errDebridAudio }
+	} else if ex == nil {
 		ffmpeg := s.ffmpeg
 		ex = func(ctx context.Context, video string, stream int, dst string) error {
 			return extractWAV(ctx, ffmpeg, video, stream, dst)

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Navigate, useLocation, useNavigate, useParams } from "react-router-dom";
+import { DebridPolicySelect } from "../components/DebridPolicy";
 import { PageHeader } from "../components/PageHeader";
 import { IndexerIssues, emptyReleasesMessage } from "../components/IndexerIssues";
 import { useTabParam } from "../lib/useTabParam";
@@ -572,6 +573,7 @@ function ProfileCard({ info, media, counts, others, onEdit, onDuplicate, onChang
           {counts.files > 0 && <div className="min-w-[180px] flex-1"><FitBar counts={counts} /></div>}
         </div>
       )}
+      {counts && <DebridPolicySelect profile={info.key} className="mt-2.5 border-t pt-2.5" />}
     </div>
   );
 }
@@ -780,6 +782,8 @@ function VideoBuilder({ formats, unwanted, initial, onCancel, onSaved }: { forma
             <Collapsible n={4} title="Upgrades" summary={upgradesSummary(sp)}>
               <UpgradesEditor sp={sp} patch={patch} />
             </Collapsible>
+
+            {sp.id > 0 && <DebridPolicySelect profile={`custom:${sp.id}`} className="rounded-xl px-4 py-3" />}
 
             <Collapsible title="Advanced" summary={advancedSummary(sp, otherFormats)}>
               <AdvancedPanel sp={sp} patch={patch} otherFormats={otherFormats} />

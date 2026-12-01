@@ -7,6 +7,8 @@ DELETE /api/v1/books/{id}/audio-versions/{vid} staff -
 DELETE /api/v1/books/{id}/audio-versions/{vid}/file staff -
 DELETE /api/v1/books/{id}/file staff -
 DELETE /api/v1/convert/requests staff -
+DELETE /api/v1/debrid/cleanup/{torrent} admin -
+DELETE /api/v1/debrid/key admin -
 DELETE /api/v1/downloadclients/{id} staff -
 DELETE /api/v1/indexers/{id} staff -
 DELETE /api/v1/insights/import/runs/{id}/rows admin -
@@ -115,6 +117,13 @@ GET /api/v1/convert/skips staff -
 GET /api/v1/convert/stats staff -
 GET /api/v1/convert/status staff -
 GET /api/v1/dashboard staff -
+GET /api/v1/debrid admin -
+GET /api/v1/debrid/mount admin -
+GET /api/v1/debrid/movies staff -
+GET /api/v1/debrid/movies/{id} staff -
+GET /api/v1/debrid/policies admin -
+GET /api/v1/debrid/series staff -
+GET /api/v1/debrid/series/{id} staff -
 GET /api/v1/discover user ext key
 GET /api/v1/discover/because user ext key
 GET /api/v1/discover/browse user ext key
@@ -329,6 +338,7 @@ GET /api/v1/users/{id}/plex/merge admin -
 GET /api/v1/wanted staff -
 GET /api/v1/widget/homepage public -
 GET /api/v1/ws user -
+GET /dav/debrid/ public -
 GET /opds public ext
 GET /opds/ public ext
 GET /opds/all public ext
@@ -343,6 +353,7 @@ GET /opds/opensearch.xml public ext
 GET /opds/search public ext
 GET /opds/series public ext
 GET /opds/series/{id} public ext
+OPTIONS /dav/debrid/ public -
 POST /api/v1/apikeys/{id}/test admin -
 POST /api/v1/audioserver/import admin -
 POST /api/v1/audioserver/import/apply admin -
@@ -389,6 +400,16 @@ POST /api/v1/convert/reindex staff -
 POST /api/v1/convert/requests staff -
 POST /api/v1/convert/series/{series} staff -
 POST /api/v1/convert/skips/clear staff -
+POST /api/v1/debrid/movies/{id}/bring-back admin -
+POST /api/v1/debrid/movies/{id}/check staff -
+POST /api/v1/debrid/movies/{id}/delete-local admin -
+POST /api/v1/debrid/series/{id}/bring-back admin -
+POST /api/v1/debrid/series/{id}/check staff -
+POST /api/v1/debrid/series/{id}/delete-local admin -
+POST /api/v1/debrid/sweep admin -
+POST /api/v1/debrid/test admin -
+POST /api/v1/debrid/turn-off admin -
+POST /api/v1/debrid/unfinished-deletes/forget admin -
 POST /api/v1/downloadclients staff -
 POST /api/v1/downloadclients/restore-bundled staff -
 POST /api/v1/downloadclients/{id}/categories staff -
@@ -570,6 +591,7 @@ POST /api/v1/users/{id}/merge admin -
 POST /api/v1/users/{id}/plex/merge admin -
 POST /api/v1/users/{id}/sessions/revoke admin -
 POST /api/v1/wanted/{kind}/{id}/search staff -
+PROPFIND /dav/debrid/ public -
 PUT /api/v1/apikeys/{id} admin -
 PUT /api/v1/audioserver admin -
 PUT /api/v1/audioserver/users/{id} admin -
@@ -583,6 +605,12 @@ PUT /api/v1/books/{id}/monitor staff -
 PUT /api/v1/books/{id}/profile staff -
 PUT /api/v1/convert/exclusions staff -
 PUT /api/v1/convert/settings staff -
+PUT /api/v1/debrid admin -
+PUT /api/v1/debrid/key admin -
+PUT /api/v1/debrid/mount admin -
+PUT /api/v1/debrid/movies/{id}/keep-local staff -
+PUT /api/v1/debrid/policies admin -
+PUT /api/v1/debrid/series/{id}/keep-local staff -
 PUT /api/v1/downloadclients/{id} staff -
 PUT /api/v1/downloadclients/{id}/settings staff -
 PUT /api/v1/indexers/prowlarr staff -

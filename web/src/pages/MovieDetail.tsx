@@ -2,6 +2,8 @@ import { Suspense, lazy, useCallback, useEffect, useId, useRef, useState, type R
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { PageHeader } from "../components/PageHeader";
 import { CastRow } from "../components/CastRow";
+import { DebridPanel } from "../components/DebridPanel";
+import { TorBoxTrackButtons } from "../components/TorBoxActions";
 import { releaseFacts, shownOverview, shownTitle } from "../lib/displayTitle";
 import { formatReleaseDay } from "../lib/format";
 import { availabilityWait } from "../lib/movieAvailability";
@@ -236,6 +238,7 @@ export function MovieDetail() {
       <Page className="pb-10">
         {movie.download && <DownloadBar dl={movie.download} />}
         <VersionsArea movie={movie} onChange={load} flash={say} />
+        <DebridPanel kind="movie" id={movie.id} />
         <CastRow cast={movie.extra?.cast} />
         <BlocklistPanel movieId={movie.id} refreshKey={`${movie.has_file}:${activity}`} />
         <HistoryPanel movieId={movie.id} refreshKey={`${movie.has_file}:${activity}`} />
@@ -423,6 +426,7 @@ function VersionCard({ movie, version, onChange, onCleared, flash, profileName }
         {!version.is_default && <button onClick={() => setPanel("edit")} disabled={busy} className={small} style={ghost}>Edit</button>}
         {f && !missing && <button onClick={() => setPanel("smaller")} disabled={busy} className={small} style={ghost} title="Search your indexers for a smaller release of this file that keeps what it has">Find a smaller release</button>}
         {f && <button onClick={() => setConfirm("file")} disabled={busy} className={small} style={missing ? ghost : { border: "1px solid var(--reject)", color: "var(--reject-text)" }}>{missing ? "Clear record" : "Delete file"}</button>}
+        {f && <TorBoxTrackButtons movieId={movieId} versionId={version.is_default ? 0 : version.id} onChanged={onChange} />}
         {!version.is_default && <button onClick={() => setConfirm("version")} disabled={busy} className="rounded-lg px-2.5 py-1 text-xs" style={{ color: "var(--ink-faint)" }}>Remove version</button>}
       </div>
       {panel === "search" && (
@@ -1357,6 +1361,7 @@ function FilePanel({ file, movieId, title, audio, onChange, onCleared }: { file:
         </div>
         <div className="flex flex-none flex-col items-end gap-1.5">
           <button onClick={() => setConfirming(true)} className="rounded-lg px-3 py-1.5 text-sm font-semibold" style={file.missing ? { border: "1px solid var(--line)", color: "var(--ink)" } : { border: "1px solid var(--reject)", color: "var(--reject-text)" }}>{file.missing ? "Clear record" : "Delete file"}</button>
+          <TorBoxTrackButtons movieId={movieId} versionId={0} onChanged={onChange} className="flex flex-wrap justify-end gap-1.5" />
           {!file.missing && (
             <button onClick={() => setSmaller(true)} title="Search your indexers for a smaller release of this film that keeps what this file has"
               className="rounded-lg px-2.5 py-1 text-xs font-semibold" style={{ border: "1px solid var(--line)", color: "var(--ink-dim)" }}>

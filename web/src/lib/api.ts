@@ -34,6 +34,8 @@ export interface Status {
   jellyfin_server_kind?: string;
   /** Whether TMDB browsing works (a key is set). Sent to signed-in callers only. */
   metadata_ready?: boolean;
+  /** Debrid (TorBox) while it's on or paused; absent when off. Staff only. */
+  debrid?: "on" | "paused";
 }
 
 export interface Health {
@@ -1094,6 +1096,8 @@ export interface DashboardData {
   activity: ActivityEvent[];
   listening?: NowListening[];
   audio_off?: boolean;
+  /** What's served from TorBox (debrid): no local space. Absent while debrid is off. */
+  debrid?: { files: number; bytes: number };
 }
 
 // NowListening is one live audiobook session. Others' sessions say who, on what and for
@@ -1759,6 +1763,8 @@ export interface MediaRequest {
   relation?: "owner" | "subscriber";
   /** Staff only: the library item it became (movie, series or book id). */
   library_id?: number;
+  /** Staff only, while TorBox is on or paused: a file it became is served from TorBox. */
+  from_torbox?: boolean;
   /** Staff only, on GET /requests/{id}: who else follows it. */
   followers?: { name: string }[];
   /** What staff told the requester when declining; a re-request keeps the previous one. */

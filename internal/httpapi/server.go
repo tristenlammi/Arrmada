@@ -22,6 +22,7 @@ import (
 	"github.com/tristenlammi/arrmada/internal/config"
 	"github.com/tristenlammi/arrmada/internal/connstatus"
 	"github.com/tristenlammi/arrmada/internal/convert"
+	"github.com/tristenlammi/arrmada/internal/debrid"
 	"github.com/tristenlammi/arrmada/internal/download"
 	"github.com/tristenlammi/arrmada/internal/eventbus"
 	"github.com/tristenlammi/arrmada/internal/flaresolverr"
@@ -161,6 +162,12 @@ type Deps struct {
 	// JellyfinScan tells Jellyfin which folder changed (its own switch and path mappings).
 	// nil = the scan routes answer 503.
 	JellyfinScan *plexscan.Scanner
+	// Debrid is TorBox as a second source (docs/roadmap/DEBRID.md); off unless an admin
+	// turns it on. nil = its card says it isn't available and its routes answer 503/404.
+	Debrid *debrid.Service
+	// DebridDAV is Arrmada's read-only WebDAV of linked TorBox files (internal/debrid/dav),
+	// what rclone mounts at /mnt/debrid/arrmada. It answers 404 while debrid is Off.
+	DebridDAV http.Handler
 	// MediaServers is every media server (Plex, then Jellyfin) for features that work
 	// with whichever is connected. nil = none.
 	MediaServers *mediaserver.Registry
@@ -832,6 +839,8 @@ func (a *api) registerRoutes(mux *router) {
 	mux.HandleFunc("POST /api/v1/jellyfin/scan/test", a.requireRole(auth.RoleManager, a.handleJellyfinScanTest))
 	// Watch monitoring on Jellyfin: a switch and an interval, a manager's like Plex's.
 	mux.HandleFunc("PUT /api/v1/jellyfin/monitoring", a.requireRole(auth.RoleManager, a.handleJellyfinMonitoring))
+	// Debrid (TorBox): the switch, its key and the cache indicator (debrid.go).
+	a.registerDebridRoutes(mux)
 	// Every /insights read takes ?server=plex|jellyfin (both when absent); servers lists them.
 	mux.HandleFunc("GET /api/v1/insights/servers", a.requireRole(auth.RoleManager, a.handleInsightsServers))
 	mux.HandleFunc("GET /api/v1/insights/activity", a.requireRole(auth.RoleManager, a.handleInsightsActivity))
@@ -1179,6 +1188,13 @@ func (a *api) handleStatus(w http.ResponseWriter, r *http.Request) {
 	// uses it to show one role-aware "not set up" message instead of a failing row per feed.
 	if authed {
 		out["metadata_ready"] = a.metadataReady()
+	}
+	// Debrid's switch, for staff only and only while it's On or Paused: Off leaves the
+	// payload exactly as it was before debrid existed, and the UI hides everything.
+	if u, ok := userFrom(r); ok && u != nil && u.Role.AtLeast(auth.RoleManager) {
+		if st := a.debridState(r.Context()); st.Active() {
+			out["debrid"] = string(st)
+		}
 	}
 	a.writeJSON(w, http.StatusOK, out)
 }

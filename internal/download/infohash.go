@@ -111,22 +111,33 @@ func bencodeString(b []byte, p int) (string, int, error) {
 		return "", 0, errors.New("malformed bencoded string")
 	}
 	n, err := strconv.Atoi(string(b[p:colon]))
-	if err != nil || n < 0 || colon+1+n > len(b) {
+	// n is compared with what's left, never added to an offset first: a huge length
+	// ("9223372036854775807:") would overflow the sum and slip past the check.
+	if err != nil || n < 0 || n > len(b)-(colon+1) {
 		return "", 0, errors.New("bad string length")
 	}
 	return string(b[colon+1 : colon+1+n]), colon + 1 + n, nil
 }
 
+// maxBencodeDepth bounds how deeply lists and dictionaries may nest: a real .torrent nests
+// a handful of levels, and a hostile one mustn't recurse without end.
+const maxBencodeDepth = 64
+
 // bencodeSkip returns the offset just past the value starting at p.
-func bencodeSkip(b []byte, p int) (int, error) {
+func bencodeSkip(b []byte, p int) (int, error) { return bencodeSkipDepth(b, p, 0) }
+
+func bencodeSkipDepth(b []byte, p, depth int) (int, error) {
 	if p >= len(b) {
 		return 0, errors.New("truncated")
 	}
 	switch c := b[p]; {
 	case c == 'd', c == 'l':
+		if depth >= maxBencodeDepth {
+			return 0, errors.New("bencoded value nested too deeply")
+		}
 		p++
 		for p < len(b) && b[p] != 'e' {
-			next, err := bencodeSkip(b, p)
+			next, err := bencodeSkipDepth(b, p, depth+1)
 			if err != nil {
 				return 0, err
 			}

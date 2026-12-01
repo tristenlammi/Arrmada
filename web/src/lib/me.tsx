@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useState, type React
 import { api, ApiError, SIGNED_OUT_EVENT, type AuthUser } from "./api";
 import { rememberNext } from "./session";
 import { setJellyfinSlotKind } from "../components/brand/servers";
+import type { DebridState } from "./debridApi";
 
 interface MeState {
   user: AuthUser | null;
@@ -23,9 +24,13 @@ interface MeState {
   // message instead of failing feed by feed; saving the key flips it back without a reload.
   metadataReady: boolean;
   setMetadataReady: (v: boolean) => void;
+  // Debrid (TorBox): "off" unless /status says on or paused (staff only). Off hides every
+  // debrid badge, filter and panel; the Settings card flips it without a reload.
+  debrid: DebridState;
+  setDebrid: (v: DebridState) => void;
 }
 
-const MeContext = createContext<MeState>({ user: null, loading: true, signedOut: false, external: false, booksEnabled: true, setBooksEnabled: () => {}, musicEnabled: false, setMusicEnabled: () => {}, unreachable: false, retry: async () => false, metadataReady: true, setMetadataReady: () => {} });
+const MeContext = createContext<MeState>({ user: null, loading: true, signedOut: false, external: false, booksEnabled: true, setBooksEnabled: () => {}, musicEnabled: false, setMusicEnabled: () => {}, unreachable: false, retry: async () => false, metadataReady: true, setMetadataReady: () => {}, debrid: "off", setDebrid: () => {} });
 
 // MeProvider fetches the current user and module toggles once at boot so the whole app can
 // branch on role (staff get the full console; requesters get the requester shell) and
@@ -41,6 +46,7 @@ export function MeProvider({ children }: { children: ReactNode }) {
   // failed /status) never hides working pages behind a "not set up" message.
   const [metadataReady, setMetadataReady] = useState(true);
   const [unreachable, setUnreachable] = useState(false);
+  const [debrid, setDebrid] = useState<DebridState>("off");
   const boot = useCallback(async (): Promise<boolean> => {
     const [me, status] = await Promise.allSettled([api.me(), api.status()]);
     if (bootUnreachable(me, status)) {
@@ -54,6 +60,7 @@ export function MeProvider({ children }: { children: ReactNode }) {
       setBooksEnabled(status.value.books_enabled);
       setMusicEnabled(status.value.music_enabled);
       setMetadataReady(status.value.metadata_ready ?? true);
+      setDebrid(status.value.debrid === "on" || status.value.debrid === "paused" ? status.value.debrid : "off");
       // An Emby server in the Jellyfin slot is named and drawn as Emby everywhere.
       setJellyfinSlotKind(status.value.jellyfin_server_kind);
     }
@@ -77,7 +84,7 @@ export function MeProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     void boot();
   }, [boot]);
-  return <MeContext.Provider value={{ user, loading, signedOut, external, booksEnabled, setBooksEnabled, musicEnabled, setMusicEnabled, unreachable, retry: boot, metadataReady, setMetadataReady }}>{children}</MeContext.Provider>;
+  return <MeContext.Provider value={{ user, loading, signedOut, external, booksEnabled, setBooksEnabled, musicEnabled, setMusicEnabled, unreachable, retry: boot, metadataReady, setMetadataReady, debrid, setDebrid }}>{children}</MeContext.Provider>;
 }
 
 // bootUnreachable decides between "show Login" and "Can't reach Arrmada". A 401 or

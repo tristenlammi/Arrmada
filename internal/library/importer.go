@@ -23,6 +23,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/tristenlammi/arrmada/internal/debrid/debridpath"
 	"github.com/tristenlammi/arrmada/internal/extract"
 	"github.com/tristenlammi/arrmada/internal/langs"
 	"github.com/tristenlammi/arrmada/internal/parser"
@@ -1237,7 +1238,10 @@ func FindVideosCtx(ctx context.Context, contentPath string, maxResults, maxVisit
 		if d.IsDir() || !isVideo(p) {
 			return nil
 		}
-		fi, e := entryInfo(d)
+		fi, e := statEntry(p, d)
+		if errors.Is(e, debridpath.ErrMissing) {
+			return nil // TorBox's file, out of reach right now: not found, not gone either
+		}
 		if e != nil {
 			unread = firstUnreadable(unread, e)
 			return nil
@@ -1274,6 +1278,17 @@ var ErrChanged = fmt.Errorf("%w: it changed while it was read", ErrPartlyUnreada
 
 // entryInfo stats a walked entry (a test makes one vanish between listing and stat).
 var entryInfo = func(d fs.DirEntry) (fs.FileInfo, error) { return d.Info() }
+
+// statEntry is entryInfo, except for a library symlink into a TorBox (debrid) mount: that
+// one is followed, so it reads as the film or episode it serves, not as a few-byte link
+// taken for a sample. One whose file can't be reached answers debridpath.ErrMissing. With
+// debrid off nothing is a debrid link, and it is entryInfo exactly.
+func statEntry(p string, d fs.DirEntry) (fs.FileInfo, error) {
+	if d.Type()&fs.ModeSymlink != 0 && debridpath.IsLink(p) {
+		return debridpath.Stat(p)
+	}
+	return entryInfo(d)
+}
 
 // StatEntriesWithForTest swaps how the walks stat what they listed, so another package's
 // test can make files vanish mid-walk; restore puts it back. Tests only.
@@ -1434,6 +1449,28 @@ func (im *Importer) ImportEpisodeAs(seriesFolder, seriesTitle string, year, seas
 		size = fi.Size()
 	}
 	return &EpisodeImport{Season: season, Episode: episode, Episodes: []int{episode}, SourcePath: videoPath, TargetPath: target, SizeBytes: size, Method: method}, true, nil
+}
+
+// EpisodeImportTarget is the library path an import would place an episode file at
+// (ImportEpisodeInto's and ImportEpisodeAs's naming, season folder chooser included), for
+// a file that isn't on disk to be read: a TorBox file a request links in its place
+// (Phase 3 of docs/roadmap/DEBRID.md). rel is the file's parsed name with the release's
+// quality filled in. It places nothing.
+func (im *Importer) EpisodeImportTarget(seriesFolder, seriesTitle string, year, season, episode int, rel parser.Release, ext string) (string, error) {
+	if season < 0 || episode <= 0 {
+		return "", fmt.Errorf("no episode to place S%02dE%02d at", season, episode)
+	}
+	if err := im.checkRoot(im.tvDir()); err != nil {
+		return "", err
+	}
+	target, err := im.importTarget(seriesFolder, seriesTitle, year, season, episode, rel, ext)
+	if err != nil {
+		return "", err
+	}
+	if err := insideRoot(target, im.tvDir()); err != nil {
+		return "", err
+	}
+	return target, nil
 }
 
 // EpisodeTargetIn is the canonical library path for an episode file, in an explicit series
@@ -2202,7 +2239,10 @@ func pickMediaFile(contentPath string, strict bool) (string, int64, error) {
 		if d.IsDir() || !isVideo(p) {
 			return nil
 		}
-		fi, e := entryInfo(d)
+		fi, e := statEntry(p, d)
+		if errors.Is(e, debridpath.ErrMissing) {
+			return nil // TorBox's file, out of reach right now: not found, not gone either
+		}
 		if e != nil {
 			unread = firstUnreadable(unread, e)
 			return nil
@@ -2229,7 +2269,10 @@ func pickMediaFile(contentPath string, strict bool) (string, int64, error) {
 }
 
 func isVideo(p string) bool {
-	return videoExts[strings.ToLower(filepath.Ext(p))]
+	// While TorBox is in use, never one of Arrmada's own temp names (a TorBox link being
+	// swapped, a local file set aside by Delete (Locally)): no scan, listing or import takes
+	// one for a video. Off, a stray one is an ordinary file again, as on main.
+	return videoExts[strings.ToLower(filepath.Ext(p))] && !(debridpath.Active() && debridpath.IsTempName(filepath.Base(p)))
 }
 
 // IsVideoFile reports whether p has a video file's extension.
@@ -2516,13 +2559,52 @@ var ErrReplacementRefused = errors.New("replacement refused: couldn't move the o
 // refused instead: overwriting it there was a permanent delete in disguise. Only a bin
 // that is deliberately off still overwrites, and that is logged.
 func (im *Importer) linkOrCopy(src, dst string) (string, error) {
+	if debridpath.IsDebrid(src) {
+		return "", fmt.Errorf("%s: %w", filepath.Base(src), debridpath.ErrSource)
+	}
+	// A debrid link at dst (a file served from TorBox, being replaced by a local one) is
+	// never read to compare: that would pull it over the network. Only the link goes, never
+	// to the bin (there's nothing local to keep), as a delete does.
+	if debridpath.IsLink(dst) {
+		// Under the path's lock from taking the link away to placing the file, so a repoint
+		// can't swap a link back over it. The link is only set aside: if the file can't be
+		// placed it's put back, and only once it is does TorBox hear the file is unused.
+		unlock := debridpath.Lock(dst)
+		d, err := debridpath.Detach(dst)
+		if err != nil {
+			unlock()
+			return "", fmt.Errorf("%w (%v)", ErrReplacementRefused, err)
+		}
+		if d != nil {
+			defer unlock()
+			how, err := linkOrCopyReport(src, dst, im.copyReport)
+			if err != nil {
+				if rerr := d.Restore(); rerr != nil {
+					im.log.Warn("couldn't put back the TorBox link after the import failed", "target", dst, "err", rerr)
+				}
+				return "", err
+			}
+			if derr := d.Done(); derr != nil {
+				im.log.Warn("couldn't remove the replaced TorBox link", "target", dst, "err", derr)
+			}
+			im.log.Info("replaced a file served from TorBox", "target", dst)
+			return how, nil
+		}
+		unlock() // the recycle below takes the path's lock itself
+		// A real file took the link's place meanwhile: it's a local file now, and goes the
+		// normal way below (compared, and binned before it's replaced).
+	}
 	if si, err := os.Stat(src); err == nil {
 		if di, err := os.Stat(dst); err == nil {
 			// Only the same bytes count as already imported. Matching size alone used to,
 			// so a different release of identical size was never placed while its name
 			// and quality were stamped onto the old file. A failed comparison counts as
 			// different: the old file goes to the bin first, so nothing is lost.
-			same, cerr := sameContent(src, dst, si, di)
+			var same bool
+			var cerr error
+			if !debridpath.IsLink(dst) { // never read a TorBox file over the network to compare
+				same, cerr = sameContent(src, dst, si, di)
+			}
 			if cerr != nil {
 				im.log.Warn("couldn't compare the import with the library file — treating them as different", "src", src, "target", dst, "err", cerr)
 			}
@@ -2559,6 +2641,11 @@ func linkOrCopy(src, dst string) (string, error) { return linkOrCopyReport(src, 
 
 // linkOrCopyReport is linkOrCopy whose copy, if it has to copy, reports to report.
 func linkOrCopyReport(src, dst string, report CopyReport) (string, error) {
+	// Never from TorBox (debrid): a hardlink of a link or a copy over the network. Off, this
+	// is never true.
+	if debridpath.IsDebrid(src) {
+		return "", fmt.Errorf("%s: %w", filepath.Base(src), debridpath.ErrSource)
+	}
 	// If the destination already holds this exact file (a prior hardlinked import),
 	// do NOTHING. Re-copying would truncate dst — and since dst shares the source's
 	// inode, that truncation zeroes the source torrent too (the 0-byte-both bug).
@@ -2610,6 +2697,9 @@ const (
 func sameContent(src, dst string, si, di os.FileInfo) (bool, error) {
 	if os.SameFile(si, di) {
 		return true, nil
+	}
+	if debridpath.IsDebrid(src) || debridpath.IsDebrid(dst) {
+		return false, nil // never read samples from TorBox's file over the network
 	}
 	size := si.Size()
 	if size == 0 || di.Size() != size || !si.Mode().IsRegular() || !di.Mode().IsRegular() {

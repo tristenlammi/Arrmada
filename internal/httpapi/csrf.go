@@ -48,7 +48,7 @@ func (rt *router) sameOrigin(g guard, h http.HandlerFunc) http.HandlerFunc {
 					a.writeError(w, http.StatusForbidden, "this request came from another site, so it was refused")
 					return
 				}
-				if !bodyTypeAllowed(r, g.upload) {
+				if !bodyTypeAllowed(r, g.upload) && !(g.webdav && davBody(r)) {
 					a.writeError(w, http.StatusUnsupportedMediaType, "send this request as JSON (Content-Type: application/json)")
 					return
 				}
@@ -124,4 +124,10 @@ func bodyTypeAllowed(r *http.Request, upload bool) bool {
 		return false
 	}
 	return mt == "application/json" || (upload && mt == "multipart/form-data")
+}
+
+// davBody reports whether a WebDAV request's body is XML (rclone's PROPFIND).
+func davBody(r *http.Request) bool {
+	mt, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	return err == nil && (mt == "application/xml" || mt == "text/xml")
 }

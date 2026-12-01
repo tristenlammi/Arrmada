@@ -21,6 +21,7 @@ import { Hero } from "./series/Hero";
 import { HeroActions, SearchingOffBanner } from "./series/HeroActions";
 import { AliasPanel } from "./series/panels";
 import { FilesTab } from "./series/FilesTab";
+import { DebridPanel } from "../components/DebridPanel";
 import { ActivityTab } from "./series/ActivityTab";
 import { NumberingTab, showNumberingTab } from "./series/NumberingTab";
 import { invalidate, useQuery } from "../lib/query";
@@ -178,6 +179,7 @@ export function SeriesDetail() {
             <div className="mt-4">
               <SeasonRail seasons={seasons} selected={current?.season_number} onSelect={pickSeason} />
               {current && <SeasonPanel key={current.season_number} series={s} season={current} fits={fits} onChange={load} flash={say} />}
+              <DebridPanel kind="series" id={s.id} />
             </div>
             {/* Without a Numbering tab (a standard show with nothing to decide) the
                 alternate titles stay reachable here, collapsed. */}

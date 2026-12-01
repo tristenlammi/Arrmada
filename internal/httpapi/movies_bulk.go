@@ -256,6 +256,8 @@ func (a *api) handleBulkDeleteMovies(w http.ResponseWriter, r *http.Request) {
 			case errors.As(err, &fe):
 				res.Error, res.Moved, res.Failed = err.Error(), fe.Moved, fe.Failed
 				binRefused = true
+			case errors.Is(err, library.ErrFileChanging):
+				res.Error = err.Error() // changed while being removed: nothing was deleted, try again
 			case errors.Is(err, library.ErrBinRefused) || errors.Is(err, library.ErrReplacementRefused):
 				res.Error = err.Error()
 				binRefused = true

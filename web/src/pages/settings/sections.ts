@@ -80,6 +80,7 @@ export const SEARCH_INDEX: readonly SearchEntry[] = [
   { label: "Music: new releases", keywords: "music artist artists album albums new release releases refresh monitor monitored want wanted release types single singles ep live compilation soundtrack remix lidarr musicbrainz", section: "media", anchor: "music-releases" },
   { label: "Indexers and Prowlarr", keywords: "indexer indexers tracker trackers torznab prowlarr sync torrentleech 1337x myanonamouse flaresolverr cloudflare search status test", section: "connections", anchor: "search" },
   { label: "Download clients", keywords: "qbittorrent sabnzbd usenet nzb torrent client clients categories download order bundled status test", section: "connections", anchor: "download-clients" },
+  { label: "Debrid (TorBox)", keywords: "debrid torbox cache cached cloud api key switch on off paused second source", section: "connections", anchor: "debrid", adminOnly: true },
   { label: "Media servers", keywords: "plex jellyfin media server watch links library updates sign in insights status connected", section: "connections", anchor: "media-servers" },
   { label: "Alerts and apps", keywords: "alerts apprise audiobook server listening apps status connected", section: "connections", anchor: "other-connections" },
   { label: "Plex connection", keywords: "plex server url token connect sign in with plex test", section: "connections", anchor: "plex" },

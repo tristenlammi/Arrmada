@@ -1,0 +1,211 @@
+package debrid
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+)
+
+// What the library pages show. Every read here is refused while the switch is Off, so
+// nothing reads the debrid columns then.
+
+// TitleCache is one film's or series' files as the indicator counts them.
+type TitleCache struct {
+	Files      int   `json:"files"`       // files it has
+	Exact      int   `json:"exact"`       // of those, cached on TorBox exactly
+	None       int   `json:"none"`        // checked and not cached
+	ExactBytes int64 `json:"exact_bytes"` // the exact files' size
+}
+
+// LibraryCache is a whole library list's indicator.
+type LibraryCache struct {
+	Titles map[int64]TitleCache `json:"titles"`
+	// ExactBytes is what could be served from TorBox: the size of every exact file.
+	ExactBytes int64        `json:"exact_bytes"`
+	LastSweep  *SweepReport `json:"last_sweep,omitempty"`
+}
+
+// MovieLibrary is the Movies list's indicator, per film.
+func (s *Service) MovieLibrary(ctx context.Context) (LibraryCache, error) {
+	if !s.Active(ctx) {
+		return LibraryCache{}, ErrOff
+	}
+	out := LibraryCache{Titles: map[int64]TitleCache{}, LastSweep: s.lastSweep(ctx)}
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT id, cache_state,
+		       COALESCE(CASE WHEN json_valid(media_json) THEN json_extract(media_json, '$.size_bytes') END, 0)
+		  FROM movies WHERE has_file = 1 AND movie_file_path != ''
+		UNION ALL
+		SELECT movie_id, cache_state, size_bytes FROM movie_versions WHERE has_file = 1 AND file_path != ''`)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, size int64
+		var state string
+		if err := rows.Scan(&id, &state, &size); err != nil {
+			return out, err
+		}
+		out.add(id, state, size)
+	}
+	return out, rows.Err()
+}
+
+// SeriesLibrary is the TV list's indicator, per series. A file serving two episodes
+// counts once.
+func (s *Service) SeriesLibrary(ctx context.Context) (LibraryCache, error) {
+	if !s.Active(ctx) {
+		return LibraryCache{}, ErrOff
+	}
+	out := LibraryCache{Titles: map[int64]TitleCache{}, LastSweep: s.lastSweep(ctx)}
+	rows, err := s.DB.QueryContext(ctx, `
+		SELECT series_id, MAX(cache_state), MAX(size_bytes)
+		  FROM episodes WHERE has_file = 1 AND file_path != ''
+		 GROUP BY series_id, file_path`)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, size int64
+		var state string
+		if err := rows.Scan(&id, &state, &size); err != nil {
+			return out, err
+		}
+		out.add(id, state, size)
+	}
+	return out, rows.Err()
+}
+
+func (l *LibraryCache) add(id int64, state string, size int64) {
+	t := l.Titles[id]
+	t.Files++
+	switch state {
+	case CacheExact:
+		t.Exact++
+		t.ExactBytes += size
+		l.ExactBytes += size
+	case CacheNone:
+		t.None++
+	}
+	l.Titles[id] = t
+}
+
+// FileCache is one file's indicator on a title page.
+type FileCache struct {
+	VersionID int64  `json:"version_id,omitempty"` // films: 0 = the default track
+	Label     string `json:"label,omitempty"`      // films: the track's label
+	Season    int    `json:"season,omitempty"`     // episodes
+	Episode   int    `json:"episode,omitempty"`    // episodes
+	State     string `json:"state"`
+	CheckedAt int64  `json:"checked_at,omitempty"` // unix seconds
+	SizeBytes int64  `json:"size_bytes,omitempty"`
+	// Served: the file is a link to TorBox (source = 'debrid'), not on local disk.
+	Served bool `json:"served,omitempty"`
+	// BringingBack: an admin asked for it on local disk again (Phase 4); its link stays
+	// until the local file is imported.
+	BringingBack bool `json:"bringing_back,omitempty"`
+}
+
+// TitleFiles is a title page's indicator.
+type TitleFiles struct {
+	Files []FileCache `json:"files"`
+	// KeepLocal: the title never goes to TorBox (Phase 3).
+	KeepLocal bool `json:"keep_local"`
+}
+
+// MovieFiles is one film's tracks with files.
+func (s *Service) MovieFiles(ctx context.Context, movieID int64) (TitleFiles, error) {
+	if !s.Active(ctx) {
+		return TitleFiles{}, ErrOff
+	}
+	out := TitleFiles{Files: []FileCache{}}
+	var hasFile int
+	var f FileCache
+	err := s.DB.QueryRowContext(ctx, `SELECT has_file = 1 AND movie_file_path != '', cache_state, cache_checked_at,
+		COALESCE(CASE WHEN json_valid(media_json) THEN json_extract(media_json, '$.size_bytes') END, 0), source = 'debrid',
+		source = 'debrid' AND EXISTS (SELECT 1 FROM debrid_bring_back b WHERE b.kind = 'movie' AND b.row_id = movies.id)
+		FROM movies WHERE id = ?`, movieID).Scan(&hasFile, &f.State, &f.CheckedAt, &f.SizeBytes, &f.Served, &f.BringingBack)
+	if errors.Is(err, sql.ErrNoRows) {
+		return out, ErrNotFound
+	}
+	if err != nil {
+		return out, err
+	}
+	if hasFile == 1 {
+		out.Files = append(out.Files, f)
+	}
+	out.KeepLocal = s.KeepLocal(ctx, MediaMovie, movieID)
+	rows, err := s.DB.QueryContext(ctx, `SELECT id, label, cache_state, cache_checked_at, size_bytes, source = 'debrid',
+		source = 'debrid' AND EXISTS (SELECT 1 FROM debrid_bring_back b WHERE b.kind = 'version' AND b.row_id = movie_versions.id)
+		FROM movie_versions WHERE movie_id = ? AND has_file = 1 AND file_path != '' ORDER BY id`, movieID)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var v FileCache
+		if err := rows.Scan(&v.VersionID, &v.Label, &v.State, &v.CheckedAt, &v.SizeBytes, &v.Served, &v.BringingBack); err != nil {
+			return out, err
+		}
+		out.Files = append(out.Files, v)
+	}
+	return out, rows.Err()
+}
+
+// SeriesFiles is one series' episodes with files.
+func (s *Service) SeriesFiles(ctx context.Context, seriesID int64) (TitleFiles, error) {
+	if !s.Active(ctx) {
+		return TitleFiles{}, ErrOff
+	}
+	out := TitleFiles{Files: []FileCache{}}
+	var one int
+	if err := s.DB.QueryRowContext(ctx, `SELECT 1 FROM series WHERE id = ?`, seriesID).Scan(&one); errors.Is(err, sql.ErrNoRows) {
+		return out, ErrNotFound
+	} else if err != nil {
+		return out, err
+	}
+	out.KeepLocal = s.KeepLocal(ctx, MediaSeries, seriesID)
+	rows, err := s.DB.QueryContext(ctx, `SELECT season_number, episode_number, cache_state, cache_checked_at, size_bytes, source = 'debrid',
+		source = 'debrid' AND EXISTS (SELECT 1 FROM debrid_bring_back b WHERE b.kind = 'episode' AND b.row_id = episodes.id)
+		FROM episodes WHERE series_id = ? AND has_file = 1 AND file_path != '' ORDER BY season_number, episode_number`, seriesID)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var e FileCache
+		if err := rows.Scan(&e.Season, &e.Episode, &e.State, &e.CheckedAt, &e.SizeBytes, &e.Served, &e.BringingBack); err != nil {
+			return out, err
+		}
+		out.Files = append(out.Files, e)
+	}
+	return out, rows.Err()
+}
+
+// CheckMovie checks one film now (exact hashes, then equivalents) and returns its files'
+// states.
+func (s *Service) CheckMovie(ctx context.Context, movieID int64) (TitleFiles, error) {
+	if _, err := s.MovieFiles(ctx, movieID); err != nil {
+		return TitleFiles{}, err
+	}
+	if _, err := s.Sweep(ctx, Scope{MovieID: movieID}); err != nil {
+		return TitleFiles{}, err
+	}
+	s.findEquivalents(ctx, MediaMovie, movieID)
+	return s.MovieFiles(ctx, movieID)
+}
+
+// CheckSeries checks one series now (exact hashes, then equivalents) and returns its
+// episodes' states.
+func (s *Service) CheckSeries(ctx context.Context, seriesID int64) (TitleFiles, error) {
+	if _, err := s.SeriesFiles(ctx, seriesID); err != nil {
+		return TitleFiles{}, err
+	}
+	if _, err := s.Sweep(ctx, Scope{SeriesID: seriesID}); err != nil {
+		return TitleFiles{}, err
+	}
+	s.findEquivalents(ctx, MediaSeries, seriesID)
+	return s.SeriesFiles(ctx, seriesID)
+}

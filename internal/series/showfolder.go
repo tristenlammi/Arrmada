@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/tristenlammi/arrmada/internal/debrid/debridpath"
 	"github.com/tristenlammi/arrmada/internal/libfolders"
 	"github.com/tristenlammi/arrmada/internal/library"
 	"github.com/tristenlammi/arrmada/internal/parser"
@@ -1069,7 +1070,7 @@ func (s *Service) dropGoneMisplaced(paths []string, j *folderJudge) []string {
 	gone := s.fileGone
 	if gone == nil {
 		gone = func(p string) bool {
-			_, err := os.Stat(p)
+			_, err := debridpath.Stat(p) // a TorBox file out of reach isn't gone
 			return errors.Is(err, fs.ErrNotExist)
 		}
 	}

@@ -106,6 +106,7 @@ func (a *api) handleListRequests(w http.ResponseWriter, r *http.Request) {
 		a.deps.Requests.AttachPreviews(r.Context(), list)
 	}
 	shapeRequests(list, staff)
+	a.markTorBoxRequests(r.Context(), list, staff)
 	a.writeJSON(w, http.StatusOK, map[string]any{
 		"requests":     list,
 		"counts":       counts,
@@ -148,6 +149,7 @@ func (a *api) handleGetRequest(w http.ResponseWriter, r *http.Request) {
 		a.deps.Requests.AttachPreviews(r.Context(), list)
 	}
 	shapeRequests(list, staff)
+	a.markTorBoxRequests(r.Context(), list, staff)
 	a.writeJSON(w, http.StatusOK, map[string]any{"request": list[0], "client_health": queueHealth{OK: queueKnown}})
 }
 

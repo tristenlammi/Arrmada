@@ -1,0 +1,652 @@
+package httpapi
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"time"
+
+	"github.com/tristenlammi/arrmada/internal/auth"
+	"github.com/tristenlammi/arrmada/internal/automation"
+	"github.com/tristenlammi/arrmada/internal/debrid"
+	"github.com/tristenlammi/arrmada/internal/jobs"
+	"github.com/tristenlammi/arrmada/internal/movies"
+	"github.com/tristenlammi/arrmada/internal/requests"
+	"github.com/tristenlammi/arrmada/internal/series"
+)
+
+// Debrid (TorBox), docs/roadmap/DEBRID.md. Off by default: while it's Off the settings
+// routes answer (the card is where it gets turned on) and every other route is a 404,
+// so nothing reads the debrid columns or calls TorBox. The key is write-only: no route
+// returns it, and errors from TorBox come back already redacted (internal/debrid/torbox).
+
+const debridOffMessage = "TorBox is switched off"
+
+// debridTimeout bounds a request that waits on TorBox (a connection check, one title's
+// cache check).
+const debridTimeout = 60 * time.Second
+
+func (a *api) registerDebridRoutes(mux *router) {
+	// The Settings card: admin only, like every provider credential.
+	mux.HandleFunc("GET /api/v1/debrid", a.requireRole(auth.RoleAdmin, a.handleDebridStatus))
+	mux.HandleFunc("PUT /api/v1/debrid", a.requireRole(auth.RoleAdmin, a.handleDebridSetState))
+	mux.HandleFunc("PUT /api/v1/debrid/key", a.requireRole(auth.RoleAdmin, a.handleDebridSetKey))
+	mux.HandleFunc("DELETE /api/v1/debrid/key", a.requireRole(auth.RoleAdmin, a.handleDebridClearKey))
+	mux.HandleFunc("POST /api/v1/debrid/test", a.requireRole(auth.RoleAdmin, a.handleDebridTest))
+	mux.HandleFunc("POST /api/v1/debrid/sweep", a.requireRole(auth.RoleAdmin, a.debridRoute(a.handleDebridSweep)))
+	// The cache indicator on the library pages (read only, staff like the lists).
+	mux.HandleFunc("GET /api/v1/debrid/movies", a.requireRole(auth.RoleManager, a.debridRoute(a.handleDebridMovies)))
+	mux.HandleFunc("GET /api/v1/debrid/series", a.requireRole(auth.RoleManager, a.debridRoute(a.handleDebridSeries)))
+	mux.HandleFunc("GET /api/v1/debrid/movies/{id}", a.requireRole(auth.RoleManager, a.debridRoute(a.handleDebridMovie)))
+	mux.HandleFunc("GET /api/v1/debrid/series/{id}", a.requireRole(auth.RoleManager, a.debridRoute(a.handleDebridSeriesOne)))
+	mux.HandleFunc("POST /api/v1/debrid/movies/{id}/check", a.requireRole(auth.RoleManager, a.debridRoute(a.handleDebridCheckMovie)))
+	mux.HandleFunc("POST /api/v1/debrid/series/{id}/check", a.requireRole(auth.RoleManager, a.debridRoute(a.handleDebridCheckSeries)))
+	// Serving (Phase 2): the mounts and the WebDAV login for rclone, admin only.
+	mux.HandleFunc("GET /api/v1/debrid/mount", a.requireRole(auth.RoleAdmin, a.debridRoute(a.handleDebridMount)))
+	mux.HandleFunc("PUT /api/v1/debrid/mount", a.requireRole(auth.RoleAdmin, a.debridRoute(a.handleDebridSetMount)))
+	// Requests (Phase 3): each quality profile's policy (admin, like the profiles), and
+	// keeping a title local (staff, from its page).
+	mux.HandleFunc("GET /api/v1/debrid/policies", a.requireRole(auth.RoleAdmin, a.debridRoute(a.handleDebridPolicies)))
+	mux.HandleFunc("PUT /api/v1/debrid/policies", a.requireRole(auth.RoleAdmin, a.debridRoute(a.handleDebridSetPolicy)))
+	mux.HandleFunc("PUT /api/v1/debrid/movies/{id}/keep-local", a.requireRole(auth.RoleManager, a.debridRoute(a.handleDebridKeepLocalMovie)))
+	mux.HandleFunc("PUT /api/v1/debrid/series/{id}/keep-local", a.requireRole(auth.RoleManager, a.debridRoute(a.handleDebridKeepLocalSeries)))
+	// Delete (Locally) and Bring back locally (Phase 4): admin only, title by title.
+	mux.HandleFunc("POST /api/v1/debrid/movies/{id}/delete-local", a.requireRole(auth.RoleAdmin, a.debridRoute(a.handleDebridDeleteLocalMovie)))
+	mux.HandleFunc("POST /api/v1/debrid/series/{id}/delete-local", a.requireRole(auth.RoleAdmin, a.debridRoute(a.handleDebridDeleteLocalSeries)))
+	mux.HandleFunc("POST /api/v1/debrid/movies/{id}/bring-back", a.requireRole(auth.RoleAdmin, a.debridRoute(a.handleDebridBringBackMovie)))
+	mux.HandleFunc("POST /api/v1/debrid/series/{id}/bring-back", a.requireRole(auth.RoleAdmin, a.debridRoute(a.handleDebridBringBackSeries)))
+	// Dismiss a TorBox removal that failed, from the card (admin).
+	mux.HandleFunc("DELETE /api/v1/debrid/cleanup/{torrent}", a.requireRole(auth.RoleAdmin, a.debridRoute(a.handleDebridDismissCleanup)))
+	// Turning off with films or episodes served from TorBox (Phase 5): bring them back
+	// locally, or drop them (admin, from the card).
+	mux.HandleFunc("POST /api/v1/debrid/turn-off", a.requireRole(auth.RoleAdmin, a.debridRoute(a.handleDebridTurnOff)))
+	// Forget a Delete (Locally) that can't settle by itself (its original can't be found):
+	// only the record goes, never a file (admin, from the card).
+	mux.HandleFunc("POST /api/v1/debrid/unfinished-deletes/forget", a.requireRole(auth.RoleAdmin, a.debridRoute(a.handleDebridForgetUnfinished)))
+	// Arrmada's WebDAV of linked TorBox files, for rclone. Public to the router because it
+	// signs rclone in itself (HTTP Basic, the mount login above), and LAN only (not ext):
+	// rclone runs beside Arrmada. 404 while debrid is Off.
+	for _, m := range []string{"PROPFIND", "GET", "OPTIONS"} {
+		mux.HandleFunc(m+" "+debrid.DAVPath, a.public(a.handleDebridDAV).dav())
+	}
+}
+
+func (a *api) handleDebridDAV(w http.ResponseWriter, r *http.Request) {
+	if a.deps.DebridDAV == nil || !a.debridState(r.Context()).Active() {
+		http.NotFound(w, r)
+		return
+	}
+	a.deps.DebridDAV.ServeHTTP(w, r)
+}
+
+func (a *api) handleDebridMount(w http.ResponseWriter, r *http.Request) {
+	s, ok := a.debridService(w)
+	if !ok {
+		return
+	}
+	m, err := s.MountInfo(r.Context())
+	a.debridAnswer(w, m, err)
+}
+
+func (a *api) handleDebridSetMount(w http.ResponseWriter, r *http.Request) {
+	s, ok := a.debridService(w)
+	if !ok {
+		return
+	}
+	var req struct {
+		ArrmadaRoot string `json:"arrmada_root"`
+		TorBoxRoot  string `json:"torbox_root"`
+	}
+	if !a.decodeJSON(w, r, &req) {
+		return
+	}
+	if err := s.SetRoots(r.Context(), req.ArrmadaRoot, req.TorBoxRoot); err != nil {
+		a.writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	m, err := s.MountInfo(r.Context())
+	a.debridAnswer(w, m, err)
+}
+
+// debridState is the switch, Off when the service isn't wired.
+func (a *api) debridState(ctx context.Context) debrid.State {
+	if a.deps.Debrid == nil {
+		return debrid.StateOff
+	}
+	return a.deps.Debrid.State(ctx)
+}
+
+// debridRoute answers 404 while the switch is Off (checked per request).
+func (a *api) debridRoute(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !a.debridState(r.Context()).Active() {
+			a.writeError(w, http.StatusNotFound, debridOffMessage)
+			return
+		}
+		h(w, r)
+	}
+}
+
+func (a *api) debridService(w http.ResponseWriter) (*debrid.Service, bool) {
+	if a.deps.Debrid == nil {
+		a.writeError(w, http.StatusServiceUnavailable, "debrid isn't available in this build")
+		return nil, false
+	}
+	return a.deps.Debrid, true
+}
+
+func (a *api) handleDebridStatus(w http.ResponseWriter, r *http.Request) {
+	if a.deps.Debrid == nil {
+		a.writeJSON(w, http.StatusOK, debrid.Status{State: debrid.StateOff})
+		return
+	}
+	a.writeJSON(w, http.StatusOK, a.deps.Debrid.Status(r.Context()))
+}
+
+func (a *api) handleDebridSetState(w http.ResponseWriter, r *http.Request) {
+	s, ok := a.debridService(w)
+	if !ok {
+		return
+	}
+	var body struct {
+		State string `json:"state"`
+	}
+	if !a.decodeJSON(w, r, &body) {
+		return
+	}
+	to := debrid.State(body.State)
+	if to != debrid.StateOff && to != debrid.StateOn && to != debrid.StatePaused {
+		a.writeError(w, http.StatusBadRequest, debrid.ErrBadState.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), debridTimeout)
+	defer cancel()
+	if _, err := s.SetState(ctx, to); err != nil {
+		switch {
+		case errors.Is(err, debrid.ErrHasServing):
+			// The card asks how to turn off (bring them back, or drop them).
+			a.writeJSON(w, http.StatusConflict, map[string]any{"status": "error", "message": err.Error(), "turn_off_choice": true})
+		case errors.Is(err, debrid.ErrOffloadPending) || errors.Is(err, debrid.ErrTurningOff):
+			a.writeError(w, http.StatusConflict, err.Error())
+		default:
+			a.writeError(w, http.StatusBadRequest, err.Error())
+		}
+		return
+	}
+	a.writeJSON(w, http.StatusOK, s.Status(r.Context()))
+}
+
+// handleDebridForgetUnfinished forgets an unfinished Delete (Locally) that can't settle:
+// {"path": "<library path>"}. Only the record goes; no file is touched.
+func (a *api) handleDebridForgetUnfinished(w http.ResponseWriter, r *http.Request) {
+	s, ok := a.debridService(w)
+	if !ok {
+		return
+	}
+	var body struct {
+		Path string `json:"path"`
+	}
+	if !a.decodeJSON(w, r, &body) {
+		return
+	}
+	if err := s.ForgetUnfinishedDelete(r.Context(), body.Path); err != nil {
+		switch {
+		case errors.Is(err, debrid.ErrNotFound):
+			a.writeError(w, http.StatusNotFound, "no unfinished delete is recorded at that path")
+		case errors.Is(err, debrid.ErrNotForgettable):
+			a.writeError(w, http.StatusConflict, err.Error())
+		default:
+			a.writeError(w, http.StatusInternalServerError, err.Error())
+		}
+		return
+	}
+	a.writeJSON(w, http.StatusOK, s.Status(r.Context()))
+}
+
+// handleDebridTurnOff starts turning TorBox off the way the admin chose: {"mode":
+// "bring_back"} or {"mode": "drop"}. It answers the card's status (Off at once when
+// nothing is served from TorBox).
+func (a *api) handleDebridTurnOff(w http.ResponseWriter, r *http.Request) {
+	s, ok := a.debridService(w)
+	if !ok {
+		return
+	}
+	var body struct {
+		Mode string `json:"mode"`
+	}
+	if !a.decodeJSON(w, r, &body) {
+		return
+	}
+	if err := s.BeginTurnOff(r.Context(), body.Mode); err != nil {
+		code := http.StatusInternalServerError // the database, a setting that wouldn't save
+		switch {
+		case errors.Is(err, debrid.ErrBadTurnOff):
+			code = http.StatusBadRequest
+		case errors.Is(err, debrid.ErrDropping), errors.Is(err, debrid.ErrNoRecorder), errors.Is(err, debrid.ErrOff),
+			errors.Is(err, debrid.ErrOffloadPending), errors.Is(err, debrid.ErrHasServing), errors.Is(err, debrid.ErrTurningOff):
+			code = http.StatusConflict
+		}
+		a.writeError(w, code, err.Error())
+		return
+	}
+	a.writeJSON(w, http.StatusOK, s.Status(r.Context()))
+}
+
+func (a *api) handleDebridSetKey(w http.ResponseWriter, r *http.Request) {
+	s, ok := a.debridService(w)
+	if !ok {
+		return
+	}
+	var body struct {
+		Value string `json:"value"`
+	}
+	if !a.decodeJSON(w, r, &body) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), debridTimeout)
+	defer cancel()
+	res, err := s.SetKey(ctx, body.Value)
+	if err != nil {
+		a.writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !res.OK {
+		// The key wasn't saved; say why (TorBox's own words, already redacted).
+		a.writeJSON(w, http.StatusOK, map[string]any{"saved": false, "check": res, "status": s.Status(r.Context())})
+		return
+	}
+	a.writeJSON(w, http.StatusOK, map[string]any{"saved": true, "check": res, "status": s.Status(r.Context())})
+}
+
+func (a *api) handleDebridClearKey(w http.ResponseWriter, r *http.Request) {
+	s, ok := a.debridService(w)
+	if !ok {
+		return
+	}
+	if err := s.ClearKey(r.Context()); err != nil {
+		code := http.StatusInternalServerError
+		if errors.Is(err, debrid.ErrKeyInUse) {
+			code = http.StatusConflict
+		}
+		a.writeError(w, code, err.Error())
+		return
+	}
+	a.writeJSON(w, http.StatusOK, s.Status(r.Context()))
+}
+
+// handleDebridTest is the connection check: the saved key, or {"value": "..."} typed and
+// not saved (sent to TorBox once, never stored or logged).
+func (a *api) handleDebridTest(w http.ResponseWriter, r *http.Request) {
+	s, ok := a.debridService(w)
+	if !ok {
+		return
+	}
+	var body struct {
+		Value string `json:"value"`
+	}
+	if !a.decodeOptionalJSON(w, r, &body) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), debridTimeout)
+	defer cancel()
+	res, err := s.Check(ctx, body.Value)
+	if err != nil {
+		a.writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	a.writeJSON(w, http.StatusOK, res)
+}
+
+// handleDebridSweep checks the whole library now, as a job.
+func (a *api) handleDebridSweep(w http.ResponseWriter, r *http.Request) {
+	s := a.deps.Debrid
+	id, existing, ok := a.submitOr503(w, r, jobs.Spec{
+		Kind: "debrid.sweep", Target: "all", Timeout: 2 * time.Hour,
+		Fn: func(ctx context.Context, _ *jobs.Progress) (any, error) {
+			return s.Sweep(ctx, debrid.Scope{})
+		},
+	})
+	if ok {
+		a.accepted(w, id, existing, nil)
+	}
+}
+
+func (a *api) handleDebridMovies(w http.ResponseWriter, r *http.Request) {
+	out, err := a.deps.Debrid.MovieLibrary(r.Context())
+	a.debridAnswer(w, out, err)
+}
+
+func (a *api) handleDebridSeries(w http.ResponseWriter, r *http.Request) {
+	out, err := a.deps.Debrid.SeriesLibrary(r.Context())
+	a.debridAnswer(w, out, err)
+}
+
+func (a *api) handleDebridMovie(w http.ResponseWriter, r *http.Request) {
+	id, ok := a.pathID(w, r)
+	if !ok {
+		return
+	}
+	out, err := a.deps.Debrid.MovieFiles(r.Context(), id)
+	a.debridAnswer(w, out, err)
+}
+
+func (a *api) handleDebridSeriesOne(w http.ResponseWriter, r *http.Request) {
+	id, ok := a.pathID(w, r)
+	if !ok {
+		return
+	}
+	out, err := a.deps.Debrid.SeriesFiles(r.Context(), id)
+	a.debridAnswer(w, out, err)
+}
+
+func (a *api) handleDebridCheckMovie(w http.ResponseWriter, r *http.Request) {
+	id, ok := a.pathID(w, r)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), debridTimeout)
+	defer cancel()
+	out, err := a.deps.Debrid.CheckMovie(ctx, id)
+	a.debridAnswer(w, out, err)
+}
+
+func (a *api) handleDebridCheckSeries(w http.ResponseWriter, r *http.Request) {
+	id, ok := a.pathID(w, r)
+	if !ok {
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), debridTimeout)
+	defer cancel()
+	out, err := a.deps.Debrid.CheckSeries(ctx, id)
+	a.debridAnswer(w, out, err)
+}
+
+func (a *api) debridAnswer(w http.ResponseWriter, out any, err error) {
+	switch {
+	case err == nil:
+		a.writeJSON(w, http.StatusOK, out)
+	case errors.Is(err, debrid.ErrOff):
+		a.writeError(w, http.StatusNotFound, debridOffMessage)
+	case errors.Is(err, debrid.ErrNotFound):
+		a.writeError(w, http.StatusNotFound, "not found")
+	case errors.Is(err, debrid.ErrBusy):
+		a.writeError(w, http.StatusConflict, err.Error())
+	case errors.Is(err, debrid.ErrNoKey):
+		a.writeError(w, http.StatusBadRequest, err.Error())
+	default:
+		a.deps.Log.Warn("debrid: request failed", "err", err)
+		a.writeError(w, http.StatusBadGateway, err.Error())
+	}
+}
+
+// recheckDebridRoots checks the TorBox mount folders against the library folders after
+// they changed: an overlap is logged and shown on the Debrid card (never acted on). Off,
+// nothing is read.
+func (a *api) recheckDebridRoots(r *http.Request) {
+	if !a.debridState(r.Context()).Active() {
+		return
+	}
+	if err := a.deps.Debrid.CheckRoots(r.Context()); err != nil {
+		a.deps.Log.Error("debrid: "+err.Error(), "fix", "Settings → Connections → Debrid (TorBox)")
+	}
+}
+
+func (a *api) handleDebridDismissCleanup(w http.ResponseWriter, r *http.Request) {
+	s, ok := a.debridService(w)
+	if !ok {
+		return
+	}
+	if err := s.DismissCleanupFailure(r.Context(), r.PathValue("torrent")); err != nil {
+		a.debridAnswer(w, nil, err)
+		return
+	}
+	a.writeJSON(w, http.StatusOK, s.Status(r.Context()))
+}
+
+// handleDebridPolicies is every quality profile's saved TorBox policy; a profile not
+// listed is "prefer" (the default).
+func (a *api) handleDebridPolicies(w http.ResponseWriter, r *http.Request) {
+	p, err := a.deps.Debrid.Policies(r.Context())
+	a.debridAnswer(w, map[string]any{"policies": p, "default": debrid.PolicyPrefer}, err)
+}
+
+// handleDebridSetPolicy saves one profile's policy: {"profile": "<ref>", "policy":
+// "prefer" | "best" | "never"}.
+func (a *api) handleDebridSetPolicy(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Profile string `json:"profile"`
+		Policy  string `json:"policy"`
+	}
+	if !a.decodeJSON(w, r, &body) {
+		return
+	}
+	if a.deps.Quality != nil && !a.deps.Quality.Known(r.Context(), body.Profile) {
+		a.writeError(w, http.StatusBadRequest, "unknown quality profile")
+		return
+	}
+	if err := a.deps.Debrid.SetPolicy(r.Context(), body.Profile, body.Policy); err != nil {
+		if errors.Is(err, debrid.ErrBadPolicy) {
+			a.writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		a.debridAnswer(w, nil, err)
+		return
+	}
+	a.handleDebridPolicies(w, r)
+}
+
+func (a *api) handleDebridKeepLocalMovie(w http.ResponseWriter, r *http.Request) {
+	a.debridKeepLocal(w, r, debrid.MediaMovie)
+}
+
+func (a *api) handleDebridKeepLocalSeries(w http.ResponseWriter, r *http.Request) {
+	a.debridKeepLocal(w, r, debrid.MediaSeries)
+}
+
+// debridKeepLocal keeps a title local ({"keep_local": true}: never TorBox) or lets it use
+// TorBox again, and answers the title's TorBox panel.
+func (a *api) debridKeepLocal(w http.ResponseWriter, r *http.Request, media string) {
+	id, ok := a.pathID(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		KeepLocal bool `json:"keep_local"`
+	}
+	if !a.decodeJSON(w, r, &body) {
+		return
+	}
+	s := a.deps.Debrid
+	if err := s.SetKeepLocal(r.Context(), media, id, body.KeepLocal); err != nil {
+		a.debridAnswer(w, nil, err)
+		return
+	}
+	var out debrid.TitleFiles
+	var err error
+	if media == debrid.MediaMovie {
+		out, err = s.MovieFiles(r.Context(), id)
+	} else {
+		out, err = s.SeriesFiles(r.Context(), id)
+	}
+	a.debridAnswer(w, out, err)
+}
+
+// markTorBoxRequests marks, for staff, the requests whose title has a file served from
+// TorBox. Off (or for a requester) nothing is read and nothing changes.
+func (a *api) markTorBoxRequests(ctx context.Context, list []requests.Request, staff bool) {
+	if !staff || a.deps.Debrid == nil || !a.debridState(ctx).Active() {
+		return
+	}
+	for i := range list {
+		id := list[i].InLibrary()
+		switch list[i].MediaType {
+		case "movie":
+			list[i].FromTorBox = a.deps.Debrid.TitleServed(ctx, debrid.MediaMovie, id)
+		case "series":
+			list[i].FromTorBox = a.deps.Debrid.TitleServed(ctx, debrid.MediaSeries, id)
+		}
+	}
+}
+
+// debridDeleteLocalTimeout bounds one Delete (Locally) run: each file waits on TorBox and
+// the mount for a few minutes at most, and a show runs file by file.
+const debridDeleteLocalTimeout = 4 * time.Hour
+
+// debridOffloadOK answers 409 unless Delete (Locally) may run now (the switch On, not
+// Paused), and reports whether it may.
+func (a *api) debridOffloadOK(w http.ResponseWriter, r *http.Request) bool {
+	if a.deps.Automation == nil || !a.deps.Debrid.OffloadOn(r.Context()) {
+		a.writeError(w, http.StatusConflict, debrid.ErrNotOn.Error())
+		return false
+	}
+	return true
+}
+
+// handleDebridDeleteLocalMovie runs Delete (Locally) on a film as a job: {"version_ids":
+// [0, 12]} (0 = the main file), or none for every track TorBox has cached exactly. The
+// job's result is the per-file summary.
+func (a *api) handleDebridDeleteLocalMovie(w http.ResponseWriter, r *http.Request) {
+	id, ok := a.pathID(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		VersionIDs []int64 `json:"version_ids"`
+	}
+	if !a.decodeOptionalJSON(w, r, &body) || !a.debridOffloadOK(w, r) {
+		return
+	}
+	jid, existing, ok := a.submitOr503(w, r, jobs.Spec{
+		Kind: "debrid.delete_local", Target: jobTarget("movie", id), Trigger: triggerFor(r), Timeout: debridDeleteLocalTimeout,
+		Fn: func(ctx context.Context, _ *jobs.Progress) (any, error) {
+			return a.deps.Automation.DeleteMovieLocally(ctx, id, body.VersionIDs)
+		},
+	})
+	if ok {
+		a.accepted(w, jid, existing, nil)
+	}
+}
+
+// handleDebridDeleteLocalSeries runs Delete (Locally) on a show as a job: {"season": 1,
+// "episode": 2} for one episode, {"season": 1} for a season, {} for every season.
+func (a *api) handleDebridDeleteLocalSeries(w http.ResponseWriter, r *http.Request) {
+	id, ok := a.pathID(w, r)
+	if !ok {
+		return
+	}
+	var body struct {
+		Season  *int `json:"season"`
+		Episode int  `json:"episode"`
+	}
+	if !a.decodeOptionalJSON(w, r, &body) || !a.debridOffloadOK(w, r) {
+		return
+	}
+	season := -1
+	if body.Season != nil {
+		season = *body.Season
+	}
+	if season < 0 && body.Episode > 0 {
+		a.writeError(w, http.StatusBadRequest, "an episode needs its season")
+		return
+	}
+	jid, existing, ok := a.submitOr503(w, r, jobs.Spec{
+		Kind: "debrid.delete_local", Target: jobTarget("series", id), Trigger: triggerFor(r), Timeout: debridDeleteLocalTimeout,
+		Fn: func(ctx context.Context, _ *jobs.Progress) (any, error) {
+			return a.deps.Automation.DeleteSeriesLocally(ctx, id, season, body.Episode)
+		},
+	})
+	if ok {
+		a.accepted(w, jid, existing, nil)
+	}
+}
+
+// handleDebridBringBackMovie marks a film's tracks served from TorBox to come back to
+// local disk ({"version_ids": [...]}, none = all) and starts the film's search. It
+// answers how many were marked, the search's job, and the title's TorBox panel.
+func (a *api) handleDebridBringBackMovie(w http.ResponseWriter, r *http.Request) {
+	id, ok := a.pathID(w, r)
+	if !ok || a.deps.Automation == nil {
+		if ok {
+			a.writeError(w, http.StatusServiceUnavailable, "automation isn't available")
+		}
+		return
+	}
+	var body struct {
+		VersionIDs []int64 `json:"version_ids"`
+	}
+	if !a.decodeOptionalJSON(w, r, &body) {
+		return
+	}
+	n, err := a.deps.Automation.BringBackMovie(r.Context(), id, body.VersionIDs)
+	if err != nil {
+		a.debridBringBackErr(w, err)
+		return
+	}
+	out := map[string]any{"marked": n}
+	if n > 0 {
+		if q, err := a.enqueueMovie(r, id, a.movieSearchJob(id)); err == nil && q.JobID > 0 {
+			out["job_id"] = q.JobID
+		}
+	}
+	files, err := a.deps.Debrid.MovieFiles(r.Context(), id)
+	if err != nil {
+		a.debridAnswer(w, nil, err)
+		return
+	}
+	out["files"] = files
+	a.writeJSON(w, http.StatusOK, out)
+}
+
+// handleDebridBringBackSeries marks a show's episodes served from TorBox to come back to
+// local disk ({"season": 1, "episode": 2} / {"season": 1} / {}) and starts the show's
+// search.
+func (a *api) handleDebridBringBackSeries(w http.ResponseWriter, r *http.Request) {
+	id, ok := a.pathID(w, r)
+	if !ok || a.deps.Automation == nil {
+		if ok {
+			a.writeError(w, http.StatusServiceUnavailable, "automation isn't available")
+		}
+		return
+	}
+	var body struct {
+		Season  *int `json:"season"`
+		Episode int  `json:"episode"`
+	}
+	if !a.decodeOptionalJSON(w, r, &body) {
+		return
+	}
+	season := -1
+	if body.Season != nil {
+		season = *body.Season
+	}
+	n, err := a.deps.Automation.BringBackSeries(r.Context(), id, season, body.Episode)
+	if err != nil {
+		a.debridBringBackErr(w, err)
+		return
+	}
+	out := map[string]any{"marked": n}
+	if n > 0 {
+		if jid, _, err := a.submit(r, a.seriesSearchJob(id)); err == nil && jid > 0 {
+			out["job_id"] = jid
+		}
+	}
+	files, err := a.deps.Debrid.SeriesFiles(r.Context(), id)
+	if err != nil {
+		a.debridAnswer(w, nil, err)
+		return
+	}
+	out["files"] = files
+	a.writeJSON(w, http.StatusOK, out)
+}
+
+func (a *api) debridBringBackErr(w http.ResponseWriter, err error) {
+	if errors.Is(err, movies.ErrNotFound) || errors.Is(err, series.ErrNotFound) {
+		a.writeError(w, http.StatusNotFound, "not found")
+		return
+	}
+	if errors.Is(err, automation.ErrNotMonitored) {
+		a.writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	a.debridAnswer(w, nil, err)
+}

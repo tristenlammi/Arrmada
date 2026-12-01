@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/tristenlammi/arrmada/internal/debrid/debridpath"
 	"github.com/tristenlammi/arrmada/internal/parser"
 	"github.com/tristenlammi/arrmada/internal/toolrun"
 )
@@ -38,6 +39,12 @@ func (s *Service) process(ctx context.Context, job *Job) {
 		return
 	}
 	rec.srcPath = src
+	// A file served from TorBox (debrid) is never converted: it would be read whole over
+	// the network, and there's no local file to replace. Off, nothing is one.
+	if debridpath.IsDebrid(src) {
+		s.finishSkip(job, SkipAlreadyTarget, "served from TorBox — Convert leaves it alone")
+		return
+	}
 	if title != "" && job.Kind != "episode" {
 		s.update(job, func(j *Job) { j.Title = title })
 	}

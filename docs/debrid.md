@@ -1,0 +1,275 @@
+# Playing films and episodes from TorBox (Unraid)
+
+TorBox (debrid) is optional and off by default. With it on, a film or episode can be served
+from your TorBox account instead of your disks. Plex and Jellyfin see the same file at the
+same path either way: the library file is a link into a mount of TorBox's files.
+
+Nothing on this page is needed unless you turn TorBox on under Settings → Connections →
+Download clients → **Debrid (TorBox)**. Arrmada never deletes a local file because of
+TorBox. The design is in [roadmap/DEBRID.md](roadmap/DEBRID.md).
+
+> **Testing a pre-release `feat/debrid` build:** its database change (migration 0357)
+> grew while it was unreleased. A test database that already ran an earlier 0357 doesn't
+> get the newer parts, so start that test install from a fresh database.
+
+> This needs FUSE and mount propagation between containers. Unraid has both. Docker
+> Desktop (Windows, macOS) doesn't, and neither does a media server on another machine.
+
+## How it fits together
+
+Two read-only rclone mounts, at the **same path** on the host, in Arrmada's container and
+in Plex's or Jellyfin's:
+
+| Mount | What it is | Notes |
+|---|---|---|
+| `/mnt/debrid/torbox` | TorBox's own WebDAV (`webdav.torbox.app`) | Works when Arrmada is down. Lists new items about 15 minutes late. |
+| `/mnt/debrid/arrmada` | Arrmada's own small WebDAV | Only the files Arrmada has linked, available at once. Needs Arrmada running. |
+
+A new film or episode is linked into `/mnt/debrid/arrmada` first, so it plays at once.
+Every 5 minutes Arrmada moves each link to its twin under `/mnt/debrid/torbox` once TorBox's
+WebDAV lists it with the right size. After that it keeps playing even when Arrmada is
+stopped.
+
+The paths above are the defaults. You can change them, but every container must use the
+same paths: literally the same, not another path to the same place (no aliases such as a
+second bind of the same folder, and no symlinks or chains of links to reach a mount).
+
+## 1. Install rclone on the Unraid host
+
+Install the **rclone** plugin from Community Apps (it puts `rclone` on the host). Check it
+works: `rclone version` in the Unraid terminal.
+
+## 2. Add the two remotes
+
+In the Unraid terminal:
+
+```sh
+# TorBox's WebDAV: your TorBox email and your WebDAV password (torbox.app → Settings).
+rclone config create torbox webdav url=https://webdav.torbox.app vendor=other \
+  user='you@example.com' pass='your-torbox-webdav-password' --obscure
+
+# Arrmada's WebDAV: on the Debrid card, press "Show mount login" and copy the address,
+# user and password. The address is Arrmada's own, ending in /dav/debrid/.
+rclone config create arrmada webdav url=http://192.168.1.10:7880/dav/debrid/ vendor=other \
+  user=arrmada pass='password-from-the-card' --obscure
+```
+
+Arrmada's WebDAV only answers from your own network, only while TorBox is On or Paused, and
+only with that login. It lists nothing but the files Arrmada has linked.
+
+## 3. Mount both at array start
+
+With the **User Scripts** plugin, add a script set to run **At Startup of Array**:
+
+```sh
+#!/bin/bash
+# TorBox mounts for Arrmada (docs/debrid.md). Read only; cache bounded to 50 GB each.
+mkdir -p /mnt/debrid/torbox /mnt/debrid/arrmada /mnt/user/appdata/rclone-cache
+mount --make-shared /mnt/debrid 2>/dev/null || { mount --bind /mnt/debrid /mnt/debrid && mount --make-shared /mnt/debrid; }
+
+for remote in torbox arrmada; do
+  rclone mount "$remote:" "/mnt/debrid/$remote" \
+    --read-only --allow-other \
+    --dir-cache-time 30s \
+    --vfs-cache-mode full --vfs-cache-max-size 50G --vfs-cache-max-age 24h \
+    --cache-dir "/mnt/user/appdata/rclone-cache/$remote" \
+    --vfs-read-chunk-size 16M --vfs-read-chunk-streams 4 \
+    --buffer-size 64M \
+    --log-file "/mnt/user/appdata/rclone-cache/$remote.log" \
+    --daemon
+done
+```
+
+And one set to run **At Stopping of Array**:
+
+```sh
+#!/bin/bash
+fusermount -uz /mnt/debrid/arrmada
+fusermount -uz /mnt/debrid/torbox
+```
+
+What the flags do, and why (measured with Big Buck Bunny on TorBox, from Australia):
+
+- `--read-only`: nothing ever writes through the mount.
+- `--allow-other`: the containers' users can read it.
+- `--dir-cache-time 30s`: a new item shows within 30 seconds.
+- `--vfs-cache-mode full` with `--vfs-cache-max-size` and `--vfs-cache-max-age`: seeks
+  work like a local file, and the cache can't fill the disk. Put the cache on a pool,
+  not the array.
+- `--vfs-read-chunk-size 16M --vfs-read-chunk-streams 4`: TorBox limits each connection
+  (about 50–75 Mb/s); four streams gave about 280 Mb/s and cut cold seeks from about
+  930 ms to about 390 ms.
+- `--buffer-size 64M`: smooth playback.
+
+Arrmada's mount only starts working once TorBox is On in Arrmada (before that its WebDAV
+answers "not found"). Run the startup script again after turning it on, or restart the
+array.
+
+## 4. Give the mounts to Arrmada and your media server
+
+Edit **each** container (Arrmada, Plex or Jellyfin) in the Docker tab and **Add another
+Path**:
+
+| Setting | Value |
+|---|---|
+| Container Path | `/mnt/debrid` |
+| Host Path | `/mnt/debrid` |
+| Access Mode | **Read Only - Slave** |
+
+"Slave" lets mounts made on the host after the container started show up inside it. The
+container path must be exactly `/mnt/debrid` in every container: the library links point
+at those paths, and a link only works where the path is the same.
+
+If you run rclone in a container instead of on the host, that container needs
+`/mnt/debrid` with **Shared** access (rshared), `--device /dev/fuse` and `--cap-add
+SYS_ADMIN`; the others still use Read Only - Slave. Arrmada's own container needs no
+extra privileges in either case.
+
+Check it from Arrmada's console: `ls /mnt/debrid/torbox` lists your TorBox items. If it's
+empty but works on the host, the container started before the mounts did: restart it once
+(and set the startup script to run before Docker starts its containers, or give them an
+autostart delay).
+
+## 5. Media server settings
+
+Plex and Jellyfin would otherwise read whole files over the network to make thumbnails or
+find intros. Turn these off for libraries that have files served from TorBox:
+
+**Plex** (Settings → Library, and each library's Advanced settings):
+
+- Generate video preview thumbnails: **Never**
+- Generate intro video markers: **Never**
+- Generate credits video markers: **Never**
+- Generate chapter thumbnails: **Never**
+- Analyze audio tracks for loudness: **Never**
+- Perform extensive media analysis during maintenance: **off**
+
+**Jellyfin** (Dashboard → Libraries → each library):
+
+- Enable trickplay image extraction: **off**
+- Extract chapter images during the library scan: **off**
+- Media segment providers (intro and credit detection, e.g. Intro Skipper): **off**
+- Enable real-time monitoring: **off** (a network mount sends no change events)
+
+Arrmada already leaves files served from TorBox alone in Convert, in subtitle extraction and
+AI subtitles (subtitles from providers still work), and in anything else that would read a
+whole file.
+
+## New downloads from TorBox
+
+With TorBox **On** (not Paused), Arrmada asks TorBox first whenever it would grab a film, a
+missing season or an upgrade. A release your quality profile allows that TorBox has cached
+is added to your TorBox account and linked into your library at once, with no download.
+Anything else downloads as usual, and so does everything if TorBox doesn't answer within a
+few seconds.
+
+- **Each quality profile** (Settings → Quality) has a TorBox setting:
+  - **Prefer cached** (the default): the best cached release that meets the profile.
+  - **Best only**: only when the release Arrmada would pick anyway is cached.
+  - **Never**: always download.
+- **Keep local** on a film's or show's TorBox panel keeps its new downloads off TorBox.
+- **Shows** take whole seasons (or more) from TorBox, never single episodes, and nothing
+  bigger than your plan allows in one download (200 GB on Essential and Standard, 1 TB on
+  Pro).
+- **A file already on your disks is never replaced by TorBox.** Its upgrades download as
+  before. A file served from TorBox takes a cached upgrade from TorBox (the link is
+  swapped).
+- Requests and Activity → History say **From TorBox** for these.
+- **Check TorBox** on a title also searches your indexers for a similar cached release and
+  marks those files "Similar release cached". The daily check never searches.
+
+- **Items you added yourself** on torbox.app are never removed from your account by
+  Arrmada, even when a request used one and the title is later deleted. Only items Arrmada
+  added are removed once nothing uses them.
+
+## What to expect
+
+- **Deleting** a film or episode served from TorBox removes its link (it never goes to the
+  recycle bin; there's nothing local), and removes the item from your TorBox account once
+  nothing else uses it. Nothing under the mounts is ever deleted.
+- **The dashboard** shows "Served from TorBox" apart from your disks: those files take no
+  local space.
+- **A file TorBox can't reach right now** (a mount down, TorBox out) is not treated as
+  deleted: Arrmada doesn't clear it, search for it again or flag it missing.
+- **TorBox down**: files served from TorBox don't play; local files are fine.
+- **Arrmada down**: files linked in the last ~15 minutes don't play until it's back;
+  everything else does.
+
+## Troubleshooting
+
+- `ls /mnt/debrid/arrmada` says "Transport endpoint is not connected": the mount died.
+  Run the stopping script, then the startup script.
+- Arrmada's mount is empty: nothing is linked yet, or TorBox is Off in Arrmada, or the
+  login is wrong. `rclone lsd arrmada:` on the host shows the error.
+- A file plays in Arrmada's container but not Plex's: the container path isn't
+  `/mnt/debrid`, or its access mode isn't Slave.
+
+## Delete (Locally) and Bring back locally
+
+For admins, with TorBox **On**. A film or episode whose file TorBox has cached exactly
+(the "TorBox" badge) gets **Delete (Locally)** next to its Delete file (a season next to
+Delete files, an episode in its menu). It deletes the file from your disk and keeps the
+title in your library, playing from TorBox. If TorBox ever loses it, it needs downloading
+again.
+
+Before anything is deleted, each file is checked: TorBox still has it cached, its copy is
+the same size, it shows up in `/mnt/debrid/arrmada`, and ffprobe reads the same streams
+and length through the link as from your file. Then the link takes the file's place (same
+path, same name: Plex and Jellyfin see no change) and the file goes the way Delete file
+sends it: to the recycle bin when it's on. If any check fails, the file stays on disk,
+untouched, and the summary says why. A season runs file by file; two episodes in one file
+go together or not at all. The rclone mounts must be running (step 3), or every file stays
+local. A file a torrent client is still seeding has another copy on disk: deleting it
+locally frees no space until the torrent is removed.
+
+**Bring back locally** on a file served from TorBox downloads it again the normal way (the
+file must be monitored, and a show's searching on). It keeps playing from TorBox until the
+download is imported; then the local file replaces the link, whatever its quality. It works
+while TorBox is Paused too.
+
+## Keeping TorBox's items
+
+TorBox removes an item from your account when nobody has read from it for 30 days, and
+there's no way to refresh that. So Arrmada's **keeper** looks every hour (and at start, and
+soon after a file served from TorBox couldn't be read): it lists your account once and adds
+back, by its torrent hash, any item your films and episodes use that's gone. TorBox usually
+has it cached still, so it's back in a second. Its links point at Arrmada's mount for a
+few minutes, then at TorBox's own once its WebDAV lists it again. It adds back up to 25 a
+run; the rest wait for the next hour. Paused, it still runs.
+
+When an item can't come back (TorBox no longer has it cached, it came from Usenet so it
+has no hash, its files changed, or adding it keeps failing), the Debrid card lists it under
+**No longer available on TorBox**. Its films and episodes are searched for again, a few per
+sweep: from TorBox again if a cached release meets the profile and TorBox is On, otherwise
+downloaded the usual way. Until then they show as missing; the link stays where it is, and
+the file isn't treated as deleted.
+
+The card shows when the keeper last looked and how many items it has added back.
+
+## Turning TorBox off
+
+With nothing served from TorBox, **Off** is instant. With films or episodes playing from
+it, Arrmada asks what to do with them:
+
+- **Bring them back locally.** Each one is downloaded again, a few per search sweep. It
+  keeps playing from TorBox until its download arrives and replaces the link. TorBox shows
+  **Turning off** (it behaves as Paused) with the progress, and switches itself Off once
+  nothing is left. A film or episode that isn't monitored won't come back: turn monitoring
+  on, or choose **Drop the rest**.
+- **Drop them.** The links are removed now and those films and episodes show as missing.
+  Monitored ones are searched for again once TorBox is off. Only items Arrmada added are
+  removed from your TorBox account; ones you added yourself stay.
+
+Either way no local file is touched. If Arrmada restarts part way, it carries on at start.
+Once Off, Arrmada behaves as if TorBox had never been on.
+
+If a file can't be dropped (Arrmada isn't allowed to change its folder, or the library
+share isn't mounted: the library folder is missing or empty, or the title's own folder is
+missing), the card lists it with the reason. Fix the cause; Arrmada tries again
+every 5 minutes.
+
+**Unfinished Delete (Locally)**: if Arrmada stopped in the middle of a Delete (Locally), it
+puts the local file back by itself, and the card lists it until then. TorBox can't turn off
+while one is listed. In the rare case where the original file can't be found and another
+file has taken its place, the card offers **Forget it**: Arrmada stops trying, and no file
+is touched.

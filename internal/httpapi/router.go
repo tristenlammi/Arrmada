@@ -78,12 +78,21 @@ type guard struct {
 	// upload marks a route that takes a file as multipart/form-data (csrf.go); every other
 	// state-changing route takes JSON or nothing.
 	upload bool
+	// webdav marks a WebDAV route (rclone's mount of debrid files): it takes PROPFIND with
+	// an XML body, and signs callers in itself.
+	webdav bool
 	h      http.HandlerFunc
 }
 
 // ext marks the route as reachable from outside the LAN.
 func (g guard) ext() guard {
 	g.external = true
+	return g
+}
+
+// dav marks the route as a WebDAV one (an XML body is fine).
+func (g guard) dav() guard {
+	g.webdav = true
 	return g
 }
 

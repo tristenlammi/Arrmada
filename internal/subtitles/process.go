@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tristenlammi/arrmada/internal/debrid/debridpath"
 	"github.com/tristenlammi/arrmada/internal/toolrun"
 )
 
@@ -124,6 +125,14 @@ func (s *Service) process(ctx context.Context, job *Job) {
 		ref.MediaKey = job.key()
 	}
 	s.markRunning(job)
+	// A file served from TorBox (debrid) is never read whole: no extraction, no whisper, no
+	// sync check against its audio. Subtitles from providers still come (rungDownload). Off,
+	// nothing is one.
+	debrid := debridpath.IsDebrid(ref.Path)
+	if debrid && (job.Mode == ModeRepairForced || job.Redo || isRedoMode(job.Mode)) {
+		s.finish(job, StateSkipped, "served from TorBox — only subtitles from providers are fetched for it")
+		return
+	}
 	if job.Mode == ModeRepairForced {
 		s.processRepair(ctx, job, ref)
 		return
@@ -211,7 +220,14 @@ func (s *Service) process(ctx context.Context, job *Job) {
 	outcomes := append([]Outcome(nil), prior...)
 	// inFlight is the rung a stop lands in, for the cancelled outcomes below.
 	inFlight := RungAI
-	if job.lane() != LaneGPU {
+	if debrid {
+		// Providers only (see above).
+		inFlight = RungOpenSubtitles
+		var outs []Outcome
+		remaining, outs = s.rungDownload(ctx, job, ref, remaining)
+		outcomes = append(outcomes, outs...)
+		remaining = nil // nothing below may read the file
+	} else if job.lane() != LaneGPU {
 		inFlight = RungExtract
 		var outs []Outcome
 		remaining, outs = s.rungExtract(ctx, job, ref, mi, remaining)
