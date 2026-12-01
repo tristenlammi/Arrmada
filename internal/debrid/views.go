@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"strconv"
 )
 
 // What the library pages show. Every read here is refused while the switch is Off, so
@@ -106,6 +108,10 @@ type FileCache struct {
 	// BringingBack: an admin asked for it on local disk again (Phase 4); its link stays
 	// until the local file is imported.
 	BringingBack bool `json:"bringing_back,omitempty"`
+	// Other is the other release TorBox has cached for an equivalent file: what Delete
+	// (Locally) would swap it for.
+	Other *EquivalentRelease `json:"other,omitempty"`
+	rowID int64
 }
 
 // TitleFiles is a title page's indicator.
@@ -113,6 +119,8 @@ type TitleFiles struct {
 	Files []FileCache `json:"files"`
 	// KeepLocal: the title never goes to TorBox (Phase 3).
 	KeepLocal bool `json:"keep_local"`
+	// EquivNote says why a check didn't search for other releases this time (the pace).
+	EquivNote string `json:"equivalents_note,omitempty"`
 }
 
 // MovieFiles is one film's tracks with files.
@@ -134,6 +142,10 @@ func (s *Service) MovieFiles(ctx context.Context, movieID int64) (TitleFiles, er
 		return out, err
 	}
 	if hasFile == 1 {
+		f.rowID = movieID
+		if f.State == CacheEquivalent {
+			f.Other = s.equivalentsOf(ctx, RowMovie, []int64{movieID})[movieID]
+		}
 		out.Files = append(out.Files, f)
 	}
 	out.KeepLocal = s.KeepLocal(ctx, MediaMovie, movieID)
@@ -149,9 +161,34 @@ func (s *Service) MovieFiles(ctx context.Context, movieID int64) (TitleFiles, er
 		if err := rows.Scan(&v.VersionID, &v.Label, &v.State, &v.CheckedAt, &v.SizeBytes, &v.Served, &v.BringingBack); err != nil {
 			return out, err
 		}
+		v.rowID = v.VersionID
 		out.Files = append(out.Files, v)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return out, err
+	}
+	rows.Close()
+	s.attachOthers(ctx, out.Files, RowVersion, func(f FileCache) bool { return f.VersionID != 0 })
+	return out, nil
+}
+
+// attachOthers fills in the other release recorded for each equivalent file of kind.
+func (s *Service) attachOthers(ctx context.Context, files []FileCache, kind RowKind, mine func(FileCache) bool) {
+	var ids []int64
+	for _, f := range files {
+		if f.State == CacheEquivalent && mine(f) {
+			ids = append(ids, f.rowID)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	got := s.equivalentsOf(ctx, kind, ids)
+	for i, f := range files {
+		if f.State == CacheEquivalent && mine(f) {
+			files[i].Other = got[f.rowID]
+		}
+	}
 }
 
 // SeriesFiles is one series' episodes with files.
@@ -167,7 +204,7 @@ func (s *Service) SeriesFiles(ctx context.Context, seriesID int64) (TitleFiles, 
 		return out, err
 	}
 	out.KeepLocal = s.KeepLocal(ctx, MediaSeries, seriesID)
-	rows, err := s.DB.QueryContext(ctx, `SELECT season_number, episode_number, cache_state, cache_checked_at, size_bytes, source = 'debrid',
+	rows, err := s.DB.QueryContext(ctx, `SELECT id, season_number, episode_number, cache_state, cache_checked_at, size_bytes, source = 'debrid',
 		source = 'debrid' AND EXISTS (SELECT 1 FROM debrid_bring_back b WHERE b.kind = 'episode' AND b.row_id = episodes.id)
 		FROM episodes WHERE series_id = ? AND has_file = 1 AND file_path != '' ORDER BY season_number, episode_number`, seriesID)
 	if err != nil {
@@ -176,12 +213,17 @@ func (s *Service) SeriesFiles(ctx context.Context, seriesID int64) (TitleFiles, 
 	defer rows.Close()
 	for rows.Next() {
 		var e FileCache
-		if err := rows.Scan(&e.Season, &e.Episode, &e.State, &e.CheckedAt, &e.SizeBytes, &e.Served, &e.BringingBack); err != nil {
+		if err := rows.Scan(&e.rowID, &e.Season, &e.Episode, &e.State, &e.CheckedAt, &e.SizeBytes, &e.Served, &e.BringingBack); err != nil {
 			return out, err
 		}
 		out.Files = append(out.Files, e)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return out, err
+	}
+	rows.Close()
+	s.attachOthers(ctx, out.Files, RowEpisode, func(FileCache) bool { return true })
+	return out, nil
 }
 
 // CheckMovie checks one film now (exact hashes, then equivalents) and returns its files'
@@ -193,8 +235,10 @@ func (s *Service) CheckMovie(ctx context.Context, movieID int64) (TitleFiles, er
 	if _, err := s.Sweep(ctx, Scope{MovieID: movieID}); err != nil {
 		return TitleFiles{}, err
 	}
-	s.findEquivalents(ctx, MediaMovie, movieID)
-	return s.MovieFiles(ctx, movieID)
+	note := s.checkEquivalents(ctx, EquivalentQuery{Media: MediaMovie, ID: movieID})
+	out, err := s.MovieFiles(ctx, movieID)
+	out.EquivNote = note
+	return out, err
 }
 
 // CheckSeries checks one series now (exact hashes, then equivalents) and returns its
@@ -206,6 +250,65 @@ func (s *Service) CheckSeries(ctx context.Context, seriesID int64) (TitleFiles, 
 	if _, err := s.Sweep(ctx, Scope{SeriesID: seriesID}); err != nil {
 		return TitleFiles{}, err
 	}
-	s.findEquivalents(ctx, MediaSeries, seriesID)
-	return s.SeriesFiles(ctx, seriesID)
+	note := s.checkEquivalents(ctx, EquivalentQuery{Media: MediaSeries, ID: seriesID, Season: -1})
+	out, err := s.SeriesFiles(ctx, seriesID)
+	out.EquivNote = note
+	return out, err
+}
+
+// seriesIsAnime reports a show flagged anime (only same-file swaps are offered for it).
+func (s *Service) seriesIsAnime(ctx context.Context, id int64) bool {
+	var t string
+	_ = s.DB.QueryRowContext(ctx, `SELECT series_type FROM series WHERE id = ?`, id).Scan(&t)
+	return t == "anime"
+}
+
+// clearSeriesEquivalents forgets every other release recorded for a show's episodes.
+func (s *Service) clearSeriesEquivalents(ctx context.Context, id int64) {
+	if _, err := s.DB.ExecContext(ctx, `DELETE FROM debrid_equivalents WHERE kind = 'episode' AND row_id IN (SELECT id FROM episodes WHERE series_id = ?)`, id); err != nil {
+		s.log().Warn("debrid: couldn't forget other releases", "err", err)
+		return
+	}
+	if _, err := s.DB.ExecContext(ctx, `UPDATE episodes SET cache_state = '', cache_checked_at = 0 WHERE series_id = ? AND cache_state = ?`, id, CacheEquivalent); err != nil {
+		s.log().Warn("debrid: couldn't forget other releases", "err", err)
+	}
+	s.forgetEquivProgress()
+}
+
+// checkEquivalents is a title check's search for other cached releases. It counts as the
+// library search's look at the title's film or the seasons it searched, so that doesn't
+// search them again soon, and it moves the search's shared clock on by the searches it
+// made. At most one a gap (whatever title): sooner, it answers when it can run, and the
+// check is the exact one only. One search at a time with the library search.
+func (s *Service) checkEquivalents(ctx context.Context, q EquivalentQuery) string {
+	if s.equivalentFinder() == nil {
+		return ""
+	}
+	if !s.equiv.wait(ctx) {
+		return ""
+	}
+	defer s.equiv.release()
+	now := s.now().Unix()
+	if q.Media == MediaSeries && s.seriesIsAnime(ctx, q.ID) {
+		// Anime: only same-file swaps. Clearing what was recorded before asks no indexer, so
+		// it doesn't wait for the pace, and doesn't move it.
+		s.clearSeriesEquivalents(ctx, q.ID)
+		return ""
+	}
+	if wait := s.titleCheckWait(ctx, now); wait > 0 {
+		return fmt.Sprintf("The search for other releases ran for a title %s ago, to spare your indexers; it can run again in %s.",
+			length(float64(s.equivGap(ctx)-wait)), length(float64(wait)))
+	}
+	_ = s.Settings.Set(ctx, keyEquivTitleAt, strconv.FormatInt(now, 10))
+	_, _, res, err := s.findEquivalents(ctx, q)
+	if err != nil && ctx.Err() != nil {
+		return ""
+	}
+	bg := context.WithoutCancel(ctx)
+	if res.Queries > 0 {
+		s.stampPace(bg, now, res.Queries)
+	}
+	s.noteTitleSearched(bg, q, res, err)
+	s.forgetEquivProgress()
+	return ""
 }

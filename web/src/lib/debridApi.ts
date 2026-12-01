@@ -125,6 +125,41 @@ export interface DebridStatus {
   unavailable?: DebridUnavailable[];
   /** Set while TorBox is turning off. */
   turn_off?: DebridTurnOff;
+  /** The paced search for other releases TorBox has cached (on or paused). */
+  equivalents?: DebridEquivalents;
+}
+
+/** The paced search for other cached releases, for files TorBox doesn't have exactly. */
+export interface DebridEquivalents {
+  /** Indexer searches an hour (1 to 60). */
+  per_hour: number;
+  /** Films and seasons with a file that isn't cached exactly. */
+  total: number;
+  /** Of those, searched in the last 14 days. */
+  searched: number;
+  /** Films and seasons with another release cached, and the files and size it would serve. */
+  found: number;
+  found_files: number;
+  found_bytes: number;
+  /** Unix seconds of the last search. */
+  last_at?: number;
+  /** Recent searches that failed (tried again in a day). */
+  failed?: number;
+}
+
+/** The searches an hour the Debrid card's control allows. */
+export const EQUIV_RATE_MIN = 1;
+export const EQUIV_RATE_MAX = 60;
+
+/** Another release TorBox has cached for a file: what Delete (Locally) would swap it for. */
+export interface DebridOther {
+  release: string;
+  indexer?: string;
+  file_name?: string;
+  file_size?: number;
+  /** "1080p WEB-DL" */
+  quality?: string;
+  resolution?: string;
 }
 
 export interface DebridTitle {
@@ -156,6 +191,8 @@ export interface DebridFile {
   served?: boolean;
   /** An admin asked for it on local disk again; its link stays until the download imports. */
   bringing_back?: boolean;
+  /** For an "equivalent" file: the other release TorBox has cached. */
+  other?: DebridOther;
 }
 
 /** One file's Delete (Locally) outcome. */
@@ -170,6 +207,8 @@ export interface LocalDeleteResult {
   bytes?: number;
   /** Done, but no space is free yet: another copy of the file (still seeding) uses it. */
   note?: string;
+  /** Replaced by this other release (an equivalent), not the same file. */
+  release?: string;
 }
 
 /** A Delete (Locally) run's outcome, file by file (the job's result). */
@@ -187,6 +226,8 @@ export interface DebridTitleFiles {
   files: DebridFile[];
   /** The title never goes to TorBox. */
   keep_local?: boolean;
+  /** Why a check didn't also search for other releases this time (the pace), and when it can. */
+  equivalents_note?: string;
 }
 
 /** A quality profile's TorBox policy for requests. */
@@ -238,6 +279,9 @@ export const debridApi = {
   clearKey: () => req<DebridStatus>("/api/v1/debrid/key", { method: "DELETE" }),
   test: () => req<DebridCheck>("/api/v1/debrid/test", { method: "POST" }),
   sweep: () => req<{ job_id?: number }>("/api/v1/debrid/sweep", { method: "POST" }),
+  /** How many indexer searches an hour the search for other cached releases makes. */
+  setEquivRate: (perHour: number) =>
+    req<DebridStatus>("/api/v1/debrid/equivalents", { method: "PUT", body: JSON.stringify({ per_hour: perHour }) }),
   movies: () => req<DebridLibrary>("/api/v1/debrid/movies"),
   series: () => req<DebridLibrary>("/api/v1/debrid/series"),
   movie: (id: number) => req<DebridTitleFiles>(`/api/v1/debrid/movies/${id}`),
@@ -297,8 +341,30 @@ export function titleCacheLabel(t?: DebridTitle): "all" | "some" | "" {
 }
 
 export const CACHE_STATE_LABEL: Record<CacheState, string> = {
-  exact: "Cached on TorBox",
-  equivalent: "Similar release cached",
+  exact: "On TorBox (same file)",
+  equivalent: "On TorBox (other release)",
   none: "Not cached",
   "": "Not checked",
 };
+
+/** What a file's badge says: "On TorBox (same file)", "On TorBox (other release: 1080p WEB-DL)". */
+export function cacheLabel(f: Pick<DebridFile, "state" | "other">): string {
+  if (f.state === "equivalent") {
+    const q = f.other?.quality || f.other?.resolution;
+    return q ? `On TorBox (other release: ${q})` : CACHE_STATE_LABEL.equivalent;
+  }
+  return CACHE_STATE_LABEL[f.state];
+}
+
+/** "Heat.1995.1080p.WEB-DL-GRP (1080p WEB-DL)": an other release, named with its quality. */
+export function otherReleaseName(o: DebridOther): string {
+  const q = o.quality || o.resolution;
+  return q ? `${o.release} (${q})` : o.release;
+}
+
+/** "Searched 120 of 900 films and seasons not cached exactly; 40 have a copy of another release cached (3.2 TB)." */
+export function equivalentsLine(e: DebridEquivalents): string {
+  const parts = [`Other releases: searched ${e.searched.toLocaleString()} of ${e.total.toLocaleString()} films and seasons not cached exactly`];
+  parts.push(`${e.found.toLocaleString()} ${e.found === 1 ? "has" : "have"} another release cached (${debridSize(e.found_bytes)})`);
+  return parts.join("; ") + ".";
+}

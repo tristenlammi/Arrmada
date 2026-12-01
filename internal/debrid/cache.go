@@ -247,12 +247,12 @@ func (s *Service) write(ctx context.Context, sc Scope, files []libFile, states [
 			q := `UPDATE ` + f.kind.table() + ` SET cache_state = ?, cache_checked_at = ?
 				WHERE id = ? AND (cache_state != ? OR cache_checked_at != ?)`
 			args := []any{states[i], checked, f.id, states[i], checked}
-			if sc.all() && states[i] != CacheExact {
-				// The daily sweep checks exact hashes only. An equivalent found on demand
-				// (a title's Check TorBox, Phase 3) stands for a week; a title's own check
-				// looks for equivalents again, so it starts afresh.
-				q += ` AND NOT (cache_state = ? AND cache_checked_at > ?)`
-				args = append(args, CacheEquivalent, at-equivalentKeep)
+			if states[i] != CacheExact {
+				// The exact check says nothing about other releases. An equivalent stands
+				// until the search for other releases looks at its film or season again
+				// (a title's check does, when the pace allows) or its file changes.
+				q += ` AND cache_state != ?`
+				args = append(args, CacheEquivalent)
 			}
 			if _, err := tx.ExecContext(ctx, q, args...); err != nil {
 				return err
@@ -262,6 +262,23 @@ func (s *Service) write(ctx context.Context, sc Scope, files []libFile, states [
 		for _, q := range noFileResets(sc) {
 			if _, err := tx.ExecContext(ctx, q.sql, q.args...); err != nil {
 				return err
+			}
+		}
+		if sc.all() {
+			// Other releases recorded for files that no longer read equivalent (replaced,
+			// deleted, their title gone), and searches of titles no longer in the library.
+			for _, q := range []string{
+				`DELETE FROM debrid_equivalents WHERE
+					(kind = 'movie' AND row_id NOT IN (SELECT id FROM movies WHERE cache_state = 'equivalent')) OR
+					(kind = 'version' AND row_id NOT IN (SELECT id FROM movie_versions WHERE cache_state = 'equivalent')) OR
+					(kind = 'episode' AND row_id NOT IN (SELECT id FROM episodes WHERE cache_state = 'equivalent'))`,
+				`DELETE FROM debrid_equiv_searches WHERE
+					(media = 'movie' AND title_id NOT IN (SELECT id FROM movies)) OR
+					(media = 'series' AND title_id NOT IN (SELECT id FROM series))`,
+			} {
+				if _, err := tx.ExecContext(ctx, q); err != nil {
+					return err
+				}
 			}
 		}
 		return nil

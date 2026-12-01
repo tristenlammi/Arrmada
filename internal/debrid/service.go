@@ -73,9 +73,13 @@ type Service struct {
 	// CallTimeout bounds each TorBox call a removal makes (0 = 60 s; tests shorten it).
 	CallTimeout time.Duration
 
-	// equivalents is the indexer search behind a title check's equivalent state (Phase 3,
+	// equivalents is the indexer search behind the equivalent state (Phase 3,
 	// SetEquivalentFinder); nil = equivalents aren't looked for.
 	equivalents EquivalentFinder
+	// The paced library search for them (equivsearch.go): one at a time, and its task,
+	// registered only while On or Paused.
+	equiv           equivState
+	equivRegistered bool
 
 	// pausedUntil is when the request path may ask TorBox again after it failed to answer
 	// (outagePause), so a sweep doesn't wait on a dead TorBox for every title.
@@ -198,6 +202,8 @@ type Status struct {
 	Unavailable []Unavailable `json:"unavailable,omitempty"`
 	// TurnOff is turning off's progress, while it's turning off.
 	TurnOff *TurnOffProgress `json:"turn_off,omitempty"`
+	// Equivalents is the library search for other cached releases (On or Paused).
+	Equivalents *EquivProgress `json:"equivalents,omitempty"`
 }
 
 // Status reads the card's state.
@@ -223,6 +229,7 @@ func (s *Service) Status(ctx context.Context) Status {
 		st.Keeper = s.LastKeeper(ctx)
 		st.Unavailable = s.UnavailableItems(ctx)
 		st.TurnOff = s.TurnOffProgress(ctx)
+		st.Equivalents = s.EquivProgress(ctx)
 	}
 	return st
 }

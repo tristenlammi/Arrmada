@@ -358,12 +358,12 @@ func TestEquivalentOnDemand(t *testing.T) {
 	turnOn(t, s)
 	calls := 0
 	var answer []EquivalentRow
-	s.SetEquivalentFinder(func(_ context.Context, media string, id int64) ([]EquivalentRow, error) {
+	s.SetEquivalentFinder(func(_ context.Context, _ EquivalentQuery) (EquivalentResult, error) {
 		calls++
-		return answer, nil
+		return EquivalentResult{Rows: answer, Queries: 1}, nil
 	})
 	const movieID = 2 // Alien: no recorded torrent, so never exact
-	answer = []EquivalentRow{{Kind: RowMovie, ID: movieID}}
+	answer = []EquivalentRow{{Kind: RowMovie, ID: movieID, Release: EquivalentRelease{Hash: sintelHash, Title: "Alien.1979.1080p.BluRay.x264-GRP"}}}
 	out, err := s.CheckMovie(ctx, movieID)
 	if err != nil || calls != 1 {
 		t.Fatalf("check: %v, %d searches", err, calls)
@@ -382,9 +382,16 @@ func TestEquivalentOnDemand(t *testing.T) {
 	if st != CacheEquivalent {
 		t.Fatalf("the daily sweep cleared a fresh equivalent: %q", st)
 	}
+	// A second title check within the pace's gap doesn't search, and says when it can.
 	answer = nil
 	out, _ = s.CheckMovie(ctx, movieID)
-	if out.Files[0].State == CacheEquivalent {
+	if calls != 1 || out.EquivNote == "" || out.Files[0].State != CacheEquivalent {
+		t.Fatalf("a second check at once searched (%d searches, note %q)", calls, out.EquivNote)
+	}
+	later := time.Unix(1_800_000_000, 0).Add(time.Hour)
+	s.Now = func() time.Time { return later }
+	out, _ = s.CheckMovie(ctx, movieID)
+	if calls != 2 || out.Files[0].State == CacheEquivalent {
 		t.Fatal("the title's own check kept an equivalent it no longer found")
 	}
 }

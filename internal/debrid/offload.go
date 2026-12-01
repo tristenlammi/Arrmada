@@ -14,6 +14,7 @@ import (
 	"slices"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -193,6 +194,11 @@ func MatchFile(files []File, size int64, want string) (File, bool) {
 type Layout struct {
 	Seconds float64
 	Streams []string // "video:h264", "audio:aac", … (cover art left out)
+	// The first video stream's frame size, and the audio tracks' language tags (commentary
+	// left out; "" for an untagged track). Read for an equivalent's checks (offload_equiv.go).
+	Width, Height int
+	AudioLangs    []string
+	Chapters      int
 }
 
 // HasVideo reports whether the layout has a real video stream.
@@ -218,7 +224,7 @@ func FFprobeLayout(ctx context.Context, path string) (Layout, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	out, err := toolrun.Command(ctx, toolrun.Normal, "ffprobe", "-v", "error", "-print_format", "json",
-		"-show_format", "-show_streams", path).Output()
+		"-show_format", "-show_streams", "-show_chapters", path).Output()
 	if err != nil {
 		return Layout{}, fmt.Errorf("ffprobe %s: %w", filepath.Base(path), err)
 	}
@@ -231,13 +237,18 @@ func ParseLayout(b []byte) (Layout, error) {
 		Streams []struct {
 			CodecType   string `json:"codec_type"`
 			CodecName   string `json:"codec_name"`
+			Width       int    `json:"width"`
+			Height      int    `json:"height"`
 			Disposition struct {
 				AttachedPic int `json:"attached_pic"`
+				Comment     int `json:"comment"`
 			} `json:"disposition"`
+			Tags map[string]string `json:"tags"`
 		} `json:"streams"`
 		Format struct {
 			Duration string `json:"duration"`
 		} `json:"format"`
+		Chapters []json.RawMessage `json:"chapters"`
 	}
 	if err := json.Unmarshal(b, &o); err != nil {
 		return Layout{}, err
@@ -248,8 +259,19 @@ func ParseLayout(b []byte) (Layout, error) {
 			continue
 		}
 		l.Streams = append(l.Streams, st.CodecType+":"+st.CodecName)
+		switch {
+		case st.CodecType == "video" && l.Width == 0 && l.Height == 0:
+			l.Width, l.Height = st.Width, st.Height
+		case st.CodecType == "audio" && st.Disposition.Comment != 1:
+			lang := strings.ToLower(strings.TrimSpace(st.Tags["language"]))
+			if lang == "und" {
+				lang = ""
+			}
+			l.AudioLangs = append(l.AudioLangs, lang)
+		}
 	}
 	l.Seconds, _ = strconv.ParseFloat(o.Format.Duration, 64)
+	l.Chapters = len(o.Chapters)
 	return l, nil
 }
 
@@ -312,6 +334,9 @@ type OffloadRequest struct {
 	// Remove is the normal delete of the local file, now at aside, belonging at orig
 	// (library.RemoveToBinAs with the library's bin). An error puts the file back.
 	Remove func(aside, orig string) error
+	// Equivalent, when set, swaps the file for another release's (offload_equiv.go): the
+	// rows must read equivalent, not exact, and get that release's record.
+	Equivalent *EquivalentSwap
 }
 
 // OffloadResult is a finished swap.
@@ -333,7 +358,18 @@ type journalEntry struct {
 	FileID int64    `json:"file_id"`
 	Rows   []RowRef `json:"rows"`
 	At     int64    `json:"at"`
+	// An equivalent's swap (offload_equiv.go): the rows' columns before the record, put
+	// back when the swap is undone. NewPath is the link's library path when the new
+	// release's name differs from Path: the link is then made there (Aside is its temp
+	// name, beside NewPath) and the local file, set aside at OldAside beside Path, goes
+	// last.
+	Restore  []RowValues `json:"restore,omitempty"`
+	NewPath  string      `json:"new_path,omitempty"`
+	OldAside string      `json:"old_aside,omitempty"`
 }
+
+// moved reports an equivalent's swap to another library path.
+func (e journalEntry) moved() bool { return e.NewPath != "" && e.NewPath != e.Path }
 
 // offloadState is the service's in-memory side of Delete (Locally).
 type offloadState struct {
@@ -404,6 +440,17 @@ func (s *Service) Offload(ctx context.Context, req OffloadRequest) (res OffloadR
 	if twin, ok := torboxTwin(roots.TorBox, req.Item.Name, req.File.Name, req.File.Size); ok {
 		target = twin
 	}
+	eq := req.Equivalent
+	wantState := CacheExact
+	if eq != nil {
+		if eq.Check == nil || eq.NewPath == "" || !filepath.IsAbs(eq.NewPath) {
+			return res, fmt.Errorf("%w: incomplete request", ErrBadLink)
+		}
+		if np := filepath.Clean(eq.NewPath); np != lib {
+			return s.offloadMoved(ctx, req, lib, np, target)
+		}
+		wantState = CacheEquivalent
+	}
 
 	unlock := debridpath.Lock(lib)
 	defer unlock()
@@ -418,10 +465,10 @@ func (s *Service) Offload(ctx context.Context, req OffloadRequest) (res OffloadR
 	if req.Checked != nil && !debridpath.SameFile(want, req.Checked) {
 		return res, fmt.Errorf("%s changed since it was checked: %w", filepath.Base(lib), ErrNotLocal)
 	}
-	if want.Size() != req.File.Size {
+	if eq == nil && want.Size() != req.File.Size {
 		return res, fmt.Errorf("%s is %d bytes, TorBox's file %d: %w", filepath.Base(lib), want.Size(), req.File.Size, ErrNotExact)
 	}
-	if err := s.rowsLocalAt(ctx, req.Rows, lib, want.Size()); err != nil {
+	if err := s.rowsLocalAt(ctx, req.Rows, lib, want.Size(), wantState); err != nil {
 		return res, err
 	}
 
@@ -456,7 +503,12 @@ func (s *Service) Offload(ctx context.Context, req OffloadRequest) (res OffloadR
 	if err := s.waitLink(ctx, tmp, req.File.Size); err != nil {
 		return pre(err)
 	}
-	if err := s.compare(ctx, lib, tmp, req.RecordedSeconds); err != nil {
+	var vals []RowValues
+	if eq != nil {
+		if vals, err = eq.Check(ctx, lib, tmp); err != nil {
+			return pre(err)
+		}
+	} else if err := s.compare(ctx, lib, tmp, req.RecordedSeconds); err != nil {
 		return pre(err)
 	}
 	step("probed")
@@ -465,6 +517,13 @@ func (s *Service) Offload(ctx context.Context, req OffloadRequest) (res OffloadR
 	// record and the delete run to the end (or are undone) on their own context.
 	ctx = context.WithoutCancel(ctx)
 	entry := journalEntry{Path: lib, Aside: tmp, Target: target, Size: want.Size(), FileID: fileRow, Rows: req.Rows, At: s.now().Unix()}
+	if eq != nil {
+		snap, err := s.snapshotRows(ctx, req.Rows, vals)
+		if err != nil {
+			return pre(err)
+		}
+		entry.Restore = snap
+	}
 	if err := s.journal(ctx, &entry); err != nil {
 		return pre(fmt.Errorf("write the journal: %w", err))
 	}
@@ -510,14 +569,26 @@ func (s *Service) Offload(ctx context.Context, req OffloadRequest) (res OffloadR
 		}
 		release() // let go before the undo, which forgets the file when nothing else holds it
 		if uerr := s.undoSwap(ctx, entry, want); uerr != nil && !s.recovered(ctx, entry, want) {
-			s.log().Error("debrid: couldn't put a local file back after a failed Delete (Locally); it's safe beside its path and will be put back by the next sweep",
-				"path", lib, "aside", tmp, "err", uerr)
-			err = fmt.Errorf("%w (the local file is safe at %s and will be put back)", err, tmp)
+			if fi, lerr := os.Lstat(lib); lerr == nil && debridpath.SameFile(fi, want) {
+				// The file is back; only its record couldn't be put back yet.
+				s.log().Error("debrid: a failed Delete (Locally) put the local file back, but its record couldn't be; the next sweep fixes it",
+					"path", lib, "err", uerr)
+				err = fmt.Errorf("%w (the local file is back at its path; its record is fixed on the next sweep)", err)
+			} else {
+				s.log().Error("debrid: couldn't put a local file back after a failed Delete (Locally); it's safe beside its path and will be put back by the next sweep",
+					"path", lib, "aside", tmp, "err", uerr)
+				err = fmt.Errorf("%w (the local file is safe at %s and will be put back)", err, tmp)
+			}
 		}
 		res = OffloadResult{}
 	}()
 	step("swapped")
-	if err = s.recordRows(ctx, req.Rows, lib, fileRow, want.Size()); err != nil {
+	if eq != nil {
+		err = s.recordEquivRows(ctx, req.Rows, lib, lib, fileRow, want.Size(), vals)
+	} else {
+		err = s.recordRows(ctx, req.Rows, lib, fileRow, want.Size())
+	}
+	if err != nil {
 		return res, err
 	}
 	step("recorded")
@@ -544,9 +615,9 @@ func (s *Service) Offload(ctx context.Context, req OffloadRequest) (res OffloadR
 var ErrSharedFile = errors.New("another episode or track uses the same file and can't go with it")
 
 // rowsLocalAt checks that rows are every row recording a file at lib (a double episode's
-// both episodes), each local, cached exactly and recorded at size bytes. Paths are compared
-// as stored, as recordRows does.
-func (s *Service) rowsLocalAt(ctx context.Context, rows []RowRef, lib string, size int64) error {
+// both episodes), each local, of cache state state (exact, or equivalent for another
+// release) and recorded at size bytes. Paths are compared as stored, as recordRows does.
+func (s *Service) rowsLocalAt(ctx context.Context, rows []RowRef, lib string, size int64, state string) error {
 	asked := map[RowRef]bool{}
 	for _, r := range rows {
 		if _, _, ok := rowTable(r.Kind); !ok {
@@ -563,9 +634,9 @@ func (s *Service) rowsLocalAt(ctx context.Context, rows []RowRef, lib string, si
 		}
 		for q.Next() {
 			var id, recorded int64
-			var source, state string
+			var source, cs string
 			var has int
-			if err := q.Scan(&id, &source, &has, &state, &recorded); err != nil {
+			if err := q.Scan(&id, &source, &has, &cs, &recorded); err != nil {
 				q.Close()
 				return err
 			}
@@ -577,9 +648,12 @@ func (s *Service) rowsLocalAt(ctx context.Context, rows []RowRef, lib string, si
 			case source != "local" || has != 1 || recorded != size:
 				q.Close()
 				return fmt.Errorf("%s: %w", filepath.Base(lib), ErrNotLocal)
-			case state != CacheExact:
+			case cs != state && state == CacheExact:
 				q.Close()
 				return fmt.Errorf("%s: %w", filepath.Base(lib), ErrNotExact)
+			case cs != state:
+				q.Close()
+				return fmt.Errorf("%s: %w", filepath.Base(lib), ErrNoEquivalent)
 			}
 			found++
 		}
@@ -711,28 +785,42 @@ func (s *Service) undoSwap(ctx context.Context, e journalEntry, want fs.FileInfo
 	if err := debridpath.SwapBack(e.Path, e.Aside, e.Target, e.Size, want); err != nil {
 		return err
 	}
-	s.unrecord(ctx, e)
+	if err := s.unrecord(ctx, e); err != nil {
+		return err // the journal entry stays: the recovery puts the record back
+	}
 	s.journal(ctx, nil, e.Path)
 	return nil
 }
 
 // unrecord makes the rows local again (only those still served by the swap's file) and
-// forgets that file.
-func (s *Service) unrecord(ctx context.Context, e journalEntry) {
+// forgets that file. An equivalent's rows get their old record back (e.Restore). A row it
+// couldn't put back answers an error, and the file isn't forgotten then (a row may still
+// use it).
+func (s *Service) unrecord(ctx context.Context, e journalEntry) error {
+	var err error
 	func() {
 		s.cleanupMu.Lock()
 		defer s.cleanupMu.Unlock()
+		if len(e.Restore) > 0 {
+			err = s.restoreRowsLocked(ctx, e)
+			return
+		}
 		for _, r := range e.Rows {
 			table, _, ok := rowTable(r.Kind)
 			if !ok {
 				continue
 			}
-			if _, err := s.DB.ExecContext(ctx, `UPDATE `+table+` SET source = 'local', debrid_file_id = 0 WHERE id = ? AND source = 'debrid' AND debrid_file_id = ?`, r.ID, e.FileID); err != nil {
-				s.log().Warn("debrid: couldn't put a row back to local", "path", e.Path, "err", err)
+			if _, uerr := s.DB.ExecContext(ctx, `UPDATE `+table+` SET source = 'local', debrid_file_id = 0 WHERE id = ? AND source = 'debrid' AND debrid_file_id = ?`, r.ID, e.FileID); uerr != nil {
+				s.log().Warn("debrid: couldn't put a row back to local", "path", e.Path, "err", uerr)
+				err = uerr
 			}
 		}
 	}()
+	if err != nil {
+		return err
+	}
 	s.dropFile(e.FileID)
+	return nil
 }
 
 // journal adds e (when not nil) or removes the entries for paths.
@@ -786,6 +874,15 @@ func (s *Service) RecoverOffloads(ctx context.Context) {
 }
 
 func (s *Service) recoverOne(ctx context.Context, e journalEntry) {
+	if e.moved() {
+		unlock := lockPair(e.Path, e.NewPath)
+		defer unlock()
+		if s.isRunning(e.Path) {
+			return
+		}
+		s.recoverMovedLocked(ctx, e)
+		return
+	}
 	unlock := debridpath.Lock(e.Path)
 	defer unlock()
 	if s.isRunning(e.Path) {
@@ -829,8 +926,7 @@ func (s *Service) recoverLocked(ctx context.Context, e journalEntry, want fs.Fil
 	// link goes.
 	if fi, err := os.Lstat(e.Aside); err == nil && fi.Mode()&fs.ModeSymlink != 0 && local == "" && original {
 		_ = debridpath.RemoveOffloadLink(e.Aside)
-		s.settle(ctx, e)
-		return true, true
+		return s.settle(ctx, e), true
 	}
 	if local == "" {
 		if pathFile && !original {
@@ -842,8 +938,13 @@ func (s *Service) recoverLocked(ctx context.Context, e journalEntry, want fs.Fil
 			s.noteStuck(e.Path, errOriginalNotFound)
 			return false, false
 		}
-		// The delete finished (the rows were recorded before it): nothing to put back.
 		_ = debridpath.RemoveOffloadLink(e.Aside)
+		if original {
+			// The original is back at its path (a swap back whose record didn't follow):
+			// the rows are put back too.
+			return s.settle(ctx, e), true
+		}
+		// The delete finished (the rows were recorded before it): nothing to put back.
 		s.journal(ctx, nil, e.Path)
 		return true, false
 	}
@@ -859,9 +960,8 @@ func (s *Service) recoverLocked(ctx context.Context, e journalEntry, want fs.Fil
 			return false, false
 		}
 		_ = debridpath.RemoveOffloadLink(e.Aside)
-		s.settle(ctx, e)
 		s.log().Warn("debrid: finished putting back a local file an interrupted Delete (Locally) left", "path", e.Path)
-		return true, true
+		return s.settle(ctx, e), true
 	case pathFile:
 		// Another file took the path meanwhile (an import). The admin asked for the file set
 		// aside to be deleted: it goes the normal way (the recycle bin), never over anything.
@@ -877,9 +977,8 @@ func (s *Service) recoverLocked(ctx context.Context, e journalEntry, want fs.Fil
 			return false, false
 		}
 		_ = debridpath.RemoveOffloadLink(e.Aside)
-		s.settle(ctx, e)
 		s.log().Warn("debrid: another file is at the path now, so the file an interrupted Delete (Locally) set aside went the normal way (as asked)", "path", e.Path)
-		return true, false
+		return s.settle(ctx, e), false
 	}
 	if err := debridpath.PutBack(e.Path, local, e.Size); err != nil {
 		s.log().Error("debrid: an interrupted Delete (Locally) left a local file beside its path, and it couldn't be put back",
@@ -888,9 +987,8 @@ func (s *Service) recoverLocked(ctx context.Context, e journalEntry, want fs.Fil
 		return false, false // the entry stays; the next sweep tries again
 	}
 	_ = debridpath.RemoveOffloadLink(e.Aside)
-	s.settle(ctx, e)
 	s.log().Warn("debrid: put back a local file an interrupted Delete (Locally) left aside", "path", e.Path)
-	return true, true
+	return s.settle(ctx, e), true
 }
 
 // offloadsPending reports whether an interrupted Delete (Locally) is still recorded (a
@@ -899,11 +997,19 @@ func (s *Service) offloadsPending(ctx context.Context) bool {
 	return s.Settings != nil && len(s.journalRead(ctx)) > 0
 }
 
-// settle sets an interrupted swap's rows back to local and clears its entry.
-func (s *Service) settle(ctx context.Context, e journalEntry) {
-	s.unrecord(ctx, e)
-	s.journal(ctx, nil, e.Path)
+// settle sets an interrupted swap's rows back to local and clears its entry. A record it
+// can't put back keeps the entry (the next sweep tries again): it reports whether it
+// settled.
+func (s *Service) settle(ctx context.Context, e journalEntry) bool {
+	if err := s.unrecord(ctx, e); err != nil {
+		s.noteStuck(e.Path, fmt.Errorf("the record couldn't be put back: %w", err))
+		return false
+	}
+	if err := s.journal(ctx, nil, e.Path); err != nil {
+		return false
+	}
 	s.noteStuck(e.Path, nil)
+	return true
 }
 
 // errOriginalNotFound is an unfinished Delete (Locally) whose original file can't be
@@ -934,7 +1040,11 @@ func (s *Service) UnfinishedDeletes(ctx context.Context) []UnfinishedDelete {
 // forgettable reports whether an unfinished Delete (Locally) can't settle by itself: the
 // original is nowhere beside its path, and the file at the path isn't it.
 func forgettable(e journalEntry) bool {
-	if found, err := debridpath.FindAsideChecked(e.Path, e.Aside, e.Size); err != nil || found != "" {
+	aside := e.Aside
+	if e.moved() {
+		aside = e.OldAside // where a moved swap sets the original aside
+	}
+	if found, err := debridpath.FindAsideChecked(e.Path, aside, e.Size); err != nil || found != "" {
 		return false // the original is there, or it can't be told: not forgettable
 	}
 	li, err := os.Lstat(e.Path)

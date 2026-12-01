@@ -115,9 +115,21 @@ func (c *Coordinator) debridHash(ctx context.Context, rel indexer.Release, fetch
 // debridOffer resolves the releases' hashes, best first, skipping usenet and the
 // unreadable, for at most debridCandidates releases.
 func (c *Coordinator) debridOffer(ctx context.Context, rels []indexer.Release) ([]debrid.Release, map[string]indexer.Release) {
+	return c.debridOfferBudget(ctx, rels, &offerBudget{fetches: debridFetches})
+}
+
+// offerBudget is the .torrent fetches left for one pick (or one film or season of the
+// search for other releases, shared by its tracks), and the hashes already read, by
+// download link (nil: none kept).
+type offerBudget struct {
+	fetches int
+	hashes  map[string]string
+}
+
+// debridOfferBudget is debridOffer drawing on b.
+func (c *Coordinator) debridOfferBudget(ctx context.Context, rels []indexer.Release, b *offerBudget) ([]debrid.Release, map[string]indexer.Release) {
 	byKey := map[string]indexer.Release{}
 	var out []debrid.Release
-	fetches := debridFetches
 	for _, rel := range rels {
 		if len(out) >= debridCandidates {
 			break
@@ -125,7 +137,16 @@ func (c *Coordinator) debridOffer(ctx context.Context, rels []indexer.Release) (
 		if _, dup := byKey[rel.Title]; dup {
 			continue
 		}
-		h := c.debridHash(ctx, rel, &fetches)
+		h, known := "", false
+		if b.hashes != nil && rel.DownloadURL != "" {
+			h, known = b.hashes[rel.DownloadURL]
+		}
+		if !known {
+			h = c.debridHash(ctx, rel, &b.fetches)
+			if b.hashes != nil && rel.DownloadURL != "" {
+				b.hashes[rel.DownloadURL] = h
+			}
+		}
 		if h == "" {
 			continue
 		}
@@ -861,180 +882,4 @@ func (c *Coordinator) undoSeasonRows(ctx context.Context, target string, failed,
 		}
 		c.debrid.Unlink(ctx, u)
 	}
-}
-
-// ---- Equivalents (the indicator's 🟡) ----
-
-// DebridEquivalents finds, for one film or show, the film tracks or episodes with a file
-// that a cached release meeting the profile would serve (debrid.EquivalentFinder). It
-// searches the indexers once, so it runs only when someone checks a title.
-func (c *Coordinator) DebridEquivalents(ctx context.Context, media string, id int64) ([]debrid.EquivalentRow, error) {
-	if c.debrid == nil {
-		return nil, nil
-	}
-	switch media {
-	case debrid.MediaMovie:
-		return c.movieEquivalents(ctx, id)
-	case debrid.MediaSeries:
-		return c.seriesEquivalents(ctx, id)
-	}
-	return nil, nil
-}
-
-func (c *Coordinator) movieEquivalents(ctx context.Context, id int64) ([]debrid.EquivalentRow, error) {
-	if c.movies == nil {
-		return nil, nil
-	}
-	m, err := c.movies.Get(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	versions, err := c.movies.VersionRows(ctx, m.ID)
-	if err != nil {
-		return nil, err
-	}
-	var have []movies.Version
-	for _, v := range versions {
-		if v.HasFile && v.FilePath != "" {
-			have = append(have, v)
-		}
-	}
-	if len(have) == 0 {
-		return nil, nil
-	}
-	keys := c.movieKeys(ctx, m)
-	result, err := c.searchMovie(ctx, m, keys)
-	if err != nil {
-		return nil, err
-	}
-	byName, cands, err := c.candidatesFrom(ctx, m.ID, matchingMovieReleases(m, keys, result.Releases))
-	if err != nil {
-		return nil, err
-	}
-	type track struct {
-		row    debrid.EquivalentRow
-		hashes []string
-	}
-	var tracks []track
-	var all []string
-	for _, v := range have {
-		profile := c.effectiveProfile(ctx, v.QualityProfile, quality.MediaMovie)
-		decision := c.quality.Decide(ctx, profile, tagMovie(editionFilter(nil, cands, v, versions), m))
-		var rels []indexer.Release
-		for _, ev := range decision.Eligible {
-			rels = append(rels, byName[ev.Candidate.Name])
-		}
-		offer, _ := c.debridOffer(ctx, rels)
-		kind, rid := movieRow(m, v)
-		t := track{row: debrid.EquivalentRow{Kind: kind, ID: rid}}
-		for _, o := range offer {
-			t.hashes = append(t.hashes, o.Hash)
-		}
-		all = append(all, t.hashes...)
-		tracks = append(tracks, t)
-	}
-	if len(all) == 0 {
-		return nil, nil
-	}
-	cached, err := c.debrid.CachedAmong(ctx, all)
-	if err != nil {
-		return nil, err
-	}
-	var out []debrid.EquivalentRow
-	for _, t := range tracks {
-		for _, h := range t.hashes {
-			if _, ok := cached[h]; ok {
-				out = append(out, t.row)
-				break
-			}
-		}
-	}
-	return out, nil
-}
-
-func (c *Coordinator) seriesEquivalents(ctx context.Context, id int64) ([]debrid.EquivalentRow, error) {
-	if c.series == nil {
-		return nil, nil
-	}
-	s, err := c.series.Get(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	seasons := map[int]bool{}
-	for _, sn := range s.Seasons {
-		for _, e := range sn.Episodes {
-			if e.HasFile && e.FilePath != "" && sn.SeasonNumber > 0 {
-				seasons[sn.SeasonNumber] = true
-			}
-		}
-	}
-	if len(seasons) == 0 {
-		return nil, nil
-	}
-	title := indexerQuery(s.Title)
-	res, err := c.search(ctx, seriesQuery(s, title, 100))
-	if err != nil {
-		return nil, err
-	}
-	releases := c.searchSeasons(ctx, s, title, sortedSeasons(seasons), res.Releases)
-	blocked, err := c.blockedSetSeries(ctx, s.ID)
-	if err != nil {
-		return nil, err
-	}
-	fit := c.seriesFit(ctx)
-	rts := newRuntimeIndex(s)
-	byName := map[string]indexer.Release{}
-	var cands []quality.Candidate
-	for _, rel := range c.networks(ctx).usable(ctx, releases) {
-		if blocked[normTitle(rel.Title)] || !searchTitleMatches(fit, rel.Title, s) || !seasonLevel(parser.Parse(rel.Title)) {
-			continue
-		}
-		byName[rel.Title] = rel
-		cands = append(cands, c.newSeriesCandidate(ctx, s, rts, rel))
-	}
-	profile := c.effectiveProfile(ctx, s.QualityProfile, quality.MediaSeries)
-	decision := c.quality.Decide(ctx, profile, cands)
-	var rels []indexer.Release
-	for _, ev := range decision.Eligible {
-		rels = append(rels, byName[ev.Candidate.Name])
-	}
-	offer, byKey := c.debridOffer(ctx, rels)
-	if len(offer) == 0 {
-		return nil, nil
-	}
-	hashes := make([]string, 0, len(offer))
-	for _, o := range offer {
-		hashes = append(hashes, o.Hash)
-	}
-	cached, err := c.debrid.CachedAmong(ctx, hashes)
-	if err != nil {
-		return nil, err
-	}
-	covered := map[int]bool{}
-	for _, o := range offer {
-		if _, ok := cached[o.Hash]; !ok {
-			continue
-		}
-		pr := parser.Parse(byKey[o.Key].Title)
-		if pr.Complete {
-			for sn := range seasons {
-				covered[sn] = true
-			}
-		}
-		for _, sn := range pr.Seasons {
-			covered[sn] = true
-		}
-	}
-	var out []debrid.EquivalentRow
-	for _, sn := range s.Seasons {
-		if !covered[sn.SeasonNumber] {
-			continue
-		}
-		for _, e := range sn.Episodes {
-			if e.HasFile && e.FilePath != "" {
-				out = append(out, debrid.EquivalentRow{Kind: debrid.RowEpisode, ID: e.ID})
-			}
-		}
-	}
-	return out, nil
 }

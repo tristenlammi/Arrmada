@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { ApiError } from "../../lib/api";
 import {
-  debridApi, debridSize, type DebridCheck, type DebridKeeper, type DebridMount, type DebridState, type DebridStatus, type DebridTurnOff,
-  type DebridTurnOffMode, type DebridUnavailable, type DebridUnfinishedDelete,
+  EQUIV_RATE_MAX, EQUIV_RATE_MIN, debridApi, debridSize, equivalentsLine, type DebridCheck, type DebridEquivalents, type DebridKeeper,
+  type DebridMount, type DebridState, type DebridStatus, type DebridTurnOff, type DebridTurnOffMode, type DebridUnavailable,
+  type DebridUnfinishedDelete,
 } from "../../lib/debridApi";
 import { useMe } from "../../lib/me";
 import { setQueryData, useQuery } from "../../lib/query";
@@ -60,6 +61,35 @@ function KeeperLine({ k }: { k?: DebridKeeper }) {
     <div className="flex flex-col gap-0.5" aria-label="TorBox keeper">
       <p className="m-0 text-xs text-ink-faint">{parts.join(" ")}</p>
       {k.error && <p role="alert" className="m-0 text-xs" style={{ color: "var(--reject-text)" }}>Last check failed: {k.error}</p>}
+    </div>
+  );
+}
+
+// EquivalentsSearch is the paced search for other releases TorBox has cached, for files it
+// doesn't have exactly (most of a library Radarr or Sonarr imported has no recorded
+// torrent), with its pace. It only records what it finds; Delete (Locally) is still the
+// admin's, file by file.
+function EquivalentsSearch({ e, busy, onRate }: { e: DebridEquivalents; busy: boolean; onRate: (n: number) => void }) {
+  const [rate, setRate] = useState(String(e.per_hour));
+  useEffect(() => setRate(String(e.per_hour)), [e.per_hour]);
+  const n = Number(rate);
+  const valid = Number.isInteger(n) && n >= EQUIV_RATE_MIN && n <= EQUIV_RATE_MAX;
+  return (
+    <div aria-label="Search for other releases" className="flex flex-col gap-1.5">
+      <p data-testid="debrid-equivalents" className="m-0 text-xs text-ink-faint">
+        {equivalentsLine(e)}
+        {(e.failed ?? 0) > 0 ? ` ${plural(e.failed ?? 0, "search", "searches")} failed; each is tried again in a day.` : ""}
+      </p>
+      <p className="m-0 text-xs text-ink-faint">
+        For files TorBox doesn&apos;t have exactly, Arrmada searches your indexers for another release your quality profile accepts, biggest first, a few an hour. Torrent indexers only. Each search may also fetch a few .torrent files from your indexers. Each film or season is searched again after 14 days. It only notes what it finds.
+      </p>
+      <div className="flex flex-wrap items-end gap-2">
+        <Field label="Searches an hour" hint={`${EQUIV_RATE_MIN} to ${EQUIV_RATE_MAX}. Lower is gentler on your indexers.`}>
+          <Input type="number" min={EQUIV_RATE_MIN} max={EQUIV_RATE_MAX} step={1} value={rate} onChange={(ev) => setRate(ev.target.value)}
+            aria-label="Searches an hour" className="w-24" />
+        </Field>
+        <Button size="sm" variant="secondary" onClick={() => onRate(n)} disabled={!valid || n === e.per_hour} busy={busy} busyLabel="Saving…">Save</Button>
+      </div>
     </div>
   );
 }
@@ -233,7 +263,7 @@ export function DebridCard() {
   const { setDebrid } = useMe();
   const toast = useToast();
   const [key, setKey] = useState("");
-  const [busy, setBusy] = useState<"" | "key" | "test" | "clear" | "sweep" | "dismiss" | "turnoff" | "forget" | DebridState>("");
+  const [busy, setBusy] = useState<"" | "key" | "test" | "clear" | "sweep" | "dismiss" | "turnoff" | "forget" | "rate" | DebridState>("");
   // The "forget this unfinished delete" confirmation: its path, or null.
   const [forgetting, setForgetting] = useState<string | null>(null);
   const [forgetError, setForgetError] = useState<string | null>(null);
@@ -291,7 +321,11 @@ export function DebridCard() {
   const clear = () => run("clear", async () => { apply(await debridApi.clearKey()); setCheck(null); });
   const sweepNow = () => run("sweep", async () => {
     await debridApi.sweep();
-    toast("Checking your library against TorBox. The badges update when it's done.");
+    toast("Checking your library against TorBox. The badges update when it's done. The search for other releases carries on with the next film or season.");
+  });
+  const setRate = (n: number) => run("rate", async () => {
+    apply(await debridApi.setEquivRate(n));
+    toast(`Searching for other releases at ${plural(n, "search", "searches")} an hour`);
   });
   const ask = () => {
     setAskError(null);
@@ -422,7 +456,7 @@ export function DebridCard() {
       {data.state !== "off" && (
         <div>
           <Button size="sm" variant="secondary" onClick={() => void sweepNow()} busy={busy === "sweep"} busyLabel="Starting…"
-            title="Ask TorBox now about every film and episode, instead of waiting for the daily check">
+            title="Ask TorBox now about every film and episode, instead of waiting for the daily check, and carry on searching for other releases">
             Check library now
           </Button>
         </div>
@@ -489,9 +523,10 @@ export function DebridCard() {
       {data.state !== "off" && sweep && (
         <p className="m-0 text-xs text-ink-faint">
           Last library check: {sweep.exact.toLocaleString()} of {sweep.files.toLocaleString()} files cached exactly ({debridSize(sweep.exact_bytes)}).
-          {sweep.no_hash > 0 ? ` ${sweep.no_hash.toLocaleString()} have no recorded torrent, so they can't be checked.` : ""}
+          {sweep.no_hash > 0 ? ` ${sweep.no_hash.toLocaleString()} have no recorded torrent; the search below looks for another release of them.` : ""}
         </p>
       )}
+      {data.state !== "off" && data.equivalents && <EquivalentsSearch e={data.equivalents} busy={busy === "rate"} onRate={(n) => void setRate(n)} />}
     </div>
   );
 }

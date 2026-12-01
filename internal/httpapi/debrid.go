@@ -34,6 +34,8 @@ func (a *api) registerDebridRoutes(mux *router) {
 	mux.HandleFunc("DELETE /api/v1/debrid/key", a.requireRole(auth.RoleAdmin, a.handleDebridClearKey))
 	mux.HandleFunc("POST /api/v1/debrid/test", a.requireRole(auth.RoleAdmin, a.handleDebridTest))
 	mux.HandleFunc("POST /api/v1/debrid/sweep", a.requireRole(auth.RoleAdmin, a.debridRoute(a.handleDebridSweep)))
+	// The paced search for other cached releases: how many searches an hour (admin).
+	mux.HandleFunc("PUT /api/v1/debrid/equivalents", a.requireRole(auth.RoleAdmin, a.debridRoute(a.handleDebridSetEquivRate)))
 	// The cache indicator on the library pages (read only, staff like the lists).
 	mux.HandleFunc("GET /api/v1/debrid/movies", a.requireRole(auth.RoleManager, a.debridRoute(a.handleDebridMovies)))
 	mux.HandleFunc("GET /api/v1/debrid/series", a.requireRole(auth.RoleManager, a.debridRoute(a.handleDebridSeries)))
@@ -297,9 +299,35 @@ func (a *api) handleDebridTest(w http.ResponseWriter, r *http.Request) {
 	a.writeJSON(w, http.StatusOK, res)
 }
 
-// handleDebridSweep checks the whole library now, as a job.
+// handleDebridSetEquivRate sets how many indexer searches an hour the search for other
+// cached releases may make: {"per_hour": 30}.
+func (a *api) handleDebridSetEquivRate(w http.ResponseWriter, r *http.Request) {
+	s, ok := a.debridService(w)
+	if !ok {
+		return
+	}
+	var body struct {
+		PerHour int `json:"per_hour"`
+	}
+	if !a.decodeJSON(w, r, &body) {
+		return
+	}
+	if err := s.SetEquivRate(r.Context(), body.PerHour); err != nil {
+		if errors.Is(err, debrid.ErrBadRate) {
+			a.writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		a.debridAnswer(w, nil, err)
+		return
+	}
+	a.writeJSON(w, http.StatusOK, s.Status(r.Context()))
+}
+
+// handleDebridSweep checks the whole library now, as a job, and lets the paced search for
+// other cached releases carry on at once (one search; the rest at its pace).
 func (a *api) handleDebridSweep(w http.ResponseWriter, r *http.Request) {
 	s := a.deps.Debrid
+	s.ContinueEquivalents(r.Context())
 	id, existing, ok := a.submitOr503(w, r, jobs.Spec{
 		Kind: "debrid.sweep", Target: "all", Timeout: 2 * time.Hour,
 		Fn: func(ctx context.Context, _ *jobs.Progress) (any, error) {

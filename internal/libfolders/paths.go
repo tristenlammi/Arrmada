@@ -53,6 +53,9 @@ var pathColumns = []pathColumn{
 	{table: "subtitle_probe_cache", column: "path", pk: true},
 	// A one-click issue fix remembers the file it acted on.
 	{table: "issues", column: "action_file"},
+	// TorBox's other release found for a local file (0359) names the file it was found for;
+	// moved with it, so the record still matches the file in its new folder.
+	{table: "debrid_equivalents", column: "local_path"},
 }
 
 // ignoredPathColumns are path columns that never hold a Movies or TV library file, or

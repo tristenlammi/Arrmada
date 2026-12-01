@@ -80,6 +80,7 @@ func (s *Service) syncRepointTask(ctx context.Context) {
 	switch active := s.Active(ctx); {
 	case active && !s.repointRegistered:
 		s.registerKeeper()
+		s.syncEquivTask(true)
 		// Every 5 minutes, links on Arrmada's mount move to TorBox's own once its WebDAV
 		// lists them, so playback stops depending on Arrmada.
 		s.serveSched.Register(RepointTask, 5*time.Minute, false, s.RepointIfActive,
@@ -93,6 +94,7 @@ func (s *Service) syncRepointTask(ctx context.Context) {
 			s.serveSched.Unregister(KeeperTask)
 			s.keeperRegistered = false
 		}
+		s.syncEquivTask(false)
 	}
 }
 
