@@ -45,10 +45,21 @@ type EquivalentQuery struct {
 	Season int
 }
 
+// EquivalentResult is one search's answer: the rows a cached release would serve, and for
+// a show which seasons were searched (Seasons), which seasons' searches failed (Failed) and
+// how many indexer searches it made. A season in neither wasn't searched (the per-check
+// cap): its equivalents stand, and it isn't stamped as searched.
+type EquivalentResult struct {
+	Rows    []EquivalentRow
+	Seasons []int
+	Failed  []int
+	Queries int
+}
+
 // EquivalentFinder searches the indexers for one film or season (the automation's, wired in
 // main) and answers the rows with a file that a cached release meeting the profile would
 // serve, with the release for each.
-type EquivalentFinder func(ctx context.Context, q EquivalentQuery) ([]EquivalentRow, error)
+type EquivalentFinder func(ctx context.Context, q EquivalentQuery) (EquivalentResult, error)
 
 // SetEquivalentFinder installs the search behind the equivalent state.
 func (s *Service) SetEquivalentFinder(f EquivalentFinder) {
@@ -67,21 +78,23 @@ func (s *Service) equivalentFinder() EquivalentFinder {
 // equivalent (unless it's exact) with its release, and a file in q's scope that was
 // equivalent and wasn't found again goes back to unchecked. A search or TorBox that fails
 // changes nothing. It answers how many files and bytes have a cached copy now.
-func (s *Service) findEquivalents(ctx context.Context, q EquivalentQuery) (int, int64, error) {
+func (s *Service) findEquivalents(ctx context.Context, q EquivalentQuery) (int, int64, EquivalentResult, error) {
 	f := s.equivalentFinder()
 	if f == nil || !s.Active(ctx) || s.Provider == nil {
-		return 0, 0, nil
+		return 0, 0, EquivalentResult{}, nil
 	}
-	rows, err := f(ctx, q)
+	res, err := f(ctx, q)
 	if err != nil {
 		s.log().Warn("debrid: couldn't look for other cached releases", "media", q.Media, "id", q.ID, "season", q.Season, "err", err)
-		return 0, 0, err
+		return 0, 0, res, err
 	}
-	return s.recordEquivalents(ctx, q, rows)
+	n, b, err := s.recordEquivalents(ctx, q, res)
+	return n, b, res, err
 }
 
 // recordEquivalents writes a search's answer (findEquivalents).
-func (s *Service) recordEquivalents(ctx context.Context, q EquivalentQuery, found []EquivalentRow) (n int, bytes int64, err error) {
+func (s *Service) recordEquivalents(ctx context.Context, q EquivalentQuery, res EquivalentResult) (n int, bytes int64, err error) {
+	found := res.Rows
 	now := s.now().Unix()
 	err = store.WithTx(ctx, s.DB, func(tx *sql.Tx) error {
 		n, bytes = 0, 0
@@ -122,7 +135,7 @@ func (s *Service) recordEquivalents(ctx context.Context, q EquivalentQuery, foun
 			}
 		}
 		// What was equivalent in scope and wasn't found again isn't any more.
-		for _, st := range equivScope(q) {
+		for _, st := range equivScope(q, res) {
 			rows, err := tx.QueryContext(ctx, st.sql, st.args...)
 			if err != nil {
 				return err
@@ -161,19 +174,23 @@ func (s *Service) recordEquivalents(ctx context.Context, q EquivalentQuery, foun
 	return n, bytes, err
 }
 
-// equivScope is the rows (kind, id) in a search's scope that read equivalent now.
-func equivScope(q EquivalentQuery) []stmt {
+// equivScope is the rows (kind, id) in a search's scope that read equivalent now: a film's,
+// or a show's in the seasons actually searched (a season whose search failed, or that the
+// cap left out, keeps what it had).
+func equivScope(q EquivalentQuery, res EquivalentResult) []stmt {
+	if q.Media == MediaSeries {
+		var out []stmt
+		for _, n := range res.Seasons {
+			out = append(out, stmt{`SELECT 'episode', id FROM episodes WHERE series_id = ? AND season_number = ? AND cache_state = 'equivalent'`, []any{q.ID, n}})
+		}
+		return out
+	}
 	switch q.Media {
 	case MediaMovie:
 		return []stmt{
 			{`SELECT 'movie', id FROM movies WHERE id = ? AND cache_state = 'equivalent'`, []any{q.ID}},
 			{`SELECT 'version', id FROM movie_versions WHERE movie_id = ? AND cache_state = 'equivalent'`, []any{q.ID}},
 		}
-	case MediaSeries:
-		if q.Season < 0 {
-			return []stmt{{`SELECT 'episode', id FROM episodes WHERE series_id = ? AND cache_state = 'equivalent'`, []any{q.ID}}}
-		}
-		return []stmt{{`SELECT 'episode', id FROM episodes WHERE series_id = ? AND season_number = ? AND cache_state = 'equivalent'`, []any{q.ID, q.Season}}}
 	}
 	return nil
 }

@@ -257,7 +257,8 @@ func (s *Service) recordEquivRows(ctx context.Context, rows []RowRef, lib, newPa
 
 // restoreRowsLocked puts back an equivalent's rows (e.Restore) that are still recorded as
 // the swap left them (served by e.FileID). The caller holds cleanupMu.
-func (s *Service) restoreRowsLocked(ctx context.Context, e journalEntry) {
+func (s *Service) restoreRowsLocked(ctx context.Context, e journalEntry) error {
+	var failed error
 	for _, rv := range e.Restore {
 		table, _, ok := rowTable(rv.Row.Kind)
 		if !ok {
@@ -278,20 +279,46 @@ func (s *Service) restoreRowsLocked(ctx context.Context, e journalEntry) {
 		}
 		q += `source = 'local', debrid_file_id = 0 WHERE id = ? AND source = 'debrid' AND debrid_file_id = ?`
 		args = append(args, rv.Row.ID, e.FileID)
+		if restoreFault != nil {
+			if err := restoreFault(); err != nil {
+				failed = err
+				continue
+			}
+		}
 		up, err := s.DB.ExecContext(ctx, q, args...)
 		if err != nil {
 			s.log().Warn("debrid: couldn't put a row's record back", "path", e.Path, "err", err)
+			failed = err
 			continue
 		}
 		if n, _ := up.RowsAffected(); n != 1 {
 			continue
 		}
-		// The record's triggers reset the cache state; it's what it was again.
-		cache = append(cache, rv.Cols["cache_state"], dbValue(rv.Cols["cache_checked_at"]), rv.Row.ID)
+		// The record's triggers reset the cache state; it's what it was again, unless the
+		// release it was found with has gone meanwhile (the daily prune): then unchecked.
+		state, checked := rv.Cols["cache_state"], dbValue(rv.Cols["cache_checked_at"])
+		if state == CacheEquivalent {
+			var one int
+			if err := s.DB.QueryRowContext(ctx, `SELECT 1 FROM debrid_equivalents WHERE kind = ? AND row_id = ?`, string(rv.Row.Kind), rv.Row.ID).Scan(&one); err != nil {
+				state, checked = CacheUnchecked, int64(0)
+			}
+		}
+		cache = append(cache, state, checked, rv.Row.ID)
 		if _, err := s.DB.ExecContext(ctx, `UPDATE `+table+` SET cache_state = ?, cache_checked_at = ? WHERE id = ?`, cache...); err != nil {
 			s.log().Warn("debrid: couldn't put a row's cache state back", "path", e.Path, "err", err)
 		}
 	}
+	return failed
+}
+
+// restoreFault and ourLinkFault, when set (tests only), fail the record's restore and the
+// recovery's look at the new path's link: a database error.
+var restoreFault, ourLinkFault func() error
+
+// SetRecoveryFaultsForTest installs the faults; restore removes them. Tests only.
+func SetRecoveryFaultsForTest(restoreErr, linkErr func() error) (restore func()) {
+	restoreFault, ourLinkFault = restoreErr, linkErr
+	return func() { restoreFault, ourLinkFault = nil, nil }
 }
 
 // offloadMoved is Offload for another release whose library name (newPath) isn't the local
@@ -342,22 +369,20 @@ func (s *Service) offloadMoved(ctx context.Context, req OffloadRequest, lib, new
 		release()
 		s.dropFile(fileRow)
 	}
-	// The new name's folder, made only now (after the cheap checks); every undo removes the
-	// folders this swap made, and only while they're empty.
-	dirs, err := makeDirs(filepath.Dir(newPath))
-	if err != nil {
+	// The new name's folder, made only now (after the cheap checks). It's never removed
+	// again, even by an undo: an import may be about to use it, and an empty folder is
+	// harmless.
+	if err := os.MkdirAll(filepath.Dir(newPath), 0o755); err != nil {
 		forget()
 		return res, err
 	}
 	tmp, err := debridpath.MakeOffloadLink(newPath, target)
 	if err != nil {
-		removeDirs(dirs)
 		forget()
 		return res, err
 	}
 	pre := func(e error) (OffloadResult, error) {
 		_ = debridpath.RemoveOffloadLink(tmp)
-		removeDirs(dirs)
 		forget()
 		return OffloadResult{}, e
 	}
@@ -377,7 +402,7 @@ func (s *Service) offloadMoved(ctx context.Context, req OffloadRequest, lib, new
 		return pre(err)
 	}
 	entry := journalEntry{Path: lib, Aside: tmp, NewPath: newPath, OldAside: debridpath.AsideName(lib), Target: target,
-		Size: want.Size(), FileID: fileRow, Rows: req.Rows, Restore: snap, Dirs: dirs, At: s.now().Unix()}
+		Size: want.Size(), FileID: fileRow, Rows: req.Rows, Restore: snap, At: s.now().Unix()}
 	if err := s.journal(ctx, &entry); err != nil {
 		return pre(fmt.Errorf("write the journal: %w", err))
 	}
@@ -472,59 +497,38 @@ func (s *Service) pathRecordedByOthers(ctx context.Context, p string, rows []Row
 	return false, nil
 }
 
-// makeDirs makes dir and any missing parents, and answers the ones it made, deepest first.
-func makeDirs(dir string) ([]string, error) {
-	var made []string
-	for d := filepath.Clean(dir); ; d = filepath.Dir(d) {
-		if _, err := os.Lstat(d); err == nil {
-			break
-		} else if !errors.Is(err, fs.ErrNotExist) {
-			return nil, err
-		}
-		made = append(made, d)
-		if filepath.Dir(d) == d {
-			break
-		}
-	}
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return nil, err
-	}
-	return made, nil
-}
-
-// removeDirs removes the folders a swap made (deepest first), each only while it's empty.
-func removeDirs(dirs []string) {
-	for _, d := range dirs {
-		if err := os.Remove(d); err != nil {
-			return // not empty (something else is there now), or gone: leave it and its parents
-		}
-	}
-}
-
 // ourLinkAt reports whether p is the link a moved swap placed: a symlink to e.Target, or to
 // a file of the same name under TorBox's own mount (the repoint moved it), and no row other
-// than one this swap recorded (served by e.FileID) records p.
-func (s *Service) ourLinkAt(ctx context.Context, e journalEntry, p string) bool {
+// than one this swap recorded (served by e.FileID) records p. A database error is an error,
+// never a "no": the caller keeps the entry and looks again.
+func (s *Service) ourLinkAt(ctx context.Context, e journalEntry, p string) (bool, error) {
 	t, ok := debridpath.Target(p)
 	if !ok {
-		return false
+		return false, nil
+	}
+	if ourLinkFault != nil {
+		if err := ourLinkFault(); err != nil {
+			return false, err
+		}
 	}
 	twin := false
 	if r, ok := debridpath.Current(); ok && r.TorBox != "" {
 		twin = debridpath.Within(t, debridpath.Roots{TorBox: r.TorBox}) && filepath.Base(t) == filepath.Base(e.Target)
 	}
 	if filepath.Clean(t) != filepath.Clean(e.Target) && !twin {
-		return false
+		return false, nil
 	}
 	for _, k := range []RowKind{RowMovie, RowVersion, RowEpisode} {
 		table, col, _ := rowTable(k)
 		var n int
 		if err := s.DB.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+table+` WHERE `+col+` = ? AND NOT (source = 'debrid' AND debrid_file_id = ?)`,
-			p, e.FileID).Scan(&n); err != nil || n > 0 {
-			return false
+			p, e.FileID).Scan(&n); err != nil {
+			return false, err
+		} else if n > 0 {
+			return false, nil
 		}
 	}
-	return true
+	return true, nil
 }
 
 // recoverMovedLocked puts right an equivalent's swap to another path that didn't finish
@@ -590,9 +594,28 @@ func (s *Service) recoverMovedLocked(ctx context.Context, e journalEntry) bool {
 		s.noteStuck(e.Path, nil)
 		return true
 	}
-	// The local file is at its path (or was never recorded away): undo the rest. Our link
-	// goes first, while the rows still say it's theirs.
-	if s.ourLinkAt(ctx, e, e.NewPath) {
+	// The local file is at its path (or was never recorded away): undo the rest. Whose link
+	// is at the new path is decided first, while the rows still say whether it's theirs; then
+	// the rows get their old record, and only then does the link go, so a failure never
+	// leaves a row on a removed link. Any failure keeps the entry for the next sweep.
+	ours, err := s.ourLinkAt(ctx, e, e.NewPath)
+	if err != nil {
+		s.noteStuck(e.Path, fmt.Errorf("couldn't tell whose link is at the new path: %w", err))
+		return false
+	}
+	if recorded {
+		var rerr error
+		func() {
+			s.cleanupMu.Lock()
+			defer s.cleanupMu.Unlock()
+			rerr = s.restoreRowsLocked(ctx, e)
+		}()
+		if rerr != nil {
+			s.noteStuck(e.Path, fmt.Errorf("the record couldn't be put back: %w", rerr))
+			return false
+		}
+	}
+	if ours {
 		if err := debridpath.RemovePlacedLink(e.NewPath); err != nil {
 			s.log().Warn("debrid: couldn't take back a Delete (Locally)'s link at its new path", "path", e.NewPath, "err", err)
 			s.noteStuck(e.Path, err)
@@ -601,13 +624,8 @@ func (s *Service) recoverMovedLocked(ctx context.Context, e journalEntry) bool {
 	} else if _, ok := debridpath.Target(e.NewPath); ok {
 		s.log().Warn("debrid: left a TorBox link at a Delete (Locally)'s new path that isn't this swap's", "path", e.NewPath)
 	}
-	if recorded {
-		s.unrecord(ctx, e)
-	} else {
-		s.dropFile(e.FileID)
-	}
+	s.dropFile(e.FileID)
 	_ = debridpath.RemoveOffloadLink(e.Aside)
-	removeDirs(e.Dirs)
 	if err := s.journal(ctx, nil, e.Path); err != nil {
 		return false
 	}

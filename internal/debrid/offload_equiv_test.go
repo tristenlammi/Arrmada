@@ -53,6 +53,8 @@ func newEquivFixture(t *testing.T, moved bool) equivFixture {
 		e.newPath = filepath.Join(filepath.Dir(o.lib), "Sintel (2010) WEBDL-1080p.mkv")
 	}
 	exec(t, o.s.DB, `UPDATE movies SET cache_state = 'equivalent', cache_checked_at = 77, source_release = ? WHERE id = 1`, equivOldRelease)
+	exec(t, o.s.DB, `INSERT INTO debrid_equivalents (kind, row_id, info_hash, release_title, local_path, local_size) VALUES ('movie', 1, ?, ?, ?, ?)`,
+		h('e'), equivNewRelease, o.lib, len(o.bytes))
 	e.file = File{ID: "1", Name: "Sintel/Sintel.WEB.mkv", Size: int64(len(e.copy))}
 	writeBytes(t, filepath.Join(o.roots.Arrmada, "501", "Sintel", "Sintel.WEB.mkv"), e.copy)
 	return e
@@ -541,12 +543,16 @@ func TestEquivalentSearchPacing(t *testing.T) {
 	s.Now = func() time.Time { mu.Lock(); defer mu.Unlock(); return now }
 	advance := func(d time.Duration) { mu.Lock(); now = now.Add(d); mu.Unlock() }
 	var asked []EquivalentQuery
-	s.SetEquivalentFinder(func(_ context.Context, q EquivalentQuery) ([]EquivalentRow, error) {
+	s.SetEquivalentFinder(func(_ context.Context, q EquivalentQuery) (EquivalentResult, error) {
 		asked = append(asked, q)
-		if q.Media == MediaMovie && q.ID == 3 {
-			return []EquivalentRow{{Kind: RowMovie, ID: 3, Release: EquivalentRelease{Hash: h('c'), Title: "Usenet.2001.1080p.WEB-DL-X", Quality: "1080p WEB-DL"}}}, nil
+		res := EquivalentResult{Queries: 1}
+		if q.Media == MediaSeries {
+			res.Seasons = []int{q.Season}
 		}
-		return nil, nil
+		if q.Media == MediaMovie && q.ID == 3 {
+			res.Rows = []EquivalentRow{{Kind: RowMovie, ID: 3, Release: EquivalentRelease{Hash: h('c'), Title: "Usenet.2001.1080p.WEB-DL-X", Quality: "1080p WEB-DL"}}}
+		}
+		return res, nil
 	})
 	// Off: nothing.
 	if err := s.SearchEquivalentsIfDue(ctx); err != nil || len(asked) != 0 {
@@ -623,7 +629,7 @@ func TestEquivalentSearchPacing(t *testing.T) {
 		t.Fatal("not searched again after 14 days")
 	}
 	// Found no more: the equivalent goes.
-	if _, _, err := s.recordEquivalents(ctx, EquivalentQuery{Media: MediaMovie, ID: 3}, nil); err != nil {
+	if _, _, err := s.recordEquivalents(ctx, EquivalentQuery{Media: MediaMovie, ID: 3}, EquivalentResult{}); err != nil {
 		t.Fatal(err)
 	}
 	_ = db.QueryRow(`SELECT cache_state FROM movies WHERE id = 3`).Scan(&st)
@@ -643,9 +649,9 @@ func TestEquivalentSearchFailure(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	s.Now = func() time.Time { return now }
 	calls := 0
-	s.SetEquivalentFinder(func(context.Context, EquivalentQuery) ([]EquivalentRow, error) {
+	s.SetEquivalentFinder(func(context.Context, EquivalentQuery) (EquivalentResult, error) {
 		calls++
-		return nil, errors.New("every indexer failed")
+		return EquivalentResult{}, errors.New("every indexer failed")
 	})
 	turnOn(t, s)
 	for i := 0; i < 20; i++ {

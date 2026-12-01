@@ -80,6 +80,15 @@ func (s *Service) SwapAudioFits(ctx context.Context, ref, origLang string, local
 		}
 		return false
 	}
+	// An untagged track can't be told apart from any other: with one on the local file, a
+	// copy with fewer tracks may have lost it, so it's refused.
+	untagged := false
+	for _, l := range local {
+		untagged = untagged || l == "" || baseLang(l) == ""
+	}
+	if untagged && len(copy) < len(local) {
+		return "TorBox's copy has fewer audio tracks than the local file, which has one with no language tag"
+	}
 	// Whatever the rules: no audio language the local file has may be lost. An untagged
 	// track ("" or und) counts neither way.
 	for _, l := range local {

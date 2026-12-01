@@ -226,6 +226,8 @@ export interface DebridTitleFiles {
   files: DebridFile[];
   /** The title never goes to TorBox. */
   keep_local?: boolean;
+  /** Why a check didn't also search for other releases this time (the pace), and when it can. */
+  equivalents_note?: string;
 }
 
 /** A quality profile's TorBox policy for requests. */

@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
+	"strconv"
 )
 
 // What the library pages show. Every read here is refused while the switch is Off, so
@@ -117,6 +119,8 @@ type TitleFiles struct {
 	Files []FileCache `json:"files"`
 	// KeepLocal: the title never goes to TorBox (Phase 3).
 	KeepLocal bool `json:"keep_local"`
+	// EquivNote says why a check didn't search for other releases this time (the pace).
+	EquivNote string `json:"equivalents_note,omitempty"`
 }
 
 // MovieFiles is one film's tracks with files.
@@ -231,8 +235,10 @@ func (s *Service) CheckMovie(ctx context.Context, movieID int64) (TitleFiles, er
 	if _, err := s.Sweep(ctx, Scope{MovieID: movieID}); err != nil {
 		return TitleFiles{}, err
 	}
-	s.checkEquivalents(ctx, EquivalentQuery{Media: MediaMovie, ID: movieID})
-	return s.MovieFiles(ctx, movieID)
+	note := s.checkEquivalents(ctx, EquivalentQuery{Media: MediaMovie, ID: movieID})
+	out, err := s.MovieFiles(ctx, movieID)
+	out.EquivNote = note
+	return out, err
 }
 
 // CheckSeries checks one series now (exact hashes, then equivalents) and returns its
@@ -244,25 +250,38 @@ func (s *Service) CheckSeries(ctx context.Context, seriesID int64) (TitleFiles, 
 	if _, err := s.Sweep(ctx, Scope{SeriesID: seriesID}); err != nil {
 		return TitleFiles{}, err
 	}
-	s.checkEquivalents(ctx, EquivalentQuery{Media: MediaSeries, ID: seriesID, Season: -1})
-	return s.SeriesFiles(ctx, seriesID)
+	note := s.checkEquivalents(ctx, EquivalentQuery{Media: MediaSeries, ID: seriesID, Season: -1})
+	out, err := s.SeriesFiles(ctx, seriesID)
+	out.EquivNote = note
+	return out, err
 }
 
 // checkEquivalents is a title check's search for other cached releases. It counts as the
-// library search's look at the title's films or seasons, so that doesn't search them
-// again soon. One search at a time with the library search.
-func (s *Service) checkEquivalents(ctx context.Context, q EquivalentQuery) {
+// library search's look at the title's film or the seasons it searched, so that doesn't
+// search them again soon, and it moves the search's shared clock on by the searches it
+// made. At most one a gap (whatever title): sooner, it answers when it can run, and the
+// check is the exact one only. One search at a time with the library search.
+func (s *Service) checkEquivalents(ctx context.Context, q EquivalentQuery) string {
 	if s.equivalentFinder() == nil {
-		return
+		return ""
 	}
 	if !s.equiv.wait(ctx) {
-		return
+		return ""
 	}
 	defer s.equiv.release()
-	_, _, err := s.findEquivalents(ctx, q)
-	if err != nil && ctx.Err() != nil {
-		return
+	now := s.now().Unix()
+	if wait := s.titleCheckWait(ctx, now); wait > 0 {
+		return fmt.Sprintf("The search for other releases ran for a title %s ago, to spare your indexers; it can run again in %s.",
+			length(float64(s.equivGap(ctx)-wait)), length(float64(wait)))
 	}
-	s.noteTitleSearched(context.WithoutCancel(ctx), q, err)
+	_ = s.Settings.Set(ctx, keyEquivTitleAt, strconv.FormatInt(now, 10))
+	_, _, res, err := s.findEquivalents(ctx, q)
+	if err != nil && ctx.Err() != nil {
+		return ""
+	}
+	bg := context.WithoutCancel(ctx)
+	s.stampPace(bg, now, res.Queries)
+	s.noteTitleSearched(bg, q, res, err)
 	s.forgetEquivProgress()
+	return ""
 }

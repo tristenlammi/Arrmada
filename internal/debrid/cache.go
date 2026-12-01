@@ -247,10 +247,10 @@ func (s *Service) write(ctx context.Context, sc Scope, files []libFile, states [
 			q := `UPDATE ` + f.kind.table() + ` SET cache_state = ?, cache_checked_at = ?
 				WHERE id = ? AND (cache_state != ? OR cache_checked_at != ?)`
 			args := []any{states[i], checked, f.id, states[i], checked}
-			if sc.all() && states[i] != CacheExact {
-				// The daily sweep checks exact hashes only. An equivalent stands until the
-				// search for other releases looks at its film or season again (or its file
-				// changes); a title's own check looks again at once, so it starts afresh.
+			if states[i] != CacheExact {
+				// The exact check says nothing about other releases. An equivalent stands
+				// until the search for other releases looks at its film or season again
+				// (a title's check does, when the pace allows) or its file changes.
 				q += ` AND cache_state != ?`
 				args = append(args, CacheEquivalent)
 			}

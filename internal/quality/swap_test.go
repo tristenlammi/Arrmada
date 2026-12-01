@@ -88,7 +88,9 @@ func TestSwapAudioFits(t *testing.T) {
 		{[]string{"fre"}, []string{"fre"}, true}, // no Must to lose
 		{[]string{"eng", "jpn"}, []string{"jpn", "eng"}, true},
 		{[]string{"jpn"}, []string{"jpn", "eng"}, true},
-		{[]string{"", "jpn"}, []string{"jpn"}, true}, // an untagged track counts neither way
+		{[]string{"", "jpn"}, []string{"jpn"}, false},    // fewer tracks, and the local file has an untagged one
+		{[]string{"", "jpn"}, []string{"jpn", ""}, true}, // an untagged track counts neither way
+		{[]string{"", "jpn"}, []string{"jpn", "eng"}, true},
 		{[]string{"jpn"}, []string{"jpn", ""}, true},
 	}
 	for i, c := range cases {

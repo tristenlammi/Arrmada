@@ -132,6 +132,7 @@ export function DebridPanel({ kind, id }: { kind: Kind; id: number }) {
         Keep local
         <span className="text-xs text-ink-faint">New downloads for this {kind === "movie" ? "film" : "show"} never come from TorBox.</span>
       </label>
+      {data.equivalents_note && <p data-testid="debrid-equiv-note" className="m-0 mt-1 text-xs text-ink-faint">{data.equivalents_note}</p>}
       {error && <p role="alert" className="m-0 mt-2 text-sm" style={{ color: "var(--reject-text)" }}>{error}</p>}
     </section>
   );

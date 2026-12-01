@@ -75,9 +75,10 @@ func TestEquivalentRecoveryLeavesOthersLinks(t *testing.T) {
 	e.assertIntact(t)
 }
 
-// The new name's folders are made only for the swap, and an undo removes the ones it made
-// (while empty); a finished swap keeps them.
-func TestEquivalentNewFolderTidied(t *testing.T) {
+// The new name's folders are made only for the swap, after the cheap checks, and never
+// removed again (an import may be about to use them; an empty folder is harmless): a
+// refusal leaves an empty folder and the file as it was.
+func TestEquivalentNewFolderLeft(t *testing.T) {
 	e := newEquivFixture(t, true)
 	folder := filepath.Join(filepath.Dir(e.lib), "Sintel (2010) {edition}", "deeper")
 	e.newPath = filepath.Join(folder, "Sintel (2010).mkv")
@@ -86,19 +87,19 @@ func TestEquivalentNewFolderTidied(t *testing.T) {
 		t.Fatal("Offload succeeded")
 	}
 	e.s.WaitCleanup()
-	if _, err := os.Lstat(filepath.Dir(folder)); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("the swap's folders are left: %v", err)
+	if es, err := os.ReadDir(folder); err != nil || len(es) != 0 {
+		t.Fatalf("the swap's folder: %v %v", es, err)
 	}
+	_ = os.RemoveAll(filepath.Dir(folder))
 	e.assertIntact(t)
-
-	// A finished swap keeps them.
-	ok := newEquivFixture(t, true)
-	ok.newPath = filepath.Join(filepath.Dir(ok.lib), "New", "Sintel (2010).mkv")
-	res, err := ok.s.Offload(context.Background(), ok.req())
-	if err != nil {
-		t.Fatal(err)
+	// Refused before the folder is needed: none is made.
+	exec(t, e.s.DB, `INSERT INTO movie_versions (id, movie_id, label, has_file, file_path, size_bytes) VALUES (41, 1, 'x', 0, ?, 0)`, e.newPath)
+	if _, err := e.s.Offload(context.Background(), e.req()); !errors.Is(err, ErrPathTaken) {
+		t.Fatalf("err %v", err)
 	}
-	ok.assertSwapped(t, res)
+	if _, err := os.Lstat(folder); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatal("a folder was made for a refused swap")
+	}
 }
 
 // A new name another row records (even one whose file is missing) is refused before

@@ -366,9 +366,6 @@ type journalEntry struct {
 	Restore  []RowValues `json:"restore,omitempty"`
 	NewPath  string      `json:"new_path,omitempty"`
 	OldAside string      `json:"old_aside,omitempty"`
-	// Dirs are the folders a moved swap made for NewPath (deepest first), removed again
-	// by an undo while they're empty.
-	Dirs []string `json:"dirs,omitempty"`
 }
 
 // moved reports an equivalent's swap to another library path.
@@ -781,19 +778,24 @@ func (s *Service) undoSwap(ctx context.Context, e journalEntry, want fs.FileInfo
 	if err := debridpath.SwapBack(e.Path, e.Aside, e.Target, e.Size, want); err != nil {
 		return err
 	}
-	s.unrecord(ctx, e)
+	if err := s.unrecord(ctx, e); err != nil {
+		return err // the journal entry stays: the recovery puts the record back
+	}
 	s.journal(ctx, nil, e.Path)
 	return nil
 }
 
 // unrecord makes the rows local again (only those still served by the swap's file) and
-// forgets that file. An equivalent's rows get their old record back (e.Restore).
-func (s *Service) unrecord(ctx context.Context, e journalEntry) {
+// forgets that file. An equivalent's rows get their old record back (e.Restore). A row it
+// couldn't put back answers an error, and the file isn't forgotten then (a row may still
+// use it).
+func (s *Service) unrecord(ctx context.Context, e journalEntry) error {
+	var err error
 	func() {
 		s.cleanupMu.Lock()
 		defer s.cleanupMu.Unlock()
 		if len(e.Restore) > 0 {
-			s.restoreRowsLocked(ctx, e)
+			err = s.restoreRowsLocked(ctx, e)
 			return
 		}
 		for _, r := range e.Rows {
@@ -801,12 +803,17 @@ func (s *Service) unrecord(ctx context.Context, e journalEntry) {
 			if !ok {
 				continue
 			}
-			if _, err := s.DB.ExecContext(ctx, `UPDATE `+table+` SET source = 'local', debrid_file_id = 0 WHERE id = ? AND source = 'debrid' AND debrid_file_id = ?`, r.ID, e.FileID); err != nil {
-				s.log().Warn("debrid: couldn't put a row back to local", "path", e.Path, "err", err)
+			if _, uerr := s.DB.ExecContext(ctx, `UPDATE `+table+` SET source = 'local', debrid_file_id = 0 WHERE id = ? AND source = 'debrid' AND debrid_file_id = ?`, r.ID, e.FileID); uerr != nil {
+				s.log().Warn("debrid: couldn't put a row back to local", "path", e.Path, "err", uerr)
+				err = uerr
 			}
 		}
 	}()
+	if err != nil {
+		return err
+	}
 	s.dropFile(e.FileID)
+	return nil
 }
 
 // journal adds e (when not nil) or removes the entries for paths.
@@ -912,8 +919,7 @@ func (s *Service) recoverLocked(ctx context.Context, e journalEntry, want fs.Fil
 	// link goes.
 	if fi, err := os.Lstat(e.Aside); err == nil && fi.Mode()&fs.ModeSymlink != 0 && local == "" && original {
 		_ = debridpath.RemoveOffloadLink(e.Aside)
-		s.settle(ctx, e)
-		return true, true
+		return s.settle(ctx, e), true
 	}
 	if local == "" {
 		if pathFile && !original {
@@ -925,8 +931,13 @@ func (s *Service) recoverLocked(ctx context.Context, e journalEntry, want fs.Fil
 			s.noteStuck(e.Path, errOriginalNotFound)
 			return false, false
 		}
-		// The delete finished (the rows were recorded before it): nothing to put back.
 		_ = debridpath.RemoveOffloadLink(e.Aside)
+		if original {
+			// The original is back at its path (a swap back whose record didn't follow):
+			// the rows are put back too.
+			return s.settle(ctx, e), true
+		}
+		// The delete finished (the rows were recorded before it): nothing to put back.
 		s.journal(ctx, nil, e.Path)
 		return true, false
 	}
@@ -942,9 +953,8 @@ func (s *Service) recoverLocked(ctx context.Context, e journalEntry, want fs.Fil
 			return false, false
 		}
 		_ = debridpath.RemoveOffloadLink(e.Aside)
-		s.settle(ctx, e)
 		s.log().Warn("debrid: finished putting back a local file an interrupted Delete (Locally) left", "path", e.Path)
-		return true, true
+		return s.settle(ctx, e), true
 	case pathFile:
 		// Another file took the path meanwhile (an import). The admin asked for the file set
 		// aside to be deleted: it goes the normal way (the recycle bin), never over anything.
@@ -960,9 +970,8 @@ func (s *Service) recoverLocked(ctx context.Context, e journalEntry, want fs.Fil
 			return false, false
 		}
 		_ = debridpath.RemoveOffloadLink(e.Aside)
-		s.settle(ctx, e)
 		s.log().Warn("debrid: another file is at the path now, so the file an interrupted Delete (Locally) set aside went the normal way (as asked)", "path", e.Path)
-		return true, false
+		return s.settle(ctx, e), false
 	}
 	if err := debridpath.PutBack(e.Path, local, e.Size); err != nil {
 		s.log().Error("debrid: an interrupted Delete (Locally) left a local file beside its path, and it couldn't be put back",
@@ -971,9 +980,8 @@ func (s *Service) recoverLocked(ctx context.Context, e journalEntry, want fs.Fil
 		return false, false // the entry stays; the next sweep tries again
 	}
 	_ = debridpath.RemoveOffloadLink(e.Aside)
-	s.settle(ctx, e)
 	s.log().Warn("debrid: put back a local file an interrupted Delete (Locally) left aside", "path", e.Path)
-	return true, true
+	return s.settle(ctx, e), true
 }
 
 // offloadsPending reports whether an interrupted Delete (Locally) is still recorded (a
@@ -982,11 +990,19 @@ func (s *Service) offloadsPending(ctx context.Context) bool {
 	return s.Settings != nil && len(s.journalRead(ctx)) > 0
 }
 
-// settle sets an interrupted swap's rows back to local and clears its entry.
-func (s *Service) settle(ctx context.Context, e journalEntry) {
-	s.unrecord(ctx, e)
-	s.journal(ctx, nil, e.Path)
+// settle sets an interrupted swap's rows back to local and clears its entry. A record it
+// can't put back keeps the entry (the next sweep tries again): it reports whether it
+// settled.
+func (s *Service) settle(ctx context.Context, e journalEntry) bool {
+	if err := s.unrecord(ctx, e); err != nil {
+		s.noteStuck(e.Path, fmt.Errorf("the record couldn't be put back: %w", err))
+		return false
+	}
+	if err := s.journal(ctx, nil, e.Path); err != nil {
+		return false
+	}
 	s.noteStuck(e.Path, nil)
+	return true
 }
 
 // errOriginalNotFound is an unfinished Delete (Locally) whose original file can't be

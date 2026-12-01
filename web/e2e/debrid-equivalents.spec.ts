@@ -101,6 +101,20 @@ test.describe("admin, TorBox on", () => {
   });
 });
 
+test.describe("admin, TorBox on, the pace", () => {
+  test.use({ persona: "admin" });
+
+  test("a check that comes too soon after another says when the search for other releases can run", async ({ page }) => {
+    await on(page);
+    const note = "The search for other releases ran for a title 2m0s ago, to spare your indexers; it can run again in 4m0s.";
+    await page.route((u) => u.pathname === "/api/v1/debrid/movies/1/check", (route) =>
+      route.fulfill({ contentType: "application/json", body: JSON.stringify({ ...eq.movieOther, equivalents_note: note }) }));
+    await page.goto("/movies/1");
+    await page.getByTestId("debrid-panel").getByRole("button", { name: "Check TorBox" }).click();
+    await expect(page.getByTestId("debrid-equiv-note")).toHaveText(note);
+  });
+});
+
 test.describe("off (the default)", () => {
   test.use({ persona: "admin" });
 

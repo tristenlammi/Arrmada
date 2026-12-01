@@ -254,7 +254,9 @@ release**, and the confirmation names it and its quality. It's stricter than the
   upgrade is judged by);
 - it must be the same cut: a release naming an edition (Extended, Unrated, Director's Cut,
   IMAX, Remastered…) your file doesn't, or the other way round, is refused;
-- it must still be cached, and for an episode, the season pack must hold that episode;
+- it must still be cached, and for an episode, the season pack must hold a file whose own
+  name says that very season and episode (S01E02), with the pack numbered like the show;
+- for **anime**, only the same file is offered: its episodes can't be told apart by length;
 - ffprobe through the link must find a video stream, the same length as your file (within
   0.5%, or 10 seconds for a film and 5 for an episode when that's more), the same number of
   chapters when both have them, a picture no smaller, every audio language your file has,

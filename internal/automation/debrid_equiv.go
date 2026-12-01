@@ -48,17 +48,18 @@ import (
 
 // DebridEquivalents finds, for a film or one season of a show (every season for a title
 // check), the files a cached release meeting the profile would serve, and the release.
-func (c *Coordinator) DebridEquivalents(ctx context.Context, q debrid.EquivalentQuery) ([]debrid.EquivalentRow, error) {
+func (c *Coordinator) DebridEquivalents(ctx context.Context, q debrid.EquivalentQuery) (debrid.EquivalentResult, error) {
 	if c.debrid == nil {
-		return nil, nil
+		return debrid.EquivalentResult{}, nil
 	}
 	switch q.Media {
 	case debrid.MediaMovie:
-		return c.movieEquivalents(ctx, q.ID)
+		rows, err := c.movieEquivalents(ctx, q.ID)
+		return debrid.EquivalentResult{Rows: rows, Queries: 1}, err
 	case debrid.MediaSeries:
 		return c.seriesEquivalents(ctx, q.ID, q.Season)
 	}
-	return nil, nil
+	return debrid.EquivalentResult{}, nil
 }
 
 // releaseQuality is "1080p WEB-DL" for a release name, and its resolution.
@@ -173,39 +174,44 @@ func (c *Coordinator) movieEquivalents(ctx context.Context, id int64) ([]debrid.
 	return out, nil
 }
 
-// packEpisodes maps a season pack's files to the show's episodes the way a season grab maps
-// them (alias numbering, the series resolver, episode titles, only episodes the metadata
-// has). An episode two files claim is left out.
-func (c *Coordinator) packEpisodes(ctx context.Context, s series.Series, releaseName string, files []debrid.File) map[[2]int]debrid.File {
-	release := parser.Parse(releaseName)
+// ErrEquivAnime is a swap onto another release for an anime show.
+var ErrEquivAnime = errors.New("for anime only the same file is offered from TorBox: its episodes are numbered absolutely or by position and can't be told apart by length")
+
+// errPackNumbering is a pack numbered unlike the show.
+var errPackNumbering = errors.New("the season pack is numbered unlike the show")
+
+// packEpisodes maps a season pack's files to the show's episodes for a swap onto another
+// release, strictly: a file counts for an episode only when its own name states exactly
+// that season and episode (S01E02, 1x02), read by the parser, never by order, position,
+// title or alias. The whole pack is refused (errPackNumbering) when any file names an
+// episode the show doesn't have, or two files name the same episode: its numbering may be
+// another order's (DVD against aired). Files whose names state no episode are left out.
+// Anime is refused (ErrEquivAnime).
+func (c *Coordinator) packEpisodes(ctx context.Context, s series.Series, files []debrid.File) (map[[2]int]debrid.File, error) {
+	if s.IsAnime() {
+		return nil, ErrEquivAnime
+	}
 	out := map[[2]int]debrid.File{}
-	twice := map[[2]int]bool{}
 	for _, f := range files {
 		if !library.ListedEpisodeVideo(f.Name, f.Size) {
 			continue
 		}
-		base := filepath.Base(filepath.FromSlash(f.Name))
-		rel := inheritQuality(parser.Parse(base), release)
-		refs, ok := c.series.AliasEpisodes(ctx, s.ID, rel)
-		if !ok {
-			refs = c.series.ResolveEpisodes(ctx, s.ID, rel)
+		pr := parser.Parse(filepath.Base(filepath.FromSlash(f.Name)))
+		if !pr.SeasonExplicit || len(pr.Episodes) == 0 || len(pr.AbsoluteEpisodes) > 0 {
+			continue
 		}
-		refs = c.correctRefsByTitle(ctx, s, base, refs)
-		for _, r := range refs {
-			if !c.series.EpisodeExists(ctx, s.ID, r.Season, r.Episode) {
-				continue
+		for _, ep := range pr.Episodes {
+			if !c.series.EpisodeExists(ctx, s.ID, pr.Season, ep) {
+				return nil, fmt.Errorf("%w: it has S%02dE%02d, which the show doesn't", errPackNumbering, pr.Season, ep)
 			}
-			k := [2]int{r.Season, r.Episode}
+			k := [2]int{pr.Season, ep}
 			if _, dup := out[k]; dup {
-				twice[k] = true
+				return nil, fmt.Errorf("%w: two of its files are S%02dE%02d", errPackNumbering, pr.Season, ep)
 			}
 			out[k] = f
 		}
 	}
-	for k := range twice {
-		delete(out, k)
-	}
-	return out
+	return out, nil
 }
 
 // episodeSource is the release an episode linked from a pack file is recorded under, as a
@@ -232,13 +238,13 @@ func coversSeason(pr parser.Release, n int) bool {
 	return false
 }
 
-func (c *Coordinator) seriesEquivalents(ctx context.Context, id int64, season int) ([]debrid.EquivalentRow, error) {
+func (c *Coordinator) seriesEquivalents(ctx context.Context, id int64, season int) (res debrid.EquivalentResult, err error) {
 	if c.series == nil {
-		return nil, nil
+		return res, nil
 	}
 	s, err := c.series.Get(ctx, id)
 	if err != nil {
-		return nil, err
+		return res, err
 	}
 	seasons := map[int][]series.Episode{}
 	for _, sn := range s.Seasons {
@@ -252,7 +258,16 @@ func (c *Coordinator) seriesEquivalents(ctx context.Context, id int64, season in
 		}
 	}
 	if len(seasons) == 0 {
-		return nil, nil
+		return res, nil
+	}
+	if s.IsAnime() {
+		// Anime episodes are numbered absolutely or by position, often only seconds apart
+		// in length: nothing proves a pack file is the same episode. Only same-file swaps
+		// are offered; nothing is searched, and what was recorded before goes.
+		for n := range seasons {
+			res.Seasons = append(res.Seasons, n)
+		}
+		return res, nil
 	}
 	title := indexerQuery(s.Title)
 	// One tvsearch per season (the library search does one season at a time), torrent
@@ -264,32 +279,37 @@ func (c *Coordinator) seriesEquivalents(ctx context.Context, id int64, season in
 	var releases []indexer.Release
 	seen := map[string]bool{}
 	var lastErr error
-	searched := 0
 	for _, n := range sortedSeasons(want) {
-		if searched >= maxSeasonQueries || ctx.Err() != nil {
-			break
+		if res.Queries >= maxSeasonQueries || ctx.Err() != nil {
+			break // the rest aren't searched: neither stamped nor cleared
 		}
-		searched++
+		res.Queries++
 		q := seriesQuery(s, title, 100)
 		q.Season, q.TorrentOnly = n, true
-		res, err := c.search(ctx, q)
+		sr, err := c.search(ctx, q)
 		if err != nil {
 			lastErr = err
+			res.Failed = append(res.Failed, n)
 			continue
 		}
-		for _, r := range res.Releases {
+		res.Seasons = append(res.Seasons, n)
+		for _, r := range sr.Releases {
 			if !seen[r.Title] {
 				seen[r.Title] = true
 				releases = append(releases, r)
 			}
 		}
 	}
-	if len(releases) == 0 && lastErr != nil {
-		return nil, lastErr
+	if len(res.Seasons) == 0 && lastErr != nil {
+		return res, lastErr
+	}
+	searchedOK := map[int]bool{}
+	for _, n := range res.Seasons {
+		searchedOK[n] = true
 	}
 	blocked, err := c.blockedSetSeries(ctx, s.ID)
 	if err != nil {
-		return nil, err
+		return res, err
 	}
 	fit := c.seriesFit(ctx)
 	rts := newRuntimeIndex(s)
@@ -302,7 +322,7 @@ func (c *Coordinator) seriesEquivalents(ctx context.Context, id int64, season in
 		}
 		covers := false
 		for n := range seasons {
-			covers = covers || coversSeason(pr, n)
+			covers = covers || (searchedOK[n] && coversSeason(pr, n))
 		}
 		if !covers {
 			continue
@@ -318,7 +338,7 @@ func (c *Coordinator) seriesEquivalents(ctx context.Context, id int64, season in
 	}
 	offer, byKey := c.debridOfferBudget(ctx, rels, &offerBudget{fetches: debridFetches, hashes: map[string]string{}})
 	if len(offer) == 0 {
-		return nil, nil
+		return res, nil
 	}
 	hashes := make([]string, 0, len(offer))
 	for _, o := range offer {
@@ -326,7 +346,7 @@ func (c *Coordinator) seriesEquivalents(ctx context.Context, id int64, season in
 	}
 	cached, err := c.debrid.CachedAmong(ctx, hashes)
 	if err != nil {
-		return nil, err
+		return res, err
 	}
 	// Each cached pack, best first, with its files mapped to episodes when TorBox listed them.
 	type pack struct {
@@ -343,12 +363,18 @@ func (c *Coordinator) seriesEquivalents(ctx context.Context, id int64, season in
 		}
 		p := pack{rel: byKey[o.Key], hash: o.Hash, pr: parser.Parse(byKey[o.Key].Title)}
 		if len(cd.Files) > 0 {
-			p.files = c.packEpisodes(ctx, s, p.rel.Title, cachedFiles(cd))
+			files, err := c.packEpisodes(ctx, s, cachedFiles(cd))
+			if err != nil {
+				continue // numbered unlike the show: never offered
+			}
+			p.files = files
 		}
 		packs = append(packs, p)
 	}
-	var out []debrid.EquivalentRow
 	for n, eps := range seasons {
+		if !searchedOK[n] {
+			continue
+		}
 		for _, e := range eps {
 			cur := c.currentEpisodeFileOrName(ctx, s, e)
 			var pick *debrid.EquivalentRelease
@@ -378,11 +404,11 @@ func (c *Coordinator) seriesEquivalents(ctx context.Context, id int64, season in
 				}
 			}
 			if pick != nil {
-				out = append(out, debrid.EquivalentRow{Kind: debrid.RowEpisode, ID: e.ID, Release: *pick})
+				res.Rows = append(res.Rows, debrid.EquivalentRow{Kind: debrid.RowEpisode, ID: e.ID, Release: *pick})
 			}
 		}
 	}
-	return out, nil
+	return res, nil
 }
 
 // currentEpisodeFileOrName is the episode's file as the upgrade decisions judge it, read by
@@ -417,23 +443,6 @@ func (c *Coordinator) binOff(path string) bool {
 	}
 	_, err := b.For(path)
 	return errors.Is(err, library.ErrRecycleDisabled)
-}
-
-// releaseEdition is the cut a release (or its file) names: "" for none or a theatrical cut.
-func releaseEdition(names ...string) string {
-	for _, n := range names {
-		if n == "" {
-			continue
-		}
-		e := parser.NormalizeEdition(parser.Parse(filepath.Base(filepath.FromSlash(n))).Edition)
-		if e == "Theatrical" {
-			e = ""
-		}
-		if e != "" {
-			return e
-		}
-	}
-	return ""
 }
 
 // localEdition is the cut the local file's record or name says.
@@ -593,6 +602,9 @@ func (c *Coordinator) equivTitleOf(ctx context.Context, u offloadUnit) (equivTit
 		if err != nil {
 			return t, err
 		}
+		if s.IsAnime() {
+			return t, ErrEquivAnime
+		}
 		t.show = &s
 		var first *series.Episode
 		for _, sn := range s.Seasons {
@@ -641,7 +653,10 @@ func (c *Coordinator) equivTarget(ctx context.Context, t equivTitle, rec debrid.
 		return f, target, rec.Title, nil
 	}
 	s := *t.show
-	mapped := c.packEpisodes(ctx, s, rec.Title, files)
+	mapped, err := c.packEpisodes(ctx, s, files)
+	if err != nil {
+		return file, "", "", fmt.Errorf("%w: %v", ErrEquivNoFile, err)
+	}
 	var f debrid.File
 	for i, r := range t.refs {
 		got, ok := mapped[[2]int{r.Season, r.Episode}]

@@ -32,6 +32,10 @@ const (
 	// such search ran: at most one a gap, however often it's asked.
 	keyEquivNow   = "debrid.equiv_now"
 	keyEquivNowAt = "debrid.equiv_now_at"
+	// keyEquivNext is the shared clock: when the next indexer search may start (unix
+	// seconds). keyEquivTitleAt is when a title's check last searched.
+	keyEquivNext    = "debrid.equiv_next"
+	keyEquivTitleAt = "debrid.equiv_title_at"
 )
 
 // Limits on the search rate.
@@ -70,7 +74,16 @@ func (s *Service) SetEquivRate(ctx context.Context, n int) error {
 	if n < EquivRateMin || n > EquivRateMax {
 		return ErrBadRate
 	}
-	return s.Settings.Set(ctx, keyEquivRate, strconv.Itoa(n))
+	if err := s.Settings.Set(ctx, keyEquivRate, strconv.Itoa(n)); err != nil {
+		return err
+	}
+	// A faster pace counts from the last search at once, not from the clock the slower one
+	// set.
+	last, _ := strconv.ParseInt(s.Settings.Get(ctx, keyEquivLast, ""), 10, 64)
+	if next := s.equivNext(ctx); last > 0 && next > last+s.equivGap(ctx) {
+		_ = s.Settings.Set(ctx, keyEquivNext, strconv.FormatInt(last+s.equivGap(ctx), 10))
+	}
+	return nil
 }
 
 // equivState is the in-memory side of the search: one search at a time (the library
@@ -78,6 +91,10 @@ func (s *Service) SetEquivRate(ctx context.Context, n int) error {
 type equivState struct {
 	once sync.Once
 	sem  chan struct{}
+	// The account check's back-off while it fails (accountUsable).
+	amu       sync.Mutex
+	acctRetry time.Time
+	acctBad   bool
 	// The card's progress, kept a minute (EquivProgress).
 	pmu        sync.Mutex
 	progress   *EquivProgress
@@ -131,6 +148,7 @@ WITH files AS (
 	UNION ALL
 	SELECT 'series', series_id, season_number, MAX(size_bytes)
 	  FROM episodes WHERE has_file = 1 AND file_path != '' AND source = 'local' AND cache_state != 'exact' AND season_number > 0
+	   AND series_id NOT IN (SELECT id FROM series WHERE series_type = 'anime') -- only same-file swaps for anime
 	 GROUP BY series_id, season_number, file_path
 ), units AS (
 	SELECT media, title_id, season, SUM(bytes) AS bytes FROM files
@@ -281,32 +299,110 @@ func (s *Service) noteSearched(ctx context.Context, u EquivUnit, found int, serr
 	}
 }
 
-// noteTitleSearched records a title's Check TorBox as a search of each of its films or
-// seasons, so the library search doesn't do it again soon.
-func (s *Service) noteTitleSearched(ctx context.Context, q EquivalentQuery, serr error) {
+// noteTitleSearched records a title's Check TorBox as a search of its film, or of each of
+// its seasons that was searched (a failed one gets the day's retry; one the cap left out
+// isn't stamped), so the library search doesn't do them again soon.
+func (s *Service) noteTitleSearched(ctx context.Context, q EquivalentQuery, res EquivalentResult, serr error) {
 	if q.Media == MediaMovie {
-		s.noteSearched(ctx, EquivUnit{Media: MediaMovie, TitleID: q.ID}, 0, serr)
+		s.noteSearched(ctx, EquivUnit{Media: MediaMovie, TitleID: q.ID}, len(res.Rows), serr)
 		return
 	}
-	rows, err := s.DB.QueryContext(ctx, `SELECT DISTINCT season_number FROM episodes WHERE series_id = ? AND has_file = 1 AND season_number > 0`, q.ID)
-	if err != nil {
-		return
+	for _, n := range res.Seasons {
+		s.noteSearched(ctx, EquivUnit{Media: MediaSeries, TitleID: q.ID, Season: n}, 0, nil)
 	}
-	var seasons []int
-	for rows.Next() {
-		var n int
-		if rows.Scan(&n) == nil {
-			seasons = append(seasons, n)
-		}
-	}
-	rows.Close()
-	for _, n := range seasons {
-		s.noteSearched(ctx, EquivUnit{Media: MediaSeries, TitleID: q.ID, Season: n}, 0, serr)
+	for _, n := range res.Failed {
+		s.noteSearched(ctx, EquivUnit{Media: MediaSeries, TitleID: q.ID, Season: n}, 0, errors.New("the search failed"))
 	}
 }
 
-// SearchEquivalentsIfDue is the task: at most one search, when the last one was at least
-// an hour / EquivRate ago. Never while Off. Run now from the Tasks page searches at once.
+// The pace is one shared clock (keyEquivNext: when the next search may start), moved on by
+// every indexer search the library search or a title check makes: an hour / EquivRate per
+// search. A search asked for now (Run now, Check library now) may start early, at most once
+// a gap, and moves the clock on like any other.
+
+// equivSkew is how far in the future a recorded next time may be before it's taken for a
+// changed clock and ignored.
+const equivSkew = int64(2 * 24 * time.Hour / time.Second)
+
+// accountRetry is how long the library search waits before asking TorBox's account again
+// after the check failed.
+const accountRetry = 15 * time.Minute
+
+func (s *Service) equivGap(ctx context.Context) int64 { return int64(3600 / s.EquivRate(ctx)) }
+
+func (s *Service) equivNext(ctx context.Context) int64 {
+	n, _ := strconv.ParseInt(s.Settings.Get(ctx, keyEquivNext, ""), 10, 64)
+	return n
+}
+
+// paceDue reports whether a search may start now by the shared clock.
+func (s *Service) paceDue(ctx context.Context, now int64) bool {
+	next := s.equivNext(ctx)
+	return next <= 0 || now >= next-equivGrace || next-now > equivSkew
+}
+
+// stampPace moves the shared clock on by queries searches made now.
+func (s *Service) stampPace(ctx context.Context, now int64, queries int) {
+	if queries < 1 {
+		queries = 1
+	}
+	next := s.equivNext(ctx)
+	if next < now || next-now > equivSkew {
+		next = now
+	}
+	next += int64(queries) * s.equivGap(ctx)
+	if err := s.Settings.Set(ctx, keyEquivNext, strconv.FormatInt(next, 10)); err != nil {
+		s.log().Warn("debrid: couldn't record the search pace", "err", err)
+	}
+	_ = s.Settings.Set(ctx, keyEquivLast, strconv.FormatInt(now, 10))
+}
+
+// accountUsable reports whether TorBox can be asked now: no outage pause, and the account
+// check passes (asked at most every accountRetry while it's failing). A change either way
+// is logged once.
+func (s *Service) accountUsable(ctx context.Context) bool {
+	now := s.now()
+	s.equiv.amu.Lock()
+	retry := s.equiv.acctRetry
+	s.equiv.amu.Unlock()
+	ok, why := true, ""
+	switch {
+	case s.outage():
+		ok, why = false, "TorBox isn't answering"
+	case now.Before(retry):
+		return false
+	default:
+		actx, cancel := context.WithTimeout(ctx, pickTimeout)
+		acct, err := s.Provider.Account(actx)
+		cancel()
+		switch {
+		case err != nil:
+			ok, why = false, err.Error()
+		case !acct.Paid:
+			ok, why = false, ErrFreePlan.Error()
+		}
+	}
+	s.equiv.amu.Lock()
+	defer s.equiv.amu.Unlock()
+	if ok {
+		if s.equiv.acctBad {
+			s.log().Info("debrid: TorBox answers again; the search for other releases carries on")
+		}
+		s.equiv.acctBad, s.equiv.acctRetry = false, time.Time{}
+		return true
+	}
+	if !s.equiv.acctBad {
+		s.log().Warn("debrid: the search for other releases waits: TorBox's account can't be checked", "err", why)
+	}
+	s.equiv.acctBad = true
+	if why != "TorBox isn't answering" {
+		s.equiv.acctRetry = now.Add(accountRetry)
+	}
+	return false
+}
+
+// SearchEquivalentsIfDue is the task: at most one search, when the shared clock allows.
+// Never while Off. Run now (or Check library now) searches at once, at most once a gap.
 func (s *Service) SearchEquivalentsIfDue(ctx context.Context) error {
 	if !s.Active(ctx) || s.equivalentFinder() == nil {
 		return nil
@@ -316,41 +412,38 @@ func (s *Service) SearchEquivalentsIfDue(ctx context.Context) error {
 	}
 	defer s.equiv.release()
 	now := s.now().Unix()
-	last, _ := strconv.ParseInt(s.Settings.Get(ctx, keyEquivLast, ""), 10, 64)
-	gap := int64(3600 / s.EquivRate(ctx))
-	// A few seconds' grace, so a minute's tick that lands just short of the gap doesn't
-	// push the search a whole minute later (and the real rate under the setting).
-	due := last <= 0 || now < last || now-last >= gap-equivGrace
+	gap := s.equivGap(ctx)
+	due := s.paceDue(ctx, now)
 	asked := scheduler.TriggerOf(ctx) == scheduler.TriggerManual || s.Settings.Get(ctx, keyEquivNow, "") != ""
 	if !due {
-		// Run now, or Check library now: one search at once, then no more than one a gap,
-		// however often it's asked.
 		nowAt, _ := strconv.ParseInt(s.Settings.Get(ctx, keyEquivNowAt, ""), 10, 64)
-		if !asked || (nowAt > 0 && now >= nowAt && now-nowAt < gap-equivGrace) {
+		if !asked {
+			return nil
+		}
+		if nowAt > 0 && now >= nowAt && now-nowAt < gap-equivGrace {
+			// Asked again within the gap: answered (too soon), not kept for later.
+			_ = s.Settings.Set(ctx, keyEquivNow, "")
 			return nil
 		}
 	}
 	// TorBox out, or the account not usable: no indexer search is spent on a check that
 	// can't be made, and nothing is stamped.
-	if s.outage() {
-		return nil
-	}
-	actx, cancel := context.WithTimeout(ctx, pickTimeout)
-	acct, aerr := s.Provider.Account(actx)
-	cancel()
-	if aerr != nil || !acct.Paid {
-		s.log().Info("debrid: not searching for other releases now: TorBox's account can't be checked", "err", aerr)
+	if !s.accountUsable(ctx) {
 		return nil
 	}
 	u, ok, err := s.nextEquivUnit(ctx)
-	if err != nil || !ok {
+	if err != nil {
 		return err
 	}
-	// Recorded before the search, so a crash or a search that hangs never makes the next
-	// tick search again at once.
-	if err := s.Settings.Set(ctx, keyEquivLast, strconv.FormatInt(now, 10)); err != nil {
-		return err
+	if !ok {
+		if asked {
+			_ = s.Settings.Set(ctx, keyEquivNow, "") // nothing to search: the ask is spent
+		}
+		return nil
 	}
+	// The clock moves on before the search, so a crash or a search that hangs never makes
+	// the next tick search again at once.
+	s.stampPace(ctx, now, 1)
 	if asked {
 		_ = s.Settings.Set(ctx, keyEquivNow, "")
 		if !due {
@@ -361,14 +454,28 @@ func (s *Service) SearchEquivalentsIfDue(ctx context.Context) error {
 	sctx, cancel := context.WithTimeout(ctx, equivTimeout)
 	defer cancel()
 	q := EquivalentQuery{Media: u.Media, ID: u.TitleID, Season: u.Season}
-	n, bytes, serr := s.findEquivalents(sctx, q)
+	n, bytes, res, serr := s.findEquivalents(sctx, q)
 	if serr != nil && ctx.Err() != nil {
 		return ctx.Err() // stopped (Off, shutdown): not a failed search
+	}
+	if res.Queries > 1 {
+		s.stampPace(context.WithoutCancel(ctx), now, res.Queries-1)
 	}
 	s.noteSearched(context.WithoutCancel(ctx), u, n, serr)
 	s.log().Info("debrid: searched for other cached releases", "media", u.Media, "id", u.TitleID, "season", u.Season,
 		"found_files", n, "found_bytes", bytes, "err", serr)
 	return nil
+}
+
+// titleCheckWait is how long a title's Check TorBox must wait before it may search the
+// indexers for other releases again (one a gap, whatever title), 0 when it may now.
+func (s *Service) titleCheckWait(ctx context.Context, now int64) int64 {
+	at, _ := strconv.ParseInt(s.Settings.Get(ctx, keyEquivTitleAt, ""), 10, 64)
+	gap := s.equivGap(ctx)
+	if at <= 0 || now < at || now-at >= gap-equivGrace {
+		return 0
+	}
+	return gap - (now - at)
 }
 
 // ContinueEquivalents asks the next tick to search at once ("Check library now"): at most
