@@ -56,5 +56,9 @@ export default function App() {
 
   // Admins see the first-run wizard before the console until setup is done or skipped:
   // the staff routes wrap the console's frame in SetupGate (lib/routes.tsx).
-  return <RouterProvider router={router} />;
+  // useTransitions off keeps react-router 6's behaviour: each navigation renders at once.
+  // With 7's default (every navigation a transition) the address renders late, so two quick
+  // setSearchParams((p) => …) calls both start from the older address and the second drops
+  // the first's change (Discover's browse filters lost a genre that way).
+  return <RouterProvider router={router} useTransitions={false} />;
 }
