@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { CACHE_STATE_LABEL, debridActive, debridApi, debridSize, type CacheState, type DebridFile, type DebridTitleFiles } from "../lib/debridApi";
+import { cacheLabel, debridActive, debridApi, debridSize, type CacheState, type DebridFile, type DebridTitleFiles } from "../lib/debridApi";
 import { useMe } from "../lib/me";
 import { setQueryData, useQuery } from "../lib/query";
 import { Button, StatusChip } from "../ui";
@@ -25,10 +25,13 @@ export function useDebridTitle(kind: Kind, id: number): DebridTitleFiles | null 
   return on && q.data ? q.data : null;
 }
 
-/** The small "TorBox" chip on an episode (or any file) TorBox has cached exactly. */
-export function CacheChip({ state }: { state?: CacheState }) {
-  if (state !== "exact") return null;
-  return <StatusChip tone="good" size="xs" title="TorBox has this exact file cached">TorBox</StatusChip>;
+/** The small "TorBox" chip on an episode (or any file) TorBox has cached: the same file, or
+ * another release of it. */
+export function CacheChip({ state, file }: { state?: CacheState; file?: DebridFile }) {
+  const st = file?.state ?? state;
+  if (st === "exact") return <StatusChip tone="good" size="xs" title={cacheLabel({ state: "exact" })}>TorBox</StatusChip>;
+  if (st === "equivalent") return <StatusChip tone="accent" size="xs" title={cacheLabel({ state: "equivalent", other: file?.other })}>TorBox (other)</StatusChip>;
+  return null;
 }
 
 /** A season's "TorBox 8/10" summary in its header. */
@@ -36,8 +39,13 @@ export function SeasonCacheChip({ files, season }: { files: DebridFile[] | undef
   if (!files) return null;
   const mine = files.filter((f) => f.season === season);
   const exact = mine.filter((f) => f.state === "exact").length;
-  if (mine.length === 0 || exact === 0) return null;
-  return <StatusChip tone="good" title={`${exact} of ${mine.length} episode files are cached on TorBox exactly`}>TorBox {exact}/{mine.length}</StatusChip>;
+  const other = mine.filter((f) => f.state === "equivalent").length;
+  if (mine.length === 0 || exact + other === 0) return null;
+  const title = [
+    exact > 0 ? `${exact} on TorBox (same file)` : "",
+    other > 0 ? `${other} on TorBox (other release)` : "",
+  ].filter(Boolean).join(", ") + ` of ${mine.length} episode files`;
+  return <StatusChip tone="good" title={title}>TorBox {exact + other}/{mine.length}</StatusChip>;
 }
 
 function checkedLine(files: DebridFile[]): string {
@@ -85,7 +93,7 @@ export function DebridPanel({ kind, id }: { kind: Kind; id: number }) {
   const summary = files.length === 0
     ? "No files to check."
     : exact.length === 0
-      ? "TorBox has none of these files cached exactly."
+      ? (similar > 0 ? "TorBox has none of these files, but has another release." : "TorBox has none of these files cached exactly.")
       : `${exact.length} of ${files.length} file${files.length === 1 ? "" : "s"} cached on TorBox exactly (${debridSize(bytes)}).`;
 
   return (
@@ -100,12 +108,12 @@ export function DebridPanel({ kind, id }: { kind: Kind; id: number }) {
           </Button>
         </div>
       </div>
-      {kind === "movie" && files.length > 1 && (
+      {kind === "movie" && (files.length > 1 || similar > 0) && (
         <ul className="m-0 mt-2 flex list-none flex-col gap-1 p-0 text-sm">
           {files.map((f) => (
             <li key={f.version_id ?? 0} className="flex items-center gap-2">
               <span className="text-ink-dim">{f.label || "Main file"}</span>
-              <span style={{ color: f.state === "exact" ? "var(--good-text)" : f.state === "equivalent" ? "var(--accent-text)" : "var(--ink-faint)" }}>{CACHE_STATE_LABEL[f.state]}</span>
+              <span data-testid="debrid-file-state" style={{ color: f.state === "exact" ? "var(--good-text)" : f.state === "equivalent" ? "var(--accent-text)" : "var(--ink-faint)" }}>{cacheLabel(f)}</span>
               {f.served && <span className="text-xs text-ink-faint">From TorBox</span>}
             </li>
           ))}
@@ -114,11 +122,11 @@ export function DebridPanel({ kind, id }: { kind: Kind; id: number }) {
       {(served > 0 || similar > 0 || coming > 0) && (
         <p className="m-0 mt-1 text-sm text-ink-dim">
           {served > 0 && <span data-testid="debrid-served">From TorBox: {served} file{served === 1 ? "" : "s"}. </span>}
-          {similar > 0 && <span data-testid="debrid-similar">{similar} file{similar === 1 ? " has" : "s have"} a similar release cached on TorBox. </span>}
+          {similar > 0 && <span data-testid="debrid-similar">{similar} file{similar === 1 ? " has" : "s have"} another release cached on TorBox. </span>}
           {coming > 0 && <span data-testid="debrid-coming-back">Coming back locally: {coming} file{coming === 1 ? "" : "s"}.</span>}
         </p>
       )}
-      {files.length > 0 && <p className="m-0 mt-1 text-xs text-ink-faint">{checkedLine(files)}. Files with no recorded torrent can't be checked. Checking changes nothing.</p>}
+      {files.length > 0 && <p className="m-0 mt-1 text-xs text-ink-faint">{checkedLine(files)}. Checking also searches your indexers for another release your profile accepts. It changes nothing.</p>}
       <label className="mt-2 flex items-center gap-2 text-sm">
         <input type="checkbox" checked={!!data.keep_local} disabled={keepBusy} onChange={(e) => void keepLocal(e.target.checked)} data-testid="debrid-keep-local" />
         Keep local

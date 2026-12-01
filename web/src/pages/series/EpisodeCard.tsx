@@ -112,7 +112,7 @@ export function EpisodeCard({ series, ep, seasonMonitored = true, fit, last, onC
       { label: "Delete file…", tone: "danger" as const, onSelect: () => open({ kind: "delete", ep }) },
     ] : []),
     ...(ep.has_file && tb.canDelete && offloadable(torbox) ? [{ label: tb.running ? "Deleting locally…" : "Delete (Locally)…", tone: "danger" as const, disabled: tb.running,
-      onSelect: () => tb.deleteLocally({ season: ep.season_number, episode: ep.episode_number }, label, torbox?.size_bytes ?? 0) }] : []),
+      onSelect: () => tb.deleteLocally({ season: ep.season_number, episode: ep.episode_number }, label, torbox?.size_bytes ?? 0, torbox ? [torbox] : []) }] : []),
     ...(ep.has_file && tb.canBringBack && bringable(torbox) ? [{ label: "Bring back locally", disabled: tb.bringing,
       onSelect: () => tb.bringBack({ season: ep.season_number, episode: ep.episode_number }, label) }] : []),
     ...(ep.has_file && ep.file_path ? [{ label: "File details", onSelect: () => open({ kind: "file", ep }) }] : []),
@@ -197,7 +197,7 @@ export function EpisodeCard({ series, ep, seasonMonitored = true, fit, last, onC
           )}
           {ep.has_file && <AudioLangChips langs={ep.audio_langs} fit={ep.audio_lang_fit} />}
           {ep.has_file && subs && onSubs && !selecting && <EpisodeSubChip entry={subs} onOpen={onSubs} />}
-          {ep.has_file && <CacheChip state={cache} />}
+          {ep.has_file && <CacheChip state={cache} file={torbox} />}
         </div>
 
         {ep.overview && (

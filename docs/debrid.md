@@ -175,8 +175,28 @@ few seconds.
   before. A file served from TorBox takes a cached upgrade from TorBox (the link is
   swapped).
 - Requests and Activity → History say **From TorBox** for these.
-- **Check TorBox** on a title also searches your indexers for a similar cached release and
-  marks those files "Similar release cached". The daily check never searches.
+- **Check TorBox** on a title also searches your indexers for another cached release your
+  quality profile accepts, and marks those files "On TorBox (other release: …)". The daily
+  check never searches; the search for other releases (below) does, a few an hour.
+
+## Files with no recorded torrent: other releases
+
+Most of a library that came from Radarr or Sonarr has no recorded torrent, so TorBox can't
+be asked about the exact file. For those, Arrmada searches your indexers for **another
+release** of the film or season that TorBox has cached and your quality profile accepts.
+
+- It runs by itself while TorBox is On or Paused, **a few searches an hour** (30 by default;
+  set it on the Debrid card, from 1 to 60). It goes through films and seasons biggest first,
+  one indexer search each (season packs or bigger for shows), and uses your indexers the
+  normal way, with their limits and backoff.
+- A film or season searched in the last 14 days isn't searched again. It carries on where
+  it left off after a restart. **Check library now** lets it carry on at once with the next
+  one.
+- The Debrid card shows how far it got: "searched X of Y films and seasons not cached
+  exactly; Z have another release cached (N TB)".
+- It only notes what it finds: the badge says **On TorBox (other release: 1080p WEB-DL)**,
+  next to **On TorBox (same file)** for exact matches. Nothing is added to TorBox, linked or
+  deleted.
 
 - **Items you added yourself** on torbox.app are never removed from your account by
   Arrmada, even when a request used one and the title is later deleted. Only items Arrmada
@@ -206,8 +226,8 @@ few seconds.
 
 ## Delete (Locally) and Bring back locally
 
-For admins, with TorBox **On**. A film or episode whose file TorBox has cached exactly
-(the "TorBox" badge) gets **Delete (Locally)** next to its Delete file (a season next to
+For admins, with TorBox **On**. A film or episode TorBox has cached (the same file, or
+another release of it) gets **Delete (Locally)** next to its Delete file (a season next to
 Delete files, an episode in its menu). It deletes the file from your disk and keeps the
 title in your library, playing from TorBox. If TorBox ever loses it, it needs downloading
 again.
@@ -221,6 +241,24 @@ untouched, and the summary says why. A season runs file by file; two episodes in
 go together or not at all. The rclone mounts must be running (step 3), or every file stays
 local. A file a torrent client is still seeding has another copy on disk: deleting it
 locally frees no space until the torrent is removed.
+
+**Another release** (the "other release" badge): the file is **replaced by a different
+release**, and the confirmation names it and its quality. It's stricter than the same file:
+
+- the release must be one your quality profile would grab, at the same resolution or
+  higher, carrying nothing the profile avoids that your file doesn't, and ranked at least
+  as high as your file by the profile (the same rules an upgrade is judged by);
+- it must still be cached, and for an episode, the season pack must hold that episode;
+- ffprobe through the link must find a video stream, the same length as your file (within
+  2% or 3 minutes, whichever is smaller), a picture no smaller, and audio that keeps your
+  profile's required languages and adds none it avoids.
+
+If anything doesn't match, your file stays, untouched. Otherwise the link gets the name an
+import of that release would get (so Plex and Jellyfin may see a new file name), the title
+is recorded as that release, and History says "Deleted locally (now from TorBox, release
+…)". When the name changes, the link is put in place and recorded before your file goes to
+the recycle bin; if Arrmada stops part way, it puts your file back at its path. Subtitles
+next to your file stay where they are.
 
 **Bring back locally** on a file served from TorBox downloads it again the normal way (the
 file must be monitored, and a show's searching on). It keeps playing from TorBox until the
