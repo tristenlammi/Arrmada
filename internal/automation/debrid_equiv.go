@@ -55,8 +55,8 @@ func (c *Coordinator) DebridEquivalents(ctx context.Context, q debrid.Equivalent
 	}
 	switch q.Media {
 	case debrid.MediaMovie:
-		rows, err := c.movieEquivalents(ctx, q.ID)
-		return debrid.EquivalentResult{Rows: rows, Queries: 1}, err
+		rows, stats, err := c.movieEquivalents(ctx, q.ID)
+		return debrid.EquivalentResult{Rows: rows, Queries: 1, Stats: stats}, err
 	case debrid.MediaSeries:
 		return c.seriesEquivalents(ctx, q.ID, q.Season)
 	}
@@ -79,17 +79,18 @@ func equivRelease(rel indexer.Release, hash string, f debrid.File) debrid.Equiva
 // localFile reports whether a row's recorded file is local (not served from TorBox).
 func localFile(has bool, path string) bool { return has && path != "" && !debridpath.IsLink(path) }
 
-func (c *Coordinator) movieEquivalents(ctx context.Context, id int64) ([]debrid.EquivalentRow, error) {
+func (c *Coordinator) movieEquivalents(ctx context.Context, id int64) ([]debrid.EquivalentRow, debrid.EquivalentStats, error) {
+	var stats debrid.EquivalentStats
 	if c.movies == nil {
-		return nil, nil
+		return nil, stats, nil
 	}
 	m, err := c.movies.Get(ctx, id)
 	if err != nil {
-		return nil, err
+		return nil, stats, err
 	}
 	versions, err := c.movies.VersionRows(ctx, m.ID)
 	if err != nil {
-		return nil, err
+		return nil, stats, err
 	}
 	var have []movies.Version
 	for _, v := range versions {
@@ -98,7 +99,7 @@ func (c *Coordinator) movieEquivalents(ctx context.Context, id int64) ([]debrid.
 		}
 	}
 	if len(have) == 0 {
-		return nil, nil
+		return nil, stats, nil
 	}
 	keys := c.movieKeys(ctx, m)
 	// One search, torrent indexers only (TorBox can't use Usenet, and a newznab quota isn't
@@ -108,12 +109,14 @@ func (c *Coordinator) movieEquivalents(ctx context.Context, id int64) ([]debrid.
 	q.TorrentOnly = true
 	result, err := c.search(ctx, q)
 	if err != nil {
-		return nil, err
+		return nil, stats, err
 	}
+	stats.Releases = len(result.Releases)
 	byName, cands, err := c.candidatesFrom(ctx, m.ID, matchingMovieReleases(m, keys, result.Releases))
 	if err != nil {
-		return nil, err
+		return nil, stats, err
 	}
+	eligible := map[string]bool{}
 	type track struct {
 		v       movies.Version
 		profile string
@@ -130,6 +133,7 @@ func (c *Coordinator) movieEquivalents(ctx context.Context, id int64) ([]debrid.
 		var rels []indexer.Release
 		for _, ev := range decision.Eligible {
 			rels = append(rels, byName[ev.Candidate.Name])
+			eligible[ev.Candidate.Name] = true
 		}
 		offer, byKey := c.debridOfferBudget(ctx, rels, budget)
 		for _, o := range offer {
@@ -137,13 +141,16 @@ func (c *Coordinator) movieEquivalents(ctx context.Context, id int64) ([]debrid.
 		}
 		tracks = append(tracks, track{v: v, profile: profile, offer: offer, byKey: byKey})
 	}
+	stats.Eligible = len(eligible)
 	if len(all) == 0 {
-		return nil, nil
+		return nil, stats, nil
 	}
 	cached, err := c.debrid.CachedAmong(ctx, all)
 	if err != nil {
-		return nil, err
+		return nil, stats, err
 	}
+	stats.Cached = countCached(all, cached)
+	matched := map[string]bool{}
 	var out []debrid.EquivalentRow
 	for _, t := range tracks {
 		cur := c.currentMovieFile(ctx, m, t.v)
@@ -170,9 +177,22 @@ func (c *Coordinator) movieEquivalents(ctx context.Context, id int64) ([]debrid.
 		if pick != nil {
 			kind, rid := movieRow(m, t.v)
 			out = append(out, debrid.EquivalentRow{Kind: kind, ID: rid, Release: *pick})
+			matched[pick.Hash] = true
 		}
 	}
-	return out, nil
+	stats.Matched = len(matched)
+	return out, stats, nil
+}
+
+// countCached is how many distinct hashes among hashes TorBox has cached.
+func countCached[T any](hashes []string, cached map[string]T) int {
+	seen := map[string]bool{}
+	for _, h := range hashes {
+		if _, ok := cached[h]; ok {
+			seen[h] = true
+		}
+	}
+	return len(seen)
 }
 
 // ErrEquivAnime is a swap onto another release for an anime show.
@@ -320,83 +340,109 @@ func (c *Coordinator) seriesEquivalents(ctx context.Context, id int64, season in
 	if len(res.Seasons) == 0 && lastErr != nil {
 		return res, lastErr
 	}
-	searchedOK := map[int]bool{}
-	for _, n := range res.Seasons {
-		searchedOK[n] = true
-	}
+	res.Stats.Releases = len(releases)
 	blocked, err := c.blockedSetSeries(ctx, s.ID)
 	if err != nil {
 		return res, err
 	}
 	fit := c.seriesFit(ctx)
 	rts := newRuntimeIndex(s)
-	byName := map[string]indexer.Release{}
-	var cands []quality.Candidate
+	type usableRel struct {
+		rel indexer.Release
+		pr  parser.Release
+	}
+	var usable []usableRel
 	for _, rel := range c.networks(ctx).usable(ctx, releases) {
 		pr := parser.Parse(rel.Title)
 		if blocked[normTitle(rel.Title)] || !searchTitleMatches(fit, rel.Title, s) || !seasonLevel(pr) {
 			continue
 		}
-		covers := false
-		for n := range seasons {
-			covers = covers || (searchedOK[n] && coversSeason(pr, n))
-		}
-		if !covers {
-			continue
-		}
-		byName[rel.Title] = rel
-		cands = append(cands, c.newSeriesCandidate(ctx, s, rts, rel))
+		usable = append(usable, usableRel{rel, pr})
 	}
 	profile := c.effectiveProfile(ctx, s.QualityProfile, quality.MediaSeries)
-	decision := c.quality.Decide(ctx, profile, cands)
-	var rels []indexer.Release
-	for _, ev := range decision.Eligible {
-		rels = append(rels, byName[ev.Candidate.Name])
+	// Per season searched: the packs holding it that the profile would take, best first, and
+	// their hashes, with a .torrent fetch budget of its own (debridFetches a season, not a
+	// show). A hash read for one season isn't read again for another (a complete-series
+	// pack). Fetches stop at the search's time limit, like the searches, so the answer still
+	// leaves time for TorBox's check.
+	seasonOffer := map[int][]debrid.Release{}
+	byKey := map[string]indexer.Release{}
+	hashesRead := map[string]string{}
+	eligible := map[string]bool{}
+	var hashes []string
+	offered := map[string]bool{}
+	for _, n := range res.Seasons {
+		byName := map[string]indexer.Release{}
+		var cands []quality.Candidate
+		for _, u := range usable {
+			if coversSeason(u.pr, n) {
+				byName[u.rel.Title] = u.rel
+				cands = append(cands, c.newSeriesCandidate(ctx, s, rts, u.rel))
+			}
+		}
+		if len(cands) == 0 {
+			continue
+		}
+		decision := c.quality.Decide(ctx, profile, cands)
+		var rels []indexer.Release
+		for _, ev := range decision.Eligible {
+			rels = append(rels, byName[ev.Candidate.Name])
+			eligible[ev.Candidate.Name] = true
+		}
+		offer, keys := c.debridOfferBudget(sctx, rels, &offerBudget{fetches: debridFetches, hashes: hashesRead})
+		seasonOffer[n] = offer
+		for _, o := range offer {
+			byKey[o.Key] = keys[o.Key]
+			if !offered[o.Hash] {
+				offered[o.Hash] = true
+				hashes = append(hashes, o.Hash)
+			}
+		}
 	}
-	offer, byKey := c.debridOfferBudget(ctx, rels, &offerBudget{fetches: debridFetches, hashes: map[string]string{}})
-	if len(offer) == 0 {
+	res.Stats.Eligible = len(eligible)
+	if len(hashes) == 0 {
 		return res, nil
-	}
-	hashes := make([]string, 0, len(offer))
-	for _, o := range offer {
-		hashes = append(hashes, o.Hash)
 	}
 	cached, err := c.debrid.CachedAmong(ctx, hashes)
 	if err != nil {
 		return res, err
 	}
-	// Each cached pack, best first, with its files mapped to episodes when TorBox listed them.
+	res.Stats.Cached = countCached(hashes, cached)
+	// Each cached pack, with its files mapped to episodes when TorBox listed them.
 	type pack struct {
 		rel   indexer.Release
 		hash  string
 		pr    parser.Release
 		files map[[2]int]debrid.File // nil: TorBox listed no files
 	}
-	var packs []pack
-	for _, o := range offer {
-		cd, ok := cached[o.Hash]
-		if !ok {
-			continue
+	packOf := map[string]*pack{} // by hash; nil: not offered (numbered unlike the show)
+	packFor := func(o debrid.Release) *pack {
+		if p, ok := packOf[o.Hash]; ok {
+			return p
 		}
-		p := pack{rel: byKey[o.Key], hash: o.Hash, pr: parser.Parse(byKey[o.Key].Title)}
-		if len(cd.Files) > 0 {
-			files, err := c.packEpisodes(ctx, s, cachedFiles(cd))
-			if err != nil {
-				continue // numbered unlike the show: never offered
+		var p *pack
+		if cd, ok := cached[o.Hash]; ok {
+			p = &pack{rel: byKey[o.Key], hash: o.Hash, pr: parser.Parse(byKey[o.Key].Title)}
+			if len(cd.Files) > 0 {
+				files, err := c.packEpisodes(ctx, s, cachedFiles(cd))
+				if err != nil {
+					p = nil // numbered unlike the show: never offered
+				} else {
+					p.files = files
+				}
 			}
-			p.files = files
 		}
-		packs = append(packs, p)
+		packOf[o.Hash] = p
+		return p
 	}
-	for n, eps := range seasons {
-		if !searchedOK[n] {
-			continue
-		}
-		for _, e := range eps {
+	matched := map[string]bool{}
+	for _, n := range res.Seasons {
+		for _, e := range seasons[n] {
 			cur := c.currentEpisodeFileOrName(ctx, s, e)
 			var pick *debrid.EquivalentRelease
-			for _, p := range packs {
-				if !coversSeason(p.pr, n) {
+			for _, o := range seasonOffer[n] {
+				p := packFor(o)
+				if p == nil {
 					continue
 				}
 				var f debrid.File
@@ -421,10 +467,12 @@ func (c *Coordinator) seriesEquivalents(ctx context.Context, id int64, season in
 				}
 			}
 			if pick != nil {
-				res.Rows = append(res.Rows, debrid.EquivalentRow{Kind: debrid.RowEpisode, ID: e.ID, Release: *pick})
+				res.Rows = append(res.Rows, debrid.EquivalentRow{Kind: debrid.RowEpisode, ID: e.ID, Season: n, Release: *pick})
+				matched[pick.Hash] = true
 			}
 		}
 	}
+	res.Stats.Matched = len(matched)
 	return res, nil
 }
 

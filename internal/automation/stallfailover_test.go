@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -91,10 +92,16 @@ type fakeTorznab struct {
 	// failSeason are seasons whose tvsearch fails (a timeout, an indexer error).
 	failSeason map[int]bool
 	// delay holds every answer back this long (a slow indexer).
-	delay    time.Duration
-	down     bool
-	searches int
+	delay time.Duration
+	// torrentLinks: links are .torrent URLs (TorrentLinkPrefix + the title), not magnets, so
+	// a hash needs a fetch.
+	torrentLinks bool
+	down         bool
+	searches     int
 }
+
+// TorrentLinkPrefix starts a fakeTorznab .torrent link; the title follows, query-escaped.
+const TorrentLinkPrefix = "http://tracker.invalid/dl/"
 
 // offerForSeason puts titles on offer, sized in GiB, to season sn's queries only.
 func (f *fakeTorznab) offerForSeason(sn int, gib map[string]float64) {
@@ -163,8 +170,12 @@ func (f *fakeTorznab) handler() http.Handler {
 			if f.dead[title] {
 				seeders = 0
 			}
+			link := magnetFor(title)
+			if f.torrentLinks {
+				link = TorrentLinkPrefix + url.QueryEscape(title)
+			}
 			fmt.Fprintf(&b, `<item><title>%s</title><link>%s</link><size>%d</size><torznab:attr name="seeders" value="%d"/></item>`,
-				html.EscapeString(title), html.EscapeString(magnetFor(title)), size, seeders)
+				html.EscapeString(title), html.EscapeString(link), size, seeders)
 		}
 		b.WriteString(`</channel></rss>`)
 		w.Header().Set("Content-Type", "application/xml")
