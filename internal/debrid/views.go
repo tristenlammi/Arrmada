@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"time"
 )
 
 // What the library pages show. Every read here is refused while the switch is Off, so
@@ -236,7 +237,9 @@ func (s *Service) CheckMovie(ctx context.Context, movieID int64) (TitleFiles, er
 		return TitleFiles{}, err
 	}
 	note := s.checkEquivalents(ctx, EquivalentQuery{Media: MediaMovie, ID: movieID})
-	out, err := s.MovieFiles(ctx, movieID)
+	actx, cancel := answerContext(ctx)
+	defer cancel()
+	out, err := s.MovieFiles(actx, movieID)
 	out.EquivNote = note
 	return out, err
 }
@@ -251,9 +254,26 @@ func (s *Service) CheckSeries(ctx context.Context, seriesID int64) (TitleFiles, 
 		return TitleFiles{}, err
 	}
 	note := s.checkEquivalents(ctx, EquivalentQuery{Media: MediaSeries, ID: seriesID, Season: -1})
-	out, err := s.SeriesFiles(ctx, seriesID)
+	actx, cancel := answerContext(ctx)
+	defer cancel()
+	out, err := s.SeriesFiles(actx, seriesID)
 	out.EquivNote = note
 	return out, err
+}
+
+// answerContext is for reading a check's answer back: a search that used up the request's
+// time still answers with what the check recorded.
+func answerContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+}
+
+// seasonsWithLocalFiles counts a show's seasons (not specials) with a file on disk: the
+// seasons a title check's search for other releases covers.
+func (s *Service) seasonsWithLocalFiles(ctx context.Context, id int64) int {
+	var n int
+	_ = s.DB.QueryRowContext(ctx, `SELECT COUNT(DISTINCT season_number) FROM episodes
+		WHERE series_id = ? AND season_number > 0 AND has_file = 1 AND file_path != '' AND source = 'local'`, id).Scan(&n)
+	return n
 }
 
 // seriesIsAnime reports a show flagged anime (only same-file swaps are offered for it).
@@ -310,5 +330,10 @@ func (s *Service) checkEquivalents(ctx context.Context, q EquivalentQuery) strin
 	}
 	s.noteTitleSearched(bg, q, res, err)
 	s.forgetEquivProgress()
+	if q.Media == MediaSeries && res.Queries > 0 {
+		if total, done := s.seasonsWithLocalFiles(bg, q.ID), len(res.Seasons)+len(res.Failed); done < total {
+			return fmt.Sprintf("Searched %d of %d seasons for other releases; the library search does the rest over the next few hours.", done, total)
+		}
+	}
 	return ""
 }

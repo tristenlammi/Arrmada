@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/tristenlammi/arrmada/internal/debrid"
 	"github.com/tristenlammi/arrmada/internal/debrid/debridpath"
@@ -238,6 +239,10 @@ func coversSeason(pr parser.Release, n int) bool {
 	return false
 }
 
+// equivAnswerReserve is the time a show's search for other releases leaves, under a
+// deadline, for checking what it found with TorBox and answering.
+const equivAnswerReserve = 20 * time.Second
+
 func (c *Coordinator) seriesEquivalents(ctx context.Context, id int64, season int) (res debrid.EquivalentResult, err error) {
 	if c.series == nil {
 		return res, nil
@@ -279,14 +284,26 @@ func (c *Coordinator) seriesEquivalents(ctx context.Context, id int64, season in
 	var releases []indexer.Release
 	seen := map[string]bool{}
 	var lastErr error
+	// A title's Check TorBox answers in one request: stop starting season searches early
+	// enough to check what they found with TorBox and answer. The seasons left go to the
+	// library search.
+	sctx := ctx
+	if dl, ok := ctx.Deadline(); ok {
+		var cancel context.CancelFunc
+		sctx, cancel = context.WithDeadline(ctx, dl.Add(-equivAnswerReserve))
+		defer cancel()
+	}
 	for _, n := range sortedSeasons(want) {
-		if res.Queries >= maxSeasonQueries || ctx.Err() != nil {
+		if res.Queries >= maxSeasonQueries || sctx.Err() != nil {
 			break // the rest aren't searched: neither stamped nor cleared
 		}
 		res.Queries++
 		q := seriesQuery(s, title, 100)
 		q.Season, q.TorrentOnly = n, true
-		sr, err := c.search(ctx, q)
+		sr, err := c.search(sctx, q)
+		if err != nil && sctx.Err() != nil && ctx.Err() == nil {
+			break // cut off by the time limit, not failed: left for the library search
+		}
 		if err != nil {
 			lastErr = err
 			res.Failed = append(res.Failed, n)

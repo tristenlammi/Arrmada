@@ -90,8 +90,10 @@ type fakeTorznab struct {
 	dead     map[string]bool // titles with no seeders; 25 otherwise
 	// failSeason are seasons whose tvsearch fails (a timeout, an indexer error).
 	failSeason map[int]bool
-	down       bool
-	searches   int
+	// delay holds every answer back this long (a slow indexer).
+	delay    time.Duration
+	down     bool
+	searches int
 }
 
 // offerForSeason puts titles on offer, sized in GiB, to season sn's queries only.
@@ -125,6 +127,16 @@ func (f *fakeTorznab) offerSized(gib map[string]float64) {
 
 func (f *fakeTorznab) handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		delay := f.delay
+		f.mu.Unlock()
+		if delay > 0 {
+			select {
+			case <-time.After(delay):
+			case <-r.Context().Done():
+				return
+			}
+		}
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.searches++

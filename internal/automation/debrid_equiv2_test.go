@@ -1,10 +1,12 @@
 package automation
 
 import (
+	"context"
 	"fmt"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tristenlammi/arrmada/internal/debrid"
 )
@@ -131,5 +133,51 @@ func TestAnimeOnlySameFile(t *testing.T) {
 	}
 	if r.tb.count("add") != 0 {
 		t.Error("TorBox got an add")
+	}
+}
+
+// A show's Check TorBox answers in one request. Season searches slower than the time it
+// has left are cut off early enough to answer: the check still answers with its files, says
+// what wasn't searched, and doesn't record the cut-off season as failed or searched.
+func TestSlowSeasonSearchStillAnswers(t *testing.T) {
+	r := newEquivRig(t)
+	id, _ := lightsSeason(t, r, "Lights.S01E01.1080p.WEB-DL.x264-GRP.mkv", "Lights.S01E02.1080p.WEB-DL.x264-GRP.mkv", "Lights.S01E03.1080p.WEB-DL.x264-GRP.mkv")
+	r.ix.mu.Lock()
+	r.ix.delay = 5 * time.Second
+	r.ix.mu.Unlock()
+	// One second for searching, then the reserve for answering.
+	ctx, cancel := context.WithTimeout(r.ctx, equivAnswerReserve+time.Second)
+	defer cancel()
+	start := time.Now()
+	files, err := r.d.CheckSeries(ctx, id)
+	if err != nil {
+		t.Fatalf("the check failed instead of answering: %v", err)
+	}
+	if took := time.Since(start); took > 4*time.Second {
+		t.Errorf("took %s: the slow search wasn't cut off", took)
+	}
+	if len(files.Files) != 3 {
+		t.Errorf("answered %d files, want 3", len(files.Files))
+	}
+	if !strings.Contains(files.EquivNote, "Searched 0 of 1 seasons") {
+		t.Errorf("note %q, want it to say the season wasn't searched", files.EquivNote)
+	}
+	if got := r.episodeStates(t, id); strings.Join(got, ",") != ",," {
+		t.Errorf("states %v: nothing was searched, so nothing should read equivalent", got)
+	}
+
+	// With time enough (a fresh rig: the pace allows one title check at a time), the same
+	// check searches the season and finds the pack.
+	r = newEquivRig(t)
+	id, _ = lightsSeason(t, r, "Lights.S01E01.1080p.WEB-DL.x264-GRP.mkv", "Lights.S01E02.1080p.WEB-DL.x264-GRP.mkv", "Lights.S01E03.1080p.WEB-DL.x264-GRP.mkv")
+	files, err = r.d.CheckSeries(r.ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if files.EquivNote != "" {
+		t.Errorf("note %q after a full search", files.EquivNote)
+	}
+	if got := r.episodeStates(t, id); strings.Join(got, ",") != "equivalent,equivalent,equivalent" {
+		t.Errorf("states %v, want all three equivalent", got)
 	}
 }
