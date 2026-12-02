@@ -275,8 +275,16 @@ func (s *Service) Sweep(ctx context.Context, sc Scope) (SweepReport, error) {
 		}
 	}
 	rep.EquivDropped = len(dropped)
-	if err := s.write(ctx, sc, files, states, rep.At, dropped); err != nil {
+	forgotten, err := s.write(ctx, sc, files, states, rep.At, dropped)
+	if err != nil {
 		return rep, err
+	}
+	if len(forgotten) > 0 {
+		source := SourceLibrary
+		if !sc.all() {
+			source = SourceCheck
+		}
+		s.recordDropped(ctx, source, forgotten)
 	}
 	if len(dropped) > 0 {
 		s.forgetEquivProgress()
@@ -344,9 +352,12 @@ func decide(f libFile, cached map[string]Cached) string {
 }
 
 // write records the states in one transaction. Files with no recorded torrent go back
-// to unchecked, and so does any row in scope that no longer has a file.
-func (s *Service) write(ctx context.Context, sc Scope, files []libFile, states []string, at int64, dropped []equivRecorded) error {
-	return store.WithTx(ctx, s.DB, func(tx *sql.Tx) error {
+// to unchecked, and so does any row in scope that no longer has a file. It answers the
+// films and seasons whose other release was forgotten (due for a search again).
+func (s *Service) write(ctx context.Context, sc Scope, files []libFile, states []string, at int64, dropped []equivRecorded) ([]EquivUnit, error) {
+	var forgotten []EquivUnit
+	err := store.WithTx(ctx, s.DB, func(tx *sql.Tx) error {
+		forgotten = nil
 		// Other releases TorBox no longer has: the file goes back to unchecked (the exact
 		// state below is then written over it), the record goes, and its film or season is
 		// due for a search again. Only the database changes; no file is touched.
@@ -370,6 +381,7 @@ func (s *Service) write(ctx context.Context, sc Scope, files []libFile, states [
 				ON CONFLICT(media, title_id, season) DO UPDATE SET recheck = 1`, e.unit.Media, e.unit.TitleID, e.unit.Season); err != nil {
 				return err
 			}
+			forgotten = append(forgotten, e.unit)
 		}
 		for i, f := range files {
 			checked := at
@@ -415,6 +427,7 @@ func (s *Service) write(ctx context.Context, sc Scope, files []libFile, states [
 		}
 		return nil
 	})
+	return forgotten, err
 }
 
 type stmt struct {

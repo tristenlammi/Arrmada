@@ -304,6 +304,13 @@ func (c *Coordinator) seriesEquivalents(ctx context.Context, id int64, season in
 	var releases []indexer.Release
 	seen := map[string]bool{}
 	var lastErr error
+	// The same counts per season searched, for the Debrid card's recent searches.
+	res.SeasonStats = map[int]debrid.EquivalentStats{}
+	seasonStat := func(n int, f func(*debrid.EquivalentStats)) {
+		st := res.SeasonStats[n]
+		f(&st)
+		res.SeasonStats[n] = st
+	}
 	// A title's Check TorBox answers in one request: stop starting season searches early
 	// enough to check what they found with TorBox and answer. The seasons left go to the
 	// library search.
@@ -330,6 +337,7 @@ func (c *Coordinator) seriesEquivalents(ctx context.Context, id int64, season in
 			continue
 		}
 		res.Seasons = append(res.Seasons, n)
+		seasonStat(n, func(st *debrid.EquivalentStats) { st.Releases = len(sr.Releases) })
 		for _, r := range sr.Releases {
 			if !seen[r.Title] {
 				seen[r.Title] = true
@@ -389,6 +397,7 @@ func (c *Coordinator) seriesEquivalents(ctx context.Context, id int64, season in
 			rels = append(rels, byName[ev.Candidate.Name])
 			eligible[ev.Candidate.Name] = true
 		}
+		seasonStat(n, func(st *debrid.EquivalentStats) { st.Eligible = len(decision.Eligible) })
 		offer, keys := c.debridOfferBudget(sctx, rels, &offerBudget{fetches: debridFetches, hashes: hashesRead})
 		seasonOffer[n] = offer
 		for _, o := range offer {
@@ -408,6 +417,13 @@ func (c *Coordinator) seriesEquivalents(ctx context.Context, id int64, season in
 		return res, err
 	}
 	res.Stats.Cached = countCached(hashes, cached)
+	for n, offer := range seasonOffer {
+		hs := make([]string, 0, len(offer))
+		for _, o := range offer {
+			hs = append(hs, o.Hash)
+		}
+		seasonStat(n, func(st *debrid.EquivalentStats) { st.Cached = countCached(hs, cached) })
+	}
 	// Each cached pack, with its files mapped to episodes when TorBox listed them.
 	type pack struct {
 		rel   indexer.Release
@@ -437,6 +453,7 @@ func (c *Coordinator) seriesEquivalents(ctx context.Context, id int64, season in
 	}
 	matched := map[string]bool{}
 	for _, n := range res.Seasons {
+		seasonMatched := map[string]bool{}
 		for _, e := range seasons[n] {
 			cur := c.currentEpisodeFileOrName(ctx, s, e)
 			var pick *debrid.EquivalentRelease
@@ -469,8 +486,10 @@ func (c *Coordinator) seriesEquivalents(ctx context.Context, id int64, season in
 			if pick != nil {
 				res.Rows = append(res.Rows, debrid.EquivalentRow{Kind: debrid.RowEpisode, ID: e.ID, Season: n, Release: *pick})
 				matched[pick.Hash] = true
+				seasonMatched[pick.Hash] = true
 			}
 		}
+		seasonStat(n, func(st *debrid.EquivalentStats) { st.Matched = len(seasonMatched) })
 	}
 	res.Stats.Matched = len(matched)
 	return res, nil

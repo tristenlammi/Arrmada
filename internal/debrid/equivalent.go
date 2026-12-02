@@ -57,6 +57,17 @@ type EquivalentResult struct {
 	Queries int
 	// Stats counts what the search saw, for the title panel and the log.
 	Stats EquivalentStats
+	// SeasonStats is Stats per season searched, for a show's title check (the Debrid card's
+	// recent searches list each season). Optional: missing, a season's counts are unknown.
+	SeasonStats map[int]EquivalentStats
+	// recorded is what findEquivalents recorded, per season (0 for a film).
+	recorded map[int]foundCount
+}
+
+// foundCount is the local files (and their size) a cached release was recorded for.
+type foundCount struct {
+	files int
+	bytes int64
 }
 
 // EquivalentStats is what one search found, step by step: the releases the indexers
@@ -109,16 +120,17 @@ func (s *Service) findEquivalents(ctx context.Context, q EquivalentQuery) (int, 
 		s.log().Warn("debrid: couldn't look for other cached releases", "media", q.Media, "id", q.ID, "season", q.Season, "err", err)
 		return 0, 0, res, err
 	}
-	n, b, err := s.recordEquivalents(ctx, q, res)
+	n, b, per, err := s.recordEquivalents(ctx, q, res)
+	res.recorded = per
 	return n, b, res, err
 }
 
 // recordEquivalents writes a search's answer (findEquivalents).
-func (s *Service) recordEquivalents(ctx context.Context, q EquivalentQuery, res EquivalentResult) (n int, bytes int64, err error) {
+func (s *Service) recordEquivalents(ctx context.Context, q EquivalentQuery, res EquivalentResult) (n int, bytes int64, per map[int]foundCount, err error) {
 	found := res.Rows
 	now := s.now().Unix()
 	err = store.WithTx(ctx, s.DB, func(tx *sql.Tx) error {
-		n, bytes = 0, 0
+		n, bytes, per = 0, 0, map[int]foundCount{}
 		keep := map[RowRef]bool{}
 		for _, r := range found {
 			table, col, ok := rowTable(r.Kind)
@@ -153,6 +165,10 @@ func (s *Service) recordEquivalents(ctx context.Context, q EquivalentQuery, res 
 				keep[RowRef{Kind: r.Kind, ID: r.ID}] = true
 				n++
 				bytes += size
+				c := per[r.Season]
+				c.files++
+				c.bytes += size
+				per[r.Season] = c
 			}
 		}
 		// What was equivalent in scope and wasn't found again isn't any more.
@@ -192,7 +208,7 @@ func (s *Service) recordEquivalents(ctx context.Context, q EquivalentQuery, res 
 	if err != nil {
 		s.log().Warn("debrid: couldn't record other cached releases", "err", err)
 	}
-	return n, bytes, err
+	return n, bytes, per, err
 }
 
 // equivScope is the rows (kind, id) in a search's scope that read equivalent now: a film's,

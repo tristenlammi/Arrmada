@@ -351,12 +351,15 @@ func (s *Service) checkEquivalents(ctx context.Context, q EquivalentQuery) (stri
 		// Anime: only same-file swaps. Clearing what was recorded before asks no indexer, so
 		// it doesn't wait for the pace, and doesn't move it.
 		s.clearSeriesEquivalents(ctx, q.ID)
+		s.recordTitleSkip(ctx, q, ReasonAnime)
 		return "", nil
 	}
 	if s.KeepLocal(ctx, q.Media, q.ID) {
+		s.recordTitleSkip(ctx, q, ReasonKeepLocal)
 		return KeepLocalNote, nil
 	}
 	if wait := s.titleCheckWait(ctx, now); wait > 0 {
+		s.recordTitleSkip(ctx, q, ReasonPace)
 		return fmt.Sprintf("The search for other releases ran for a title %s ago, to spare your indexers; it can run again in %s.",
 			length(float64(s.equivGap(ctx)-wait)), length(float64(wait))), nil
 	}
