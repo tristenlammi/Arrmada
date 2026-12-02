@@ -54,7 +54,7 @@ func TestResumablePiecedEncodeIT(t *testing.T) {
 	defer func() { preflightMinDuration = 20 * 60 }()
 
 	newSvc := func() *Service {
-		sv := NewService(db, mv, nil, cfg, "ffmpeg", "ffprobe", scratch, recycle, log)
+		sv := NewService(db, mv, nil, nil, cfg, "ffmpeg", "ffprobe", scratch, recycle, log)
 		sv.SetHoldRoots(func() []libroots.Root { return []libroots.Root{{Name: "movies", Path: lib}} }, filepath.Join(dir, "db"))
 		return sv
 	}
@@ -285,7 +285,7 @@ func TestResumablePiecesAV1IT(t *testing.T) {
 	st, err := store.Open(filepath.Join(dir, "db"))
 	must(t, err)
 	defer st.Close()
-	s := NewService(st.DB(), nil, nil, settings.NewService(st.DB()), "ffmpeg", "ffprobe", filepath.Join(dir, "scratch"), filepath.Join(dir, "recycle"), testLogger())
+	s := NewService(st.DB(), nil, nil, nil, settings.NewService(st.DB()), "ffmpeg", "ffprobe", filepath.Join(dir, "scratch"), filepath.Join(dir, "recycle"), testLogger())
 	chunkSeconds = 10
 	defer func() { chunkSeconds = 300 }()
 

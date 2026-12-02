@@ -48,7 +48,7 @@ func TestKeepDolbyVisionIT(t *testing.T) {
 	db := st.DB()
 	log := testLogger()
 	mv := movies.NewService(db, nil, nil, lib, recycle, eventbus.New(log), log)
-	s := NewService(db, mv, nil, settings.NewService(db), "ffmpeg", "ffprobe", scratch, recycle, log)
+	s := NewService(db, mv, nil, nil, settings.NewService(db), "ffmpeg", "ffprobe", scratch, recycle, log)
 	s.SetHoldRoots(func() []libroots.Root { return []libroots.Root{{Name: "movies", Path: lib}} }, filepath.Join(dir, "db"))
 	var watching atomic.Bool
 	s.SetWatching(watching.Load, func() bool { return true })

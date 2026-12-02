@@ -760,6 +760,12 @@ func main() {
 		return automation.MusicPlacementPrefs{
 			WriteTags: settingsSvc.GetBool(ctx, settings.KeyMusicWriteTags, settings.MusicWriteTagsDefault),
 			Extras:    stage.ParseExtras(settingsSvc.Get(ctx, settings.KeyMusicExtras, stage.DefaultExtras)),
+			Transcode: automation.MusicTranscodePrefs{
+				Enabled:      settingsSvc.GetBool(ctx, settings.KeyMusicTranscode, settings.MusicTranscodeDefault),
+				Format:       settingsSvc.Get(ctx, settings.KeyMusicTranscodeFormat, settings.MusicTranscodeFormatDefault),
+				Quality:      settingsSvc.Get(ctx, settings.KeyMusicTranscodeQuality, settings.MusicTranscodeQualityDefault),
+				LosslessOnly: settingsSvc.GetBool(ctx, settings.KeyMusicTranscodeLosslessOnly, settings.MusicTranscodeLosslessOnlyDefault),
+			},
 		}
 	}, music.NewCAA(), automation.MusicAudioHash)
 	// A music import, retag or rename a crash stopped part way is finished or rolled back
@@ -1237,7 +1243,8 @@ func main() {
 			convertScratch = filepath.Join(cfg.DataDir, "convert")
 		}
 	}
-	convertSvc := convert.NewService(st.DB(), movieSvc, seriesSvc, settingsSvc, "ffmpeg", "ffprobe", convertScratch, "", modLog(log, "convert"))
+	convertSvc := convert.NewService(st.DB(), movieSvc, seriesSvc, musicSvc, settingsSvc, "ffmpeg", "ffprobe", convertScratch, "", modLog(log, "convert"))
+	convertSvc.SetMusic(musicSvc) // the music library files, for the queue below
 	// Converted originals wait in a hidden hold on their own library folder (same drive, a
 	// rename) for the undo window — never in the recycle bin, whose cap would purge them.
 	convertSvc.SetHoldRoots(func() []libroots.Root { return roots.Libraries(context.Background()) }, cfg.DataDir)
