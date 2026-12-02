@@ -101,6 +101,55 @@ test.describe("admin, TorBox on", () => {
   });
 });
 
+test.describe("admin, TorBox on, the search working", () => {
+  test.use({ persona: "admin" });
+
+  test("the card shows the overview, recent searches, up next and what was found, with links to the titles", async ({ page, api }) => {
+    await on(page);
+    await page.goto("/settings/connections#debrid");
+    const panel = page.locator("#debrid").getByTestId("debrid-search-activity");
+
+    const overview = panel.getByTestId("debrid-activity-overview");
+    await expect(overview).toContainText("58 of 3,275 films and seasons");
+    await expect(overview).toContainText("9 (31 files, 627 GB)");
+    await expect(overview).toContainText("3 Keep local, 12 anime");
+    await expect(overview).toContainText("30 searches an hour");
+    await expect(overview.getByTestId("debrid-activity-eta")).toContainText("About 4 days to search everything once at 30 an hour.");
+
+    const recent = panel.getByTestId("debrid-activity-recent");
+    await expect(recent).toContainText("140 releases → 22 in profile → 9 cached → 2 matched (2 files, 31 GB)");
+    await expect(recent).toContainText("not searched again while TorBox has it");
+    await expect(recent).toContainText("35 releases → 6 in profile → none cached");
+    await expect(recent).toContainText("next search in 30 days");
+    await expect(recent).toContainText("Indexer failed — tries again tomorrow");
+    await expect(recent).toContainText("every indexer timed out");
+    await expect(recent).toContainText("Already found — checked with TorBox (1 file, 9 GB)");
+    await expect(recent).toContainText("A deleted film");
+    await expect(recent.getByRole("link", { name: "Harbour Lights (2019) · Season 2" })).toHaveAttribute("href", "/series/1?season=2");
+    await expect(recent.getByRole("link", { name: "Iron Tide (2023)" })).toHaveAttribute("href", "/movies/5");
+    await expect(recent.getByRole("link", { name: "A deleted film" })).toHaveCount(0);
+
+    // Up next and Found start folded.
+    const next = panel.getByTestId("debrid-activity-next");
+    await next.locator("summary").click();
+    await expect(next.getByRole("link", { name: "Anchor Point (2020)" })).toHaveAttribute("href", "/movies/2");
+    await expect(next).toContainText("never searched");
+    const found = panel.getByTestId("debrid-activity-found");
+    await expect(found.locator("summary")).toContainText("Found · 9");
+    await found.locator("summary").click();
+    await expect(found).toContainText("Harbour.Lights.S02.1080p.WEB-DL-GRP");
+    await expect(found.getByRole("link", { name: "The Cartographer (2021)" })).toHaveAttribute("href", "/movies/1");
+    await found.getByRole("button", { name: "Show more (7 more)" }).click();
+    await expect.poll(() => api.callsTo("GET", "/api/v1/debrid/equivalents/activity?found_limit=200").length).toBe(1);
+
+    // A title link opens its page.
+    await recent.getByRole("link", { name: "Iron Tide (2023)" }).click();
+    await expect(page).toHaveURL(/\/movies\/5$/);
+    // Read only: nothing but reads went to the search.
+    expect(api.calls.filter((c) => c.path.startsWith("/api/v1/debrid/equivalents") && c.method !== "GET")).toEqual([]);
+  });
+});
+
 test.describe("admin, TorBox on, the pace", () => {
   test.use({ persona: "admin" });
 
@@ -123,6 +172,8 @@ test.describe("off (the default)", () => {
     await expect(page.locator("#debrid")).toBeVisible();
     await api.quiet();
     await expect(page.getByTestId("debrid-equivalents")).toHaveCount(0);
+    await expect(page.getByTestId("debrid-search-activity")).toHaveCount(0);
+    await expect(page.getByText("Recent searches")).toHaveCount(0);
     await expect(page.getByLabel("Searches an hour")).toHaveCount(0);
     expect(api.calls.filter((c) => c.path.includes("/debrid/equivalents"))).toEqual([]);
   });

@@ -10,6 +10,7 @@ import { setQueryData, useQuery } from "../../lib/query";
 import { Button, ConfirmDialog, useToast } from "../../ui";
 import { Field } from "../../ui/Field";
 import { Input } from "../../ui/Input";
+import { DebridSearchActivity } from "./DebridSearchActivity";
 
 // Debrid (TorBox), admin only, under Download clients on Settings → Connections. It's off
 // by default; this card is the only place it shows while off. Turning it on checks the
@@ -80,6 +81,7 @@ function EquivalentsSearch({ e, busy, onRate }: { e: DebridEquivalents; busy: bo
         {equivalentsLine(e)}
         {(e.failed ?? 0) > 0 ? ` ${plural(e.failed ?? 0, "search", "searches")} failed; each is tried again in a day.` : ""}
       </p>
+      <DebridSearchActivity />
       <p className="m-0 text-xs text-ink-faint">
         For files TorBox doesn&apos;t have exactly, Arrmada searches your indexers for another release your quality profile accepts, biggest first, a few an hour. Torrent indexers only. Each search may also fetch a few .torrent files from your indexers. Everything is searched once before anything is searched again. Where nothing was found it looks again after 30 days, then 60, then every 90 (new titles: a day later). Where another release was found it doesn&apos;t search again; the daily library check asks TorBox if it still has it. Keep local titles are skipped. It only notes what it finds.
       </p>
