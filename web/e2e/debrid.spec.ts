@@ -6,8 +6,9 @@ import * as debrid from "./fixtures/debrid";
 
 // Debrid (TorBox), docs/roadmap/DEBRID.md. Off by default: nothing about it shows anywhere
 // but its Settings card, and no page asks the server about it. On (or Paused), the Movies
-// and TV lists get a badge, a "Cached on TorBox" filter and a total, and title pages a
-// TorBox panel; season and episode rows get a chip.
+// and TV lists get a badge, "Fully cached" and "Partly cached on TorBox" filters, a total
+// and (for admins, while On) a bulk Delete (Locally), and title pages a TorBox panel;
+// season and episode rows get a chip.
 
 /** /status as the server says it with debrid switched on. */
 async function debridOn(page: Page, persona: Persona, state: "on" | "paused" = "on") {
@@ -113,8 +114,14 @@ test.describe("on", () => {
     await expect(page.getByTestId("debrid-total")).toContainText("2 films");
     await expect(page.getByRole("img", { name: "Cached on TorBox", exact: true })).toHaveCount(1); // The Cartographer
     await expect(page.getByRole("img", { name: "1 of 2 files cached on TorBox" })).toHaveCount(1); // Lanterns
-    await page.getByRole("button", { name: /^Cached on TorBox/ }).click();
+    await expect(page.getByTestId("debrid-total")).toContainText("1 fully cached, 1 partly");
+    await page.getByRole("button", { name: /^Fully cached on TorBox/ }).click();
     await expect(page.getByText("The Cartographer").first()).toBeVisible();
+    await expect(page.getByText("Lanterns")).toHaveCount(0);
+    await expect(page.getByText("Anchor Point")).toHaveCount(0);
+    await page.getByRole("button", { name: /^Partly cached on TorBox/ }).click();
+    await expect(page.getByText("Lanterns").first()).toBeVisible();
+    await expect(page.getByText("The Cartographer")).toHaveCount(0);
     await expect(page.getByText("Anchor Point")).toHaveCount(0);
   });
 
@@ -125,6 +132,8 @@ test.describe("on", () => {
     await expect(panel).toContainText("1 of 1 file cached on TorBox exactly");
     await panel.getByRole("button", { name: "Check TorBox" }).click();
     await expect.poll(() => api.callsTo("POST", "/api/v1/debrid/movies/1/check").length).toBe(1);
+    // The answer says what the search for other releases found.
+    await expect(panel.getByTestId("debrid-equiv-search")).toHaveText("Searched: 35 releases, 6 within your profile, 2 cached on TorBox, 1 matched.");
   });
 
   test("a show's season and episode rows carry the TorBox chip", async ({ page }) => {
@@ -140,8 +149,64 @@ test.describe("on", () => {
     await debridOn(page, "manager");
     await page.goto("/series");
     await expect(page.getByTestId("debrid-total")).toContainText("1 show with");
-    await page.getByRole("button", { name: /^Cached on TorBox/ }).click();
+    // Harbour Lights has 3 of its 4 episode files cached: partly, not fully.
+    await page.getByRole("button", { name: /^Partly cached on TorBox/ }).click();
     await expect(page.getByText("Harbour Lights").first()).toBeVisible();
     await expect(page.getByText("Saltwind")).toHaveCount(0);
+    await page.getByRole("button", { name: /^Fully cached on TorBox/ }).click();
+    await expect(page.getByText("Harbour Lights")).toHaveCount(0);
+  });
+
+  test("a manager gets no bulk Delete (Locally)", async ({ page, api }) => {
+    await debridOn(page, "manager");
+    await page.goto("/movies");
+    await expect(page.getByTestId("debrid-total")).toBeVisible();
+    await page.getByRole("button", { name: "Select", exact: true }).click();
+    await page.getByRole("button", { name: /^The Cartographer/ }).first().click();
+    await expect(page.getByText("1 selected")).toBeVisible();
+    await expect(page.getByTestId("bulk-delete-locally")).toHaveCount(0);
+    expect(api.callsTo("POST", "/api/v1/debrid/delete-local")).toHaveLength(0);
+  });
+});
+
+test.describe("bulk Delete (Locally), admin", () => {
+  test.use({ persona: "admin" });
+
+  test("the confirm states the counts first, then the run reports each title", async ({ page, api }) => {
+    await debridOn(page, "admin");
+    await page.goto("/movies");
+    await expect(page.getByTestId("debrid-total")).toBeVisible();
+    await page.getByRole("button", { name: "Select", exact: true }).click();
+    for (const t of ["The Cartographer", "Lanterns", "Anchor Point"]) await page.getByRole("button", { name: new RegExp(`^${t}`) }).first().click();
+    await expect(page.getByText("3 selected")).toBeVisible();
+    await page.getByTestId("bulk-delete-locally").click();
+    const dialog = page.getByRole("dialog", { name: "Delete 3 films locally?" });
+    const plan = dialog.getByTestId("bulk-delete-locally-plan");
+    await expect(plan).toContainText("These files will be deleted from disk.");
+    await expect(plan).toContainText("2 files of 2 films go to TorBox, freeing 36 GB.");
+    await expect(plan).toContainText("1 film is only partly cached: its other files stay on disk.");
+    await expect(plan).toContainText("1 film has nothing cached on TorBox and is skipped.");
+    // Cancel asks nothing.
+    await dialog.getByRole("button", { name: "Cancel" }).click();
+    expect(api.callsTo("POST", "/api/v1/debrid/delete-local")).toHaveLength(0);
+
+    await page.getByTestId("bulk-delete-locally").click();
+    await page.getByTestId("bulk-delete-locally-confirm").click();
+    await expect.poll(() => api.callsTo("POST", "/api/v1/debrid/delete-local")[0]?.body).toEqual({ media: "movie", ids: [1, 2, 4] });
+    const results = page.getByTestId("bulk-delete-locally-results");
+    await expect(results).toContainText("2 files deleted locally (36 GB freed) · 1 title skipped.");
+    await expect(results).toContainText("Lanterns");
+    await expect(results).toContainText("1 file not on TorBox kept");
+    await expect(results).toContainText("Anchor Point skipped: nothing cached on TorBox");
+  });
+
+  test("paused: no bulk Delete (Locally)", async ({ page }) => {
+    await debridOn(page, "admin", "paused");
+    await page.goto("/movies");
+    await expect(page.getByTestId("debrid-total")).toBeVisible();
+    await page.getByRole("button", { name: "Select", exact: true }).click();
+    await page.getByRole("button", { name: /^The Cartographer/ }).first().click();
+    await expect(page.getByText("1 selected")).toBeVisible();
+    await expect(page.getByTestId("bulk-delete-locally")).toHaveCount(0);
   });
 });

@@ -2,7 +2,9 @@ package debrid
 
 import (
 	"context"
+	"database/sql"
 	"errors"
+	"path/filepath"
 	"strconv"
 	"sync"
 	"time"
@@ -15,11 +17,23 @@ import (
 // Most of a library imported by Radarr or Sonarr has no recorded torrent, so the exact
 // check can't say anything about it. This search goes through the films and seasons whose
 // files aren't exact, biggest first (freeing space is the point), one indexer search at a
-// time, at most EquivRate an hour (30 by default, 1 to 60, set on the Debrid card), spread
-// out evenly. A film or season searched in the last 14 days is skipped. Where it got to is
-// in the database, so it carries on after a restart. It runs while On or Paused, and never
-// while Off (no task, no query). It only ever records what it found: nothing is added to
-// TorBox, linked or deleted.
+// time, at most EquivRate an hour (10 by default, 1 to 60, set on the Debrid card), spread
+// out evenly. Where it got to is in the database, so it carries on after a restart. It runs
+// while On or Paused, and never while Off (no task, no query). It only ever records what it
+// found: nothing is added to TorBox, linked or deleted.
+//
+// When a film or season is searched again (equivDueAt):
+//   - never twice before everything has been searched once (never-searched first);
+//   - never while every file it has reads equivalent: what was found is re-checked by the
+//     daily library check against TorBox's cache (no indexer), and a release no longer
+//     cached is forgotten and its film or season searched again (recheck);
+//   - a search that failed: a day later;
+//   - a new title (a release date in the last 60 days, or a file imported in the last 30):
+//     a day later;
+//   - otherwise, after an empty search 30 days, after two in a row 60, then every 90 (a
+//     search that found something, or one while the title was new, starts the count again).
+//
+// Keep local titles are never searched.
 
 // EquivTask is the paced search's task name.
 const EquivTask = "debrid-equivalent-search"
@@ -45,13 +59,19 @@ const (
 	EquivRateMax     = 60
 )
 
-// equivSearchEvery is how long a film or season searched is left before it's searched
-// again, and equivRetry how long one whose search failed waits.
+// How long a film or season is left before it's searched again: after a search that found
+// nothing, equivEmpty1 (once), equivEmpty2 (twice in a row), then equivEmptyN; a new title
+// (equivReleaseWindow / equivImportWindow) and a failed search, equivRetry.
 const (
-	equivSearchEvery = int64(14 * 24 * time.Hour / time.Second)
-	equivRetry       = int64(24 * time.Hour / time.Second)
-	equivTimeout     = 5 * time.Minute
-	equivGrace       = 5 // seconds
+	day                = int64(24 * time.Hour / time.Second)
+	equivEmpty1        = 30 * day
+	equivEmpty2        = 60 * day
+	equivEmptyN        = 90 * day
+	equivRetry         = day
+	equivReleaseWindow = 60 * day // a release (cinema, digital, disc, or an episode's air date) this recent
+	equivImportWindow  = 30 * day // a file imported this recently
+	equivTimeout       = 5 * time.Minute
+	equivGrace         = 5 // seconds
 )
 
 // ErrBadRate is a search rate outside EquivRateMin…EquivRateMax.
@@ -136,40 +156,191 @@ type EquivUnit struct {
 }
 
 // unitsSQL lists the films and seasons with a local file that isn't exact (keep-local
-// titles left out), with their size, and when each was last searched.
+// titles left out), with their size, how many files they have and how many of those read
+// equivalent, and their last search.
 const unitsSQL = `
 WITH files AS (
 	SELECT 'movie' AS media, id AS title_id, 0 AS season,
-	       COALESCE(CASE WHEN json_valid(media_json) THEN json_extract(media_json, '$.size_bytes') END, 0) AS bytes
+	       COALESCE(CASE WHEN json_valid(media_json) THEN json_extract(media_json, '$.size_bytes') END, 0) AS bytes,
+	       cache_state = 'equivalent' AS eq
 	  FROM movies WHERE has_file = 1 AND movie_file_path != '' AND source = 'local' AND cache_state != 'exact'
 	UNION ALL
-	SELECT 'movie', movie_id, 0, size_bytes
+	SELECT 'movie', movie_id, 0, size_bytes, cache_state = 'equivalent'
 	  FROM movie_versions WHERE has_file = 1 AND file_path != '' AND source = 'local' AND cache_state != 'exact'
 	UNION ALL
-	SELECT 'series', series_id, season_number, MAX(size_bytes)
+	SELECT 'series', series_id, season_number, MAX(size_bytes), MIN(cache_state = 'equivalent')
 	  FROM episodes WHERE has_file = 1 AND file_path != '' AND source = 'local' AND cache_state != 'exact' AND season_number > 0
 	   AND series_id NOT IN (SELECT id FROM series WHERE series_type = 'anime') -- only same-file swaps for anime
 	 GROUP BY series_id, season_number, file_path
 ), units AS (
-	SELECT media, title_id, season, SUM(bytes) AS bytes FROM files
+	SELECT media, title_id, season, SUM(bytes) AS bytes, COUNT(*) AS n, SUM(eq) AS eq FROM files
 	 WHERE NOT EXISTS (SELECT 1 FROM debrid_keep_local k WHERE k.media = files.media AND k.title_id = files.title_id)
 	 GROUP BY media, title_id, season
 )
-SELECT u.media, u.title_id, u.season, u.bytes, COALESCE(x.searched_at, 0), COALESCE(x.error, '')
+SELECT u.media, u.title_id, u.season, u.bytes, u.n, u.eq, COALESCE(x.searched_at, 0), COALESCE(x.error, ''),
+       COALESCE(x.found, 0), COALESCE(x.empty_runs, 0), COALESCE(x.recheck, 0)
   FROM units u LEFT JOIN debrid_equiv_searches x ON x.media = u.media AND x.title_id = u.title_id AND x.season = u.season`
 
-// due reports whether a unit last searched at (with error e) is due now.
-func equivDue(now, at int64, e string) bool {
-	if at == 0 {
-		return true
-	}
-	if e != "" {
-		return now-at >= equivRetry
-	}
-	return now-at >= equivSearchEvery
+// unitRow is one row of unitsSQL.
+type unitRow struct {
+	EquivUnit
+	files, equiv int   // files, and of those how many read equivalent
+	at           int64 // last searched (0: never)
+	err          string
+	found        int
+	runs         int // empty searches in a row
+	recheck      bool
 }
 
-// nextEquivUnit is the biggest film or season due for a search, ok false when none is.
+func scanUnit(rows *sql.Rows) (unitRow, error) {
+	var r unitRow
+	var recheck int
+	err := rows.Scan(&r.Media, &r.TitleID, &r.Season, &r.Bytes, &r.files, &r.equiv, &r.at, &r.err, &r.found, &r.runs, &recheck)
+	r.recheck = recheck != 0
+	return r, err
+}
+
+// allFound reports a film or season whose every file reads equivalent: it isn't searched
+// on the indexers again; the daily library check re-checks what was found.
+func (r unitRow) allFound() bool { return r.files > 0 && r.equiv >= r.files }
+
+// equivBackoff is how long a film or season waits after runs empty searches in a row (0:
+// the last one found something).
+func equivBackoff(runs int) int64 {
+	switch {
+	case runs <= 1:
+		return equivEmpty1
+	case runs == 2:
+		return equivEmpty2
+	}
+	return equivEmptyN
+}
+
+// equivDueAt is when a unit is due for a search (unix seconds; 0 at once). fresh: the title
+// is new (equivReleaseWindow / equivImportWindow).
+func equivDueAt(r unitRow, fresh bool) int64 {
+	switch {
+	case r.at == 0 || r.recheck:
+		return 0
+	case r.err != "" || fresh:
+		return r.at + equivRetry
+	}
+	return r.at + equivBackoff(r.runs)
+}
+
+// unitKey names a film (season 0) or a season.
+type unitKey struct {
+	media  string
+	id     int64
+	season int
+}
+
+func (u EquivUnit) key() unitKey { return unitKey{u.Media, u.TitleID, u.Season} }
+
+// sqlTime is a time as SQLite's CURRENT_TIMESTAMP writes it (UTC).
+func sqlTime(t time.Time) string { return t.UTC().Format("2006-01-02 15:04:05") }
+
+// freshUnits is the films and seasons that are new now: a film with a cinema, digital or
+// disc release (or its main release date) in the last equivReleaseWindow, a season with an
+// episode that aired then, or either with a file imported in the last equivImportWindow. A
+// read that fails counts as "not new" (the normal pace).
+func (s *Service) freshUnits(ctx context.Context, now time.Time) map[unitKey]bool {
+	out := map[unitKey]bool{}
+	from := now.Add(-time.Duration(equivReleaseWindow) * time.Second).UTC().Format("2006-01-02")
+	to := now.UTC().Format("2006-01-02")
+	date := func(path string) string {
+		return `substr(COALESCE(json_extract(extra_json, '` + path + `'), ''), 1, 10) BETWEEN ?1 AND ?2`
+	}
+	if rows, err := s.DB.QueryContext(ctx, `SELECT id FROM movies WHERE extra_json != '' AND json_valid(extra_json) AND (`+
+		date("$.release_date")+` OR `+date("$.releases.cinema.date")+` OR `+date("$.releases.digital.date")+` OR `+date("$.releases.physical.date")+`)`, from, to); err == nil {
+		for rows.Next() {
+			var id int64
+			if rows.Scan(&id) == nil {
+				out[unitKey{MediaMovie, id, 0}] = true
+			}
+		}
+		rows.Close()
+	}
+	if rows, err := s.DB.QueryContext(ctx, `SELECT DISTINCT series_id, season_number FROM episodes
+		WHERE season_number > 0 AND air_date != '' AND substr(air_date, 1, 10) BETWEEN ? AND ?`, from, to); err == nil {
+		for rows.Next() {
+			var id int64
+			var n int
+			if rows.Scan(&id, &n) == nil {
+				out[unitKey{MediaSeries, id, n}] = true
+			}
+		}
+		rows.Close()
+	}
+	// Recent imports: a film's by its track, else by the path the import placed (a file, or
+	// the folder a season pack went into).
+	rows, err := s.DB.QueryContext(ctx, `SELECT target_path, movie_id FROM imports
+		WHERE removed = 0 AND imported_at BETWEEN ? AND ?`, sqlTime(now.Add(-time.Duration(equivImportWindow)*time.Second)), sqlTime(now))
+	if err != nil {
+		return out
+	}
+	paths := map[string]bool{}
+	for rows.Next() {
+		var p string
+		var movie int64
+		if rows.Scan(&p, &movie) != nil {
+			continue
+		}
+		if movie > 0 {
+			out[unitKey{MediaMovie, movie, 0}] = true
+		} else if p != "" {
+			paths[filepath.Clean(p)] = true
+		}
+	}
+	rows.Close()
+	if len(paths) == 0 {
+		return out
+	}
+	// under reports a path that is an import's target or inside one.
+	under := func(p string) bool {
+		for p = filepath.Clean(p); ; {
+			if paths[p] {
+				return true
+			}
+			up := filepath.Dir(p)
+			if up == p {
+				return false
+			}
+			p = up
+		}
+	}
+	for _, q := range []struct {
+		sql    string
+		series bool
+	}{
+		{`SELECT id, 0, movie_file_path FROM movies WHERE has_file = 1 AND movie_file_path != ''`, false},
+		{`SELECT movie_id, 0, file_path FROM movie_versions WHERE has_file = 1 AND file_path != ''`, false},
+		{`SELECT series_id, season_number, file_path FROM episodes WHERE has_file = 1 AND file_path != '' AND season_number > 0`, true},
+	} {
+		rows, err := s.DB.QueryContext(ctx, q.sql)
+		if err != nil {
+			continue
+		}
+		for rows.Next() {
+			var id int64
+			var n int
+			var p string
+			if rows.Scan(&id, &n, &p) != nil {
+				continue
+			}
+			switch {
+			case q.series && under(p):
+				out[unitKey{MediaSeries, id, n}] = true
+			case !q.series && paths[filepath.Clean(p)]:
+				out[unitKey{MediaMovie, id, 0}] = true
+			}
+		}
+		rows.Close()
+	}
+	return out
+}
+
+// nextEquivUnit is the film or season due for a search, ok false when none is.
 func (s *Service) nextEquivUnit(ctx context.Context) (EquivUnit, bool, error) {
 	// Never searched first, then the longest ago, then the biggest: a big library's first
 	// pass reaches everything before anything is searched twice.
@@ -178,16 +349,25 @@ func (s *Service) nextEquivUnit(ctx context.Context) (EquivUnit, bool, error) {
 		return EquivUnit{}, false, err
 	}
 	defer rows.Close()
-	now := s.now().Unix()
+	nowT := s.now()
+	now := nowT.Unix()
+	var fresh map[unitKey]bool
 	for rows.Next() {
-		var u EquivUnit
-		var at int64
-		var e string
-		if err := rows.Scan(&u.Media, &u.TitleID, &u.Season, &u.Bytes, &at, &e); err != nil {
+		r, err := scanUnit(rows)
+		if err != nil {
 			return EquivUnit{}, false, err
 		}
-		if equivDue(now, at, e) {
-			return u, true, nil
+		if r.allFound() {
+			continue // re-checked by the daily library check, not searched again
+		}
+		if r.at == 0 {
+			return r.EquivUnit, true, nil
+		}
+		if fresh == nil {
+			fresh = s.freshUnits(ctx, nowT) // read once, and only when everything was searched once
+		}
+		if now >= equivDueAt(r, fresh[r.key()]) {
+			return r.EquivUnit, true, nil
 		}
 	}
 	return EquivUnit{}, false, rows.Err()
@@ -197,7 +377,7 @@ func (s *Service) nextEquivUnit(ctx context.Context) (EquivUnit, bool, error) {
 type EquivProgress struct {
 	PerHour int `json:"per_hour"`
 	// Total is the films and seasons with a file that isn't cached exactly; Searched how
-	// many of them have been searched in the last 14 days.
+	// many of them have been searched and aren't due again yet.
 	Total    int `json:"total"`
 	Searched int `json:"searched"`
 	// Found is how many films and seasons have a cached copy of another release, and
@@ -243,21 +423,24 @@ func (s *Service) forgetEquivProgress() {
 func (s *Service) readEquivProgress(ctx context.Context) *EquivProgress {
 	p := &EquivProgress{PerHour: s.EquivRate(ctx)}
 	p.LastAt, _ = strconv.ParseInt(s.Settings.Get(ctx, keyEquivLast, ""), 10, 64)
+	nowT := s.now()
+	now := nowT.Unix()
+	fresh := s.freshUnits(ctx, nowT)
 	rows, err := s.DB.QueryContext(ctx, unitsSQL)
 	if err != nil {
 		return p
 	}
-	now := s.now().Unix()
 	for rows.Next() {
-		var u EquivUnit
-		var at int64
-		var e string
-		if rows.Scan(&u.Media, &u.TitleID, &u.Season, &u.Bytes, &at, &e) != nil {
+		r, err := scanUnit(rows)
+		if err != nil {
 			continue
 		}
 		p.Total++
-		if at > 0 && !equivDue(now, at, e) {
-			if e != "" {
+		switch {
+		case r.allFound():
+			p.Searched++
+		case r.at > 0 && now < equivDueAt(r, fresh[r.key()]):
+			if r.err != "" {
 				p.Failed++
 			} else {
 				p.Searched++
@@ -282,8 +465,9 @@ func (s *Service) readEquivProgress(ctx context.Context) *EquivProgress {
 	return p
 }
 
-// noteSearched records a search of one film or season.
-func (s *Service) noteSearched(ctx context.Context, u EquivUnit, found int, serr error) {
+// noteSearched records a search of one film or season. fresh: the title is new, so an empty
+// search doesn't count towards the longer waits.
+func (s *Service) noteSearched(ctx context.Context, u EquivUnit, found int, serr error, fresh bool) {
 	e := ""
 	if serr != nil {
 		e = serr.Error()
@@ -291,10 +475,20 @@ func (s *Service) noteSearched(ctx context.Context, u EquivUnit, found int, serr
 			e = e[:300]
 		}
 	}
-	if _, err := s.DB.ExecContext(ctx, `INSERT INTO debrid_equiv_searches (media, title_id, season, searched_at, found, error)
-		VALUES (?, ?, ?, ?, ?, ?)
-		ON CONFLICT(media, title_id, season) DO UPDATE SET searched_at = excluded.searched_at, found = excluded.found, error = excluded.error`,
-		u.Media, u.TitleID, u.Season, s.now().Unix(), found, e); err != nil {
+	// Empty searches in a row: a failed search doesn't count either way; one that found
+	// something, or one while the title is new, starts the count again.
+	runs := 1
+	if e != "" || found > 0 || fresh {
+		runs = 0
+	}
+	if _, err := s.DB.ExecContext(ctx, `INSERT INTO debrid_equiv_searches (media, title_id, season, searched_at, found, error, empty_runs, recheck)
+		VALUES (?, ?, ?, ?, ?, ?, ?, 0)
+		ON CONFLICT(media, title_id, season) DO UPDATE SET searched_at = excluded.searched_at, found = excluded.found,
+			error = excluded.error, recheck = 0,
+			empty_runs = CASE WHEN excluded.error != '' THEN debrid_equiv_searches.empty_runs
+			                  WHEN excluded.found > 0 OR ? THEN 0
+			                  ELSE debrid_equiv_searches.empty_runs + 1 END`,
+		u.Media, u.TitleID, u.Season, s.now().Unix(), found, e, runs, fresh); err != nil {
 		s.log().Warn("debrid: couldn't record a search for other releases", "err", err)
 	}
 }
@@ -303,17 +497,33 @@ func (s *Service) noteSearched(ctx context.Context, u EquivUnit, found int, serr
 // its seasons that was searched (a failed one gets the day's retry; one the cap left out
 // isn't stamped), so the library search doesn't do them again soon.
 func (s *Service) noteTitleSearched(ctx context.Context, q EquivalentQuery, res EquivalentResult, serr error) {
+	fresh := s.freshUnits(ctx, s.now())
 	if q.Media == MediaMovie {
-		s.noteSearched(ctx, EquivUnit{Media: MediaMovie, TitleID: q.ID}, len(res.Rows), serr)
+		s.noteSearched(ctx, EquivUnit{Media: MediaMovie, TitleID: q.ID}, len(res.Rows), serr, fresh[unitKey{MediaMovie, q.ID, 0}])
 		return
+	}
+	found := map[int]int{}
+	if serr == nil {
+		for _, r := range res.Rows {
+			found[r.Season]++
+		}
 	}
 	for _, n := range res.Seasons {
 		// Searched, but what came after (TorBox's check, the record) failed: retried in a day.
-		s.noteSearched(ctx, EquivUnit{Media: MediaSeries, TitleID: q.ID, Season: n}, 0, serr)
+		s.noteSearched(ctx, EquivUnit{Media: MediaSeries, TitleID: q.ID, Season: n}, found[n], serr, fresh[unitKey{MediaSeries, q.ID, n}])
 	}
 	for _, n := range res.Failed {
-		s.noteSearched(ctx, EquivUnit{Media: MediaSeries, TitleID: q.ID, Season: n}, 0, errors.New("the search failed"))
+		s.noteSearched(ctx, EquivUnit{Media: MediaSeries, TitleID: q.ID, Season: n}, 0, errors.New("the search failed"), false)
 	}
+}
+
+// forgetSearches forgets when a title's film or seasons were last searched, so the library
+// search takes it up again among the never-searched (Keep local taken off).
+func (s *Service) forgetSearches(ctx context.Context, media string, id int64) {
+	if _, err := s.DB.ExecContext(ctx, `DELETE FROM debrid_equiv_searches WHERE media = ? AND title_id = ?`, media, id); err != nil {
+		s.log().Warn("debrid: couldn't reset the search for other releases", "err", err)
+	}
+	s.forgetEquivProgress()
 }
 
 // The pace is one shared clock (keyEquivNext: when the next search may start), moved on by
@@ -462,8 +672,11 @@ func (s *Service) SearchEquivalentsIfDue(ctx context.Context) error {
 	if res.Queries > 1 {
 		s.stampPace(context.WithoutCancel(ctx), now, res.Queries-1)
 	}
-	s.noteSearched(context.WithoutCancel(ctx), u, n, serr)
+	bg := context.WithoutCancel(ctx)
+	s.noteSearched(bg, u, n, serr, s.freshUnits(bg, s.now())[u.key()])
+	st := res.Stats
 	s.log().Info("debrid: searched for other cached releases", "media", u.Media, "id", u.TitleID, "season", u.Season,
+		"releases", st.Releases, "in_profile", st.Eligible, "cached_on_torbox", st.Cached, "matched", st.Matched,
 		"found_files", n, "found_bytes", bytes, "err", serr)
 	return nil
 }
@@ -495,7 +708,7 @@ func (s *Service) syncEquivTask(active bool) {
 		// Ticks every minute; each tick searches only when the rate allows (EquivRate).
 		s.serveSched.Register(EquivTask, time.Minute, false, s.SearchEquivalentsIfDue,
 			scheduler.Label("Search for other TorBox copies"),
-			scheduler.Description("Searches your indexers, a few films or seasons an hour (set on the Debrid card), for another release TorBox has cached that your quality profile accepts, for files TorBox doesn't have exactly. Biggest first; each is searched again after 14 days. Information only: it never downloads, links or deletes anything. Only listed while TorBox is on or paused."))
+			scheduler.Description("Searches your indexers, a few films or seasons an hour (set on the Debrid card), for another release TorBox has cached that your quality profile accepts, for files TorBox doesn't have exactly. Everything is searched once before anything twice, biggest first. Where nothing was found it looks again after 30 days, then 60, then every 90 (a day for new titles); where something was found it doesn't search again while TorBox still has it (the daily library check looks). Keep local titles are skipped. Information only: it never downloads, links or deletes anything. Only listed while TorBox is on or paused."))
 		s.equivRegistered = true
 	case !active && s.equivRegistered:
 		s.serveSched.Unregister(EquivTask)

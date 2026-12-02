@@ -18,6 +18,17 @@ type TitleCache struct {
 	Exact      int   `json:"exact"`       // of those, cached on TorBox exactly
 	None       int   `json:"none"`        // checked and not cached
 	ExactBytes int64 `json:"exact_bytes"` // the exact files' size
+	// Equivalent: local files TorBox has another release of (recorded).
+	Equivalent int `json:"equivalent"`
+	// Served: files served from TorBox already (links, not on local disk).
+	Served int `json:"served"`
+	// Cached: files on TorBox one way or another (served, cached exactly, or another
+	// release recorded). Every file cached is "fully cached"; some, "partly".
+	Cached int `json:"cached"`
+	// Offload / OffloadBytes: the local files Delete (Locally) would take (cached exactly
+	// or another release recorded, still on disk), and their size.
+	Offload      int   `json:"offload"`
+	OffloadBytes int64 `json:"offload_bytes"`
 }
 
 // LibraryCache is a whole library list's indicator.
@@ -36,10 +47,10 @@ func (s *Service) MovieLibrary(ctx context.Context) (LibraryCache, error) {
 	out := LibraryCache{Titles: map[int64]TitleCache{}, LastSweep: s.lastSweep(ctx)}
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT id, cache_state,
-		       COALESCE(CASE WHEN json_valid(media_json) THEN json_extract(media_json, '$.size_bytes') END, 0)
+		       COALESCE(CASE WHEN json_valid(media_json) THEN json_extract(media_json, '$.size_bytes') END, 0), source = 'debrid'
 		  FROM movies WHERE has_file = 1 AND movie_file_path != ''
 		UNION ALL
-		SELECT movie_id, cache_state, size_bytes FROM movie_versions WHERE has_file = 1 AND file_path != ''`)
+		SELECT movie_id, cache_state, size_bytes, source = 'debrid' FROM movie_versions WHERE has_file = 1 AND file_path != ''`)
 	if err != nil {
 		return out, err
 	}
@@ -47,23 +58,25 @@ func (s *Service) MovieLibrary(ctx context.Context) (LibraryCache, error) {
 	for rows.Next() {
 		var id, size int64
 		var state string
-		if err := rows.Scan(&id, &state, &size); err != nil {
+		var served bool
+		if err := rows.Scan(&id, &state, &size, &served); err != nil {
 			return out, err
 		}
-		out.add(id, state, size)
+		out.add(id, state, size, served)
 	}
 	return out, rows.Err()
 }
 
 // SeriesLibrary is the TV list's indicator, per series. A file serving two episodes
-// counts once.
+// counts once, and counts as cached only when its episodes all read the same (as Delete
+// (Locally) takes such a file only whole).
 func (s *Service) SeriesLibrary(ctx context.Context) (LibraryCache, error) {
 	if !s.Active(ctx) {
 		return LibraryCache{}, ErrOff
 	}
 	out := LibraryCache{Titles: map[int64]TitleCache{}, LastSweep: s.lastSweep(ctx)}
 	rows, err := s.DB.QueryContext(ctx, `
-		SELECT series_id, MAX(cache_state), MAX(size_bytes)
+		SELECT series_id, MIN(cache_state), MAX(cache_state), MAX(size_bytes), MAX(source = 'debrid')
 		  FROM episodes WHERE has_file = 1 AND file_path != ''
 		 GROUP BY series_id, file_path`)
 	if err != nil {
@@ -72,16 +85,21 @@ func (s *Service) SeriesLibrary(ctx context.Context) (LibraryCache, error) {
 	defer rows.Close()
 	for rows.Next() {
 		var id, size int64
-		var state string
-		if err := rows.Scan(&id, &state, &size); err != nil {
+		var lo, hi string
+		var served bool
+		if err := rows.Scan(&id, &lo, &hi, &size, &served); err != nil {
 			return out, err
 		}
-		out.add(id, state, size)
+		state := lo
+		if lo != hi {
+			state = "mixed" // the episodes in one file read differently: not cached as a whole
+		}
+		out.add(id, state, size, served)
 	}
 	return out, rows.Err()
 }
 
-func (l *LibraryCache) add(id int64, state string, size int64) {
+func (l *LibraryCache) add(id int64, state string, size int64, served bool) {
 	t := l.Titles[id]
 	t.Files++
 	switch state {
@@ -91,6 +109,19 @@ func (l *LibraryCache) add(id int64, state string, size int64) {
 		l.ExactBytes += size
 	case CacheNone:
 		t.None++
+	case CacheEquivalent:
+		if !served {
+			t.Equivalent++
+		}
+	}
+	switch {
+	case served:
+		t.Served++
+		t.Cached++
+	case state == CacheExact || state == CacheEquivalent:
+		t.Cached++
+		t.Offload++
+		t.OffloadBytes += size
 	}
 	l.Titles[id] = t
 }
@@ -120,8 +151,12 @@ type TitleFiles struct {
 	Files []FileCache `json:"files"`
 	// KeepLocal: the title never goes to TorBox (Phase 3).
 	KeepLocal bool `json:"keep_local"`
-	// EquivNote says why a check didn't search for other releases this time (the pace).
+	// EquivNote says why a check didn't search for other releases this time (the pace, Keep
+	// local), or which seasons it left to the library search.
 	EquivNote string `json:"equivalents_note,omitempty"`
+	// EquivSearch is what a check's search for other releases found (only on a check that
+	// searched).
+	EquivSearch *EquivSearchSummary `json:"equivalents_search,omitempty"`
 }
 
 // MovieFiles is one film's tracks with files.
@@ -236,11 +271,11 @@ func (s *Service) CheckMovie(ctx context.Context, movieID int64) (TitleFiles, er
 	if _, err := s.Sweep(ctx, Scope{MovieID: movieID}); err != nil {
 		return TitleFiles{}, err
 	}
-	note := s.checkEquivalents(ctx, EquivalentQuery{Media: MediaMovie, ID: movieID})
+	note, sum := s.checkEquivalents(ctx, EquivalentQuery{Media: MediaMovie, ID: movieID})
 	actx, cancel := answerContext(ctx)
 	defer cancel()
 	out, err := s.MovieFiles(actx, movieID)
-	out.EquivNote = note
+	out.EquivNote, out.EquivSearch = note, sum
 	return out, err
 }
 
@@ -253,11 +288,11 @@ func (s *Service) CheckSeries(ctx context.Context, seriesID int64) (TitleFiles, 
 	if _, err := s.Sweep(ctx, Scope{SeriesID: seriesID}); err != nil {
 		return TitleFiles{}, err
 	}
-	note := s.checkEquivalents(ctx, EquivalentQuery{Media: MediaSeries, ID: seriesID, Season: -1})
+	note, sum := s.checkEquivalents(ctx, EquivalentQuery{Media: MediaSeries, ID: seriesID, Season: -1})
 	actx, cancel := answerContext(ctx)
 	defer cancel()
 	out, err := s.SeriesFiles(actx, seriesID)
-	out.EquivNote = note
+	out.EquivNote, out.EquivSearch = note, sum
 	return out, err
 }
 
@@ -300,12 +335,15 @@ func (s *Service) clearSeriesEquivalents(ctx context.Context, id int64) {
 // search them again soon, and it moves the search's shared clock on by the searches it
 // made. At most one a gap (whatever title): sooner, it answers when it can run, and the
 // check is the exact one only. One search at a time with the library search.
-func (s *Service) checkEquivalents(ctx context.Context, q EquivalentQuery) string {
+//
+// A Keep local title is never searched: its check is the exact one only, and the note says
+// why.
+func (s *Service) checkEquivalents(ctx context.Context, q EquivalentQuery) (string, *EquivSearchSummary) {
 	if s.equivalentFinder() == nil {
-		return ""
+		return "", nil
 	}
 	if !s.equiv.wait(ctx) {
-		return ""
+		return "", nil
 	}
 	defer s.equiv.release()
 	now := s.now().Unix()
@@ -313,16 +351,19 @@ func (s *Service) checkEquivalents(ctx context.Context, q EquivalentQuery) strin
 		// Anime: only same-file swaps. Clearing what was recorded before asks no indexer, so
 		// it doesn't wait for the pace, and doesn't move it.
 		s.clearSeriesEquivalents(ctx, q.ID)
-		return ""
+		return "", nil
+	}
+	if s.KeepLocal(ctx, q.Media, q.ID) {
+		return KeepLocalNote, nil
 	}
 	if wait := s.titleCheckWait(ctx, now); wait > 0 {
 		return fmt.Sprintf("The search for other releases ran for a title %s ago, to spare your indexers; it can run again in %s.",
-			length(float64(s.equivGap(ctx)-wait)), length(float64(wait)))
+			length(float64(s.equivGap(ctx)-wait)), length(float64(wait))), nil
 	}
 	_ = s.Settings.Set(ctx, keyEquivTitleAt, strconv.FormatInt(now, 10))
 	_, _, res, err := s.findEquivalents(ctx, q)
 	if err != nil && ctx.Err() != nil {
-		return ""
+		return "", nil
 	}
 	bg := context.WithoutCancel(ctx)
 	if res.Queries > 0 {
@@ -330,10 +371,25 @@ func (s *Service) checkEquivalents(ctx context.Context, q EquivalentQuery) strin
 	}
 	s.noteTitleSearched(bg, q, res, err)
 	s.forgetEquivProgress()
-	if q.Media == MediaSeries && res.Queries > 0 {
-		if total, done := s.seasonsWithLocalFiles(bg, q.ID), len(res.Seasons)+len(res.Failed); done < total {
-			return fmt.Sprintf("Searched %d of %d seasons for other releases; the library search does the rest over the next few hours.", done, total)
+	if res.Queries == 0 {
+		return "", nil
+	}
+	var sum *EquivSearchSummary
+	if err == nil { // a search that failed part way has nothing whole to say
+		sum = &EquivSearchSummary{EquivalentStats: res.Stats}
+	}
+	note := ""
+	if q.Media == MediaSeries {
+		total, done := s.seasonsWithLocalFiles(bg, q.ID), len(res.Seasons)+len(res.Failed)
+		if sum != nil {
+			sum.SeasonsSearched, sum.SeasonsTotal = len(res.Seasons), total
+		}
+		if done < total {
+			note = fmt.Sprintf("Searched %d of %d seasons for other releases; the library search does the rest over the next few hours.", done, total)
 		}
 	}
-	return ""
+	return note, sum
 }
+
+// KeepLocalNote is a Keep local title's check: the exact check only.
+const KeepLocalNote = "Other releases aren't searched for: this title is set to Keep local."

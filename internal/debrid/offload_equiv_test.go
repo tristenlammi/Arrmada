@@ -608,7 +608,8 @@ func TestEquivalentSearchPacing(t *testing.T) {
 	if len(asked) != 3 {
 		t.Fatalf("at 60 an hour, a minute later: %v", asked)
 	}
-	// Everything searched isn't searched again for 14 days.
+	// Everything searched where nothing was found isn't searched again for 30 days; Usenet,
+	// where something was found, isn't searched again at all while TorBox has it.
 	for i := 0; i < 20; i++ {
 		advance(time.Minute)
 		_ = s.SearchEquivalentsIfDue(ctx)
@@ -618,15 +619,23 @@ func TestEquivalentSearchPacing(t *testing.T) {
 	if p == nil || p.Searched != p.Total || p.Total != n || p.Found != 1 || p.FoundBytes != 3000 || p.PerHour != 60 {
 		t.Fatalf("progress %+v after %d searches", p, n)
 	}
-	advance(13 * 24 * time.Hour)
+	advance(29 * 24 * time.Hour)
 	_ = s.SearchEquivalentsIfDue(ctx)
 	if len(asked) != n {
-		t.Fatal("searched again within 14 days")
+		t.Fatal("searched again within 30 days")
 	}
 	advance(2 * 24 * time.Hour)
-	_ = s.SearchEquivalentsIfDue(ctx)
-	if len(asked) != n+1 {
-		t.Fatal("not searched again after 14 days")
+	for i := 0; i < 20; i++ {
+		advance(time.Minute)
+		_ = s.SearchEquivalentsIfDue(ctx)
+	}
+	if len(asked) != 2*n-1 {
+		t.Fatalf("%d searches after 31 days, want %d (all but the one found)", len(asked)-n, n-1)
+	}
+	for _, q := range asked[n:] {
+		if q.Media == MediaMovie && q.ID == 3 {
+			t.Fatal("the film whose other release was found was searched again")
+		}
 	}
 	// Found no more: the equivalent goes.
 	if _, _, err := s.recordEquivalents(ctx, EquivalentQuery{Media: MediaMovie, ID: 3}, EquivalentResult{}); err != nil {

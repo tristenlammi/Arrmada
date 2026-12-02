@@ -292,6 +292,9 @@ func librarySetup(t *testing.T, db *sql.DB) (dir string) {
 	exec(t, db, `INSERT INTO grabs (movie_id, title, media_type, info_hash) VALUES (10, 'Show.S01.1080p.WEB-DL-GRP', 'series', ?)`, h('c'))
 	exec(t, db, `INSERT INTO imports (download_hash, source_path, target_path, title) VALUES (?, '', '', 'Show.S01.1080p.WEB-DL-GRP')`, h('c'))
 	exec(t, db, `INSERT INTO grabs (movie_id, title, media_type, info_hash) VALUES (10, 'Show.S02E01.1080p-GRP', 'series', ?)`, h('d'))
+	// Long ago, whatever today's date: none of it reads as newly imported to the search for
+	// other releases (equivsearch.go), whose tests run on a fixed clock.
+	exec(t, db, `UPDATE imports SET imported_at = '2020-01-01 00:00:00'`)
 	return dir
 }
 
@@ -391,14 +394,14 @@ func TestSweep(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := ml.Titles[1]; got != (TitleCache{Files: 2, Exact: 1, None: 1, ExactBytes: 1000}) || ml.ExactBytes != 1000 || ml.LastSweep == nil {
+	if got := ml.Titles[1]; got != (TitleCache{Files: 2, Exact: 1, None: 1, ExactBytes: 1000, Cached: 1, Offload: 1, OffloadBytes: 1000}) || ml.ExactBytes != 1000 || ml.LastSweep == nil {
 		t.Errorf("movie library = %+v", ml)
 	}
 	sl, err := s.SeriesLibrary(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := sl.Titles[10]; got != (TitleCache{Files: 4, Exact: 2, None: 1, ExactBytes: 1001}) {
+	if got := sl.Titles[10]; got != (TitleCache{Files: 4, Exact: 2, None: 1, ExactBytes: 1001, Cached: 2, Offload: 2, OffloadBytes: 1001}) {
 		t.Errorf("series library = %+v", sl.Titles)
 	}
 	mf, err := s.MovieFiles(ctx, 1)

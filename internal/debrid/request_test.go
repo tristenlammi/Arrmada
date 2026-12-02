@@ -350,10 +350,10 @@ func TestForgetLinkKeepsANewerRecord(t *testing.T) {
 }
 
 // A title check marks the files a similar cached release would serve; the daily sweep
-// leaves that for a week, and the title's next check looks again.
+// keeps it while TorBox still has the release, and the title's next check looks again.
 func TestEquivalentOnDemand(t *testing.T) {
 	ctx := context.Background()
-	s, _, db, _ := newService(t)
+	s, fp, db, _ := newService(t)
 	librarySetup(t, db)
 	turnOn(t, s)
 	calls := 0
@@ -371,6 +371,11 @@ func TestEquivalentOnDemand(t *testing.T) {
 	if len(out.Files) != 1 || out.Files[0].State != CacheEquivalent {
 		t.Fatalf("state %q, want equivalent", out.Files[0].State)
 	}
+	// The daily sweep asks TorBox about the recorded release (still cached) and keeps it;
+	// it never searches the indexers.
+	fp.mu.Lock()
+	fp.cached[sintelHash] = Cached{Hash: sintelHash}
+	fp.mu.Unlock()
 	if _, err := s.Sweep(ctx, Scope{}); err != nil {
 		t.Fatal(err)
 	}

@@ -15,6 +15,7 @@ import { LibraryEmpty } from "../features/library/LibraryEmpty";
 import { useFolderScope } from "../features/library/folderScope";
 import { manyOff, seriesLibraryConfig, statsOf } from "./series/library";
 import { DebridTotal, useDebridLibrary, withDebrid } from "../features/library/debrid";
+import { DebridBulkDelete } from "../features/library/DebridBulkDelete";
 import { SeriesBulkActions } from "./series/SeriesBulkActions";
 import { AddSeriesModal } from "./series/AddSeriesModal";
 import { shownTitle } from "../lib/displayTitle";
@@ -149,7 +150,10 @@ export function Series() {
             </div>
           )}
         </>}
-        bulkActions={(sel) => <SeriesBulkActions sel={sel} profiles={profiles} onDone={refresh} />}
+        bulkActions={(sel) => <>
+          <SeriesBulkActions sel={sel} profiles={profiles} onDone={refresh} />
+          <DebridBulkDelete kind="series" sel={sel} lib={debridLib} onDone={refresh} />
+        </>}
         scope={folder.scope}
         empty={<LibraryEmpty noun="series" folder="TV folder" addLabel="Add series" onScan={scanLibrary} scanning={scanning || scan.running} />}
       />

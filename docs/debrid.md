@@ -167,7 +167,9 @@ few seconds.
   - **Prefer cached** (the default): the best cached release that meets the profile.
   - **Best only**: only when the release Arrmada would pick anyway is cached.
   - **Never**: always download.
-- **Keep local** on a film's or show's TorBox panel keeps its new downloads off TorBox.
+- **Keep local** on a film's or show's TorBox panel keeps its new downloads off TorBox, and
+  it isn't searched for other releases (below): its Check TorBox asks about the same files
+  only and says so. Untick it and it goes back to the front of that search's queue.
 - **Shows** take whole seasons (or more) from TorBox, never single episodes, and nothing
   bigger than your plan allows in one download (200 GB on Essential and Standard, 1 TB on
   Pro).
@@ -176,8 +178,11 @@ few seconds.
   swapped).
 - Requests and Activity → History say **From TorBox** for these.
 - **Check TorBox** on a title also searches your indexers for another cached release your
-  quality profile accepts, and marks those files "On TorBox (other release: …)". The daily
-  check never searches; the search for other releases (below) does, a few an hour.
+  quality profile accepts, and marks those files "On TorBox (other release: …)". The panel
+  then says what the search found, for example "Searched 12 of 31 seasons: 140 releases, 22
+  season packs within your profile, 9 cached on TorBox, 2 matched your files." A show's
+  check searches up to 12 seasons and may fetch up to three .torrent files for each. The
+  daily check never searches; the search for other releases (below) does, a few an hour.
 
 ## Files with no recorded torrent: other releases
 
@@ -191,9 +196,19 @@ release** of the film or season that TorBox has cached and your quality profile 
   your **torrent indexers only** (Usenet ones are never asked), with their limits and
   backoff. Each search may also fetch up to three .torrent files to read their hashes.
 - While TorBox is down or its account can't be checked, it waits and searches nothing.
-- A film or season searched in the last 14 days isn't searched again. It carries on where
-  it left off after a restart. **Check library now** (or Run now on the Tasks page) searches
-  the next one at once, at most once per pause between searches.
+- **How often it looks again:**
+  - nothing is searched a second time until everything has been searched once;
+  - where nothing was found: again after **30 days**, then **60**, then **every 90**;
+  - **new titles** (a film whose cinema, digital or disc release was in the last 60 days, a
+    season with an episode that aired then, or a file imported in the last 30 days): again
+    **a day later**, while they're new (better releases tend to turn up soon after);
+  - a search that failed (an indexer error): again a day later;
+  - where another release **was found**, it doesn't search again. The daily library check
+    asks TorBox whether it still has that release (no indexer search); if it doesn't, the
+    file goes back to unchecked and its film or season is searched again soon;
+  - **Keep local** titles are never searched.
+- It carries on where it left off after a restart. **Check library now** (or Run now on the
+  Tasks page) searches the next one at once, at most once per pause between searches.
 - The Debrid card shows how far it got: "searched X of Y films and seasons not cached
   exactly; Z have another release cached (N TB)".
 - It only notes a release Delete (Locally) would take (the same cut, at least as good under
@@ -269,6 +284,20 @@ is recorded as that release, and History says "Deleted locally (now from TorBox,
 the recycle bin; if Arrmada stops part way, it puts your file back at its path. Subtitles
 next to your file are never moved or deleted: when the name changes they no longer pair
 with the new file, History says so, and Subtitles (when it's on) fetches new ones.
+
+**Many titles at once**: on the Movies or TV list, **Select** the titles, then **Delete
+(Locally)…** in the bar (admins, TorBox On). It first says what will happen: how many files
+of how many titles go to TorBox and the space freed, how many titles are only partly cached
+(their other files stay on disk), and how many have nothing cached (skipped). It then runs
+each title's own Delete (Locally), one after another, with every check above; only files
+TorBox has (the same file or another release) are touched. At the end it lists each title:
+what went, what stayed and why. If Arrmada restarts part way, the file being swapped is put
+right as for a single title, the titles done stay done, and the rest are left as they were
+(select them again).
+
+**Filters**: the lists have **Fully cached on TorBox** (every file of the title is on TorBox:
+the same file, another release, or already served from it; for a show, every episode file)
+and **Partly cached on TorBox** (some of them).
 
 **Bring back locally** on a file served from TorBox downloads it again the normal way (the
 file must be monitored, and a show's searching on). It keeps playing from TorBox until the

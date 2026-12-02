@@ -38,8 +38,11 @@ import (
 // hand since the grab, no longer matches, so it reads none rather than claiming TorBox
 // would serve the same file.
 //
-// Equivalents (a different cached release that meets the profile) are found only on
-// demand, by a title's check (equivalent.go); the daily sweep never searches indexers.
+// Equivalents (a different cached release that meets the profile) are found by a title's
+// check and the paced library search (equivalent.go, equivsearch.go); the daily sweep never
+// searches indexers. It does ask TorBox again about the releases recorded for them, in the
+// same batched calls: one no longer cached is forgotten (the file reads unchecked, then
+// whatever the exact check says) and its film or season is due for a search again.
 
 // Cache states.
 const (
@@ -102,6 +105,86 @@ type SweepReport struct {
 	Hashes     int   `json:"hashes"`
 	Cached     int   `json:"cached"` // hashes TorBox has cached
 	ExactBytes int64 `json:"exact_bytes"`
+	// Equivalents: files with another release recorded whose release was asked about
+	// again; EquivDropped of those TorBox no longer has (forgotten, searched for again).
+	Equivalents  int `json:"equivalents,omitempty"`
+	EquivDropped int `json:"equiv_dropped,omitempty"`
+}
+
+// equivRecorded is a file reading equivalent and the release recorded for it.
+type equivRecorded struct {
+	kind     RowKind
+	id       int64
+	hash     string
+	fileSize int64
+	unit     EquivUnit // the film (season 0) or season it belongs to
+}
+
+// stillCached reports whether TorBox still has the recorded release: its torrent cached,
+// and, when TorBox lists its files and the record names a size, a file of that size in it.
+func (e equivRecorded) stillCached(cached map[string]Cached) bool {
+	cd, ok := cached[e.hash]
+	if !ok {
+		return false
+	}
+	if len(cd.Files) == 0 || e.fileSize <= 0 {
+		return true
+	}
+	return slices.ContainsFunc(cd.Files, func(cf CachedFile) bool { return cf.Size == e.fileSize })
+}
+
+// gatherEquivalents lists the files in scope reading equivalent (still local) with the
+// release recorded for each.
+func (s *Service) gatherEquivalents(ctx context.Context, sc Scope) ([]equivRecorded, error) {
+	var out []equivRecorded
+	for _, q := range []struct {
+		kind  RowKind
+		sql   string
+		scope string
+		id    int64
+	}{
+		{RowMovie, `SELECT e.row_id, e.info_hash, e.file_size, t.id, 0 FROM debrid_equivalents e JOIN movies t ON t.id = e.row_id
+			WHERE e.kind = 'movie' AND t.cache_state = 'equivalent' AND t.source = 'local' AND t.has_file = 1`, "t.id", sc.MovieID},
+		{RowVersion, `SELECT e.row_id, e.info_hash, e.file_size, t.movie_id, 0 FROM debrid_equivalents e JOIN movie_versions t ON t.id = e.row_id
+			WHERE e.kind = 'version' AND t.cache_state = 'equivalent' AND t.source = 'local' AND t.has_file = 1`, "t.movie_id", sc.MovieID},
+		{RowEpisode, `SELECT e.row_id, e.info_hash, e.file_size, t.series_id, t.season_number FROM debrid_equivalents e JOIN episodes t ON t.id = e.row_id
+			WHERE e.kind = 'episode' AND t.cache_state = 'equivalent' AND t.source = 'local' AND t.has_file = 1`, "t.series_id", sc.SeriesID},
+	} {
+		movie := q.kind != RowEpisode
+		if (movie && sc.SeriesID != 0) || (!movie && sc.MovieID != 0) {
+			continue
+		}
+		query, args := q.sql, []any{}
+		if q.id != 0 {
+			query += ` AND ` + q.scope + ` = ?`
+			args = append(args, q.id)
+		}
+		rows, err := s.DB.QueryContext(ctx, query, args...)
+		if err != nil {
+			return nil, fmt.Errorf("read other releases: %w", err)
+		}
+		for rows.Next() {
+			e := equivRecorded{kind: q.kind}
+			if err := rows.Scan(&e.id, &e.hash, &e.fileSize, &e.unit.TitleID, &e.unit.Season); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			e.hash = normHash(e.hash)
+			if !validHash(e.hash) {
+				continue
+			}
+			e.unit.Media = MediaMovie
+			if !movie {
+				e.unit.Media = MediaSeries
+			}
+			out = append(out, e)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 // validHash reports whether h is a v1 info hash (40 hex). A Usenet download's id and
@@ -146,6 +229,18 @@ func (s *Service) Sweep(ctx context.Context, sc Scope) (SweepReport, error) {
 			}
 		}
 	}
+	// The other releases recorded for files in scope are asked about in the same calls: one
+	// TorBox no longer has is forgotten and its film or season searched again.
+	equivs, err := s.gatherEquivalents(ctx, sc)
+	if err != nil {
+		return SweepReport{}, err
+	}
+	for _, e := range equivs {
+		if !seen[e.hash] {
+			seen[e.hash] = true
+			hashes = append(hashes, e.hash)
+		}
+	}
 	rep.Hashes = len(hashes)
 	cached := map[string]Cached{}
 	if len(hashes) > 0 {
@@ -172,8 +267,21 @@ func (s *Service) Sweep(ctx context.Context, sc Scope) (SweepReport, error) {
 			rep.NoHash++
 		}
 	}
-	if err := s.write(ctx, sc, files, states, rep.At); err != nil {
+	var dropped []equivRecorded
+	for _, e := range equivs {
+		rep.Equivalents++
+		if !e.stillCached(cached) {
+			dropped = append(dropped, e)
+		}
+	}
+	rep.EquivDropped = len(dropped)
+	if err := s.write(ctx, sc, files, states, rep.At, dropped); err != nil {
 		return rep, err
+	}
+	if len(dropped) > 0 {
+		s.forgetEquivProgress()
+		s.log().Info("debrid: other releases TorBox no longer has cached were forgotten; their films and seasons will be searched again",
+			"files", len(dropped))
 	}
 	if sc.all() {
 		if b, err := json.Marshal(rep); err == nil {
@@ -237,8 +345,32 @@ func decide(f libFile, cached map[string]Cached) string {
 
 // write records the states in one transaction. Files with no recorded torrent go back
 // to unchecked, and so does any row in scope that no longer has a file.
-func (s *Service) write(ctx context.Context, sc Scope, files []libFile, states []string, at int64) error {
+func (s *Service) write(ctx context.Context, sc Scope, files []libFile, states []string, at int64, dropped []equivRecorded) error {
 	return store.WithTx(ctx, s.DB, func(tx *sql.Tx) error {
+		// Other releases TorBox no longer has: the file goes back to unchecked (the exact
+		// state below is then written over it), the record goes, and its film or season is
+		// due for a search again. Only the database changes; no file is touched.
+		for _, e := range dropped {
+			table, _, _ := rowTable(e.kind)
+			// Only while that very release is still the one recorded (a search may have
+			// recorded another since).
+			res, err := tx.ExecContext(ctx, `UPDATE `+table+` SET cache_state = '', cache_checked_at = 0 WHERE id = ? AND cache_state = ?
+				AND EXISTS (SELECT 1 FROM debrid_equivalents WHERE kind = ? AND row_id = ? AND info_hash = ?)`,
+				e.id, CacheEquivalent, string(e.kind), e.id, e.hash)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `DELETE FROM debrid_equivalents WHERE kind = ? AND row_id = ? AND info_hash = ?`, string(e.kind), e.id, e.hash); err != nil {
+				return err
+			}
+			if n, _ := res.RowsAffected(); n == 0 {
+				continue
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO debrid_equiv_searches (media, title_id, season, recheck) VALUES (?, ?, ?, 1)
+				ON CONFLICT(media, title_id, season) DO UPDATE SET recheck = 1`, e.unit.Media, e.unit.TitleID, e.unit.Season); err != nil {
+				return err
+			}
+		}
 		for i, f := range files {
 			checked := at
 			if states[i] == CacheUnchecked {

@@ -37,6 +37,7 @@ func TestDebridOffloadRoutes(t *testing.T) {
 		{"/api/v1/debrid/series/2/delete-local", `{"season":1,"episode":2}`},
 		{"/api/v1/debrid/movies/1/bring-back", `{}`},
 		{"/api/v1/debrid/series/2/bring-back", `{"season":1}`},
+		{"/api/v1/debrid/delete-local", `{"media":"movie","ids":[1]}`},
 	}
 	for _, r := range routes {
 		if rec := s.doJSON("POST", r.path, admin, r.body); rec.Code != http.StatusNotFound {
@@ -63,6 +64,15 @@ func TestDebridOffloadRoutes(t *testing.T) {
 	if rec := s.doJSON("POST", "/api/v1/debrid/series/2/delete-local", admin, `{"episode":2}`); rec.Code != http.StatusBadRequest {
 		t.Errorf("an episode without its season: HTTP %d", rec.Code)
 	}
+	// The bulk form, for the lists' selection: one job for the titles.
+	if rec := s.doJSON("POST", routes[4].path, admin, routes[4].body); rec.Code != http.StatusAccepted {
+		t.Errorf("bulk delete-local: HTTP %d %s", rec.Code, rec.Body)
+	}
+	for _, body := range []string{`{"media":"book","ids":[1]}`, `{"media":"series","ids":[]}`, `{"media":"movie"}`} {
+		if rec := s.doJSON("POST", routes[4].path, admin, body); rec.Code != http.StatusBadRequest {
+			t.Errorf("bulk delete-local %s: HTTP %d, want 400", body, rec.Code)
+		}
+	}
 	rec := s.doJSON("POST", routes[2].path, admin, routes[2].body)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"marked":0`) || !strings.Contains(rec.Body.String(), `"files"`) {
 		t.Errorf("bring-back: HTTP %d %s", rec.Code, rec.Body)
@@ -78,6 +88,9 @@ func TestDebridOffloadRoutes(t *testing.T) {
 	}
 	if rec := s.doJSON("POST", routes[1].path, admin, routes[1].body); rec.Code != http.StatusConflict {
 		t.Errorf("delete-local while paused: HTTP %d, want 409", rec.Code)
+	}
+	if rec := s.doJSON("POST", routes[4].path, admin, `{"media":"series","ids":[2]}`); rec.Code != http.StatusConflict {
+		t.Errorf("bulk delete-local while paused: HTTP %d, want 409", rec.Code)
 	}
 	if rec := s.doJSON("POST", routes[3].path, admin, routes[3].body); rec.Code != http.StatusOK {
 		t.Errorf("bring-back while paused: HTTP %d %s", rec.Code, rec.Body)

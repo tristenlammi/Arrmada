@@ -34,6 +34,7 @@ type EquivalentRelease struct {
 type EquivalentRow struct {
 	Kind    RowKind
 	ID      int64
+	Season  int // an episode's season (0 for a film)
 	Release EquivalentRelease
 }
 
@@ -54,6 +55,26 @@ type EquivalentResult struct {
 	Seasons []int
 	Failed  []int
 	Queries int
+	// Stats counts what the search saw, for the title panel and the log.
+	Stats EquivalentStats
+}
+
+// EquivalentStats is what one search found, step by step: the releases the indexers
+// answered, those the quality profile would take (for a show, season packs or bigger),
+// those TorBox has cached, and those recorded for at least one file.
+type EquivalentStats struct {
+	Releases int `json:"releases"`
+	Eligible int `json:"eligible"`
+	Cached   int `json:"cached"`
+	Matched  int `json:"matched"`
+}
+
+// EquivSearchSummary is a title check's search for other releases, for its panel: for a
+// show, how many of its seasons with files were searched.
+type EquivSearchSummary struct {
+	EquivalentStats
+	SeasonsSearched int `json:"seasons_searched,omitempty"`
+	SeasonsTotal    int `json:"seasons_total,omitempty"`
 }
 
 // EquivalentFinder searches the indexers for one film or season (the automation's, wired in

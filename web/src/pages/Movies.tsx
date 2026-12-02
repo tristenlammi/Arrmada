@@ -26,6 +26,7 @@ import { OrganizeModal } from "../components/OrganizeModal";
 import { shownTitle } from "../lib/displayTitle";
 import { useActionParam } from "../lib/useActionParam";
 import { DebridTotal, useDebridLibrary, withDebrid } from "../features/library/debrid";
+import { DebridBulkDelete } from "../features/library/DebridBulkDelete";
 
 const NO_MOVIES: MovieSummary[] = [];
 const NO_FITS = new Map<number, FitItem>();
@@ -168,7 +169,10 @@ export function Movies() {
           <DebridTotal lib={debridLib} noun={{ one: "film", many: "films" }} />
         </>}
         tableNote={<FitLegend judged={judged} misfits={misfits} />}
-        bulkActions={(sel) => <MovieBulkActions sel={sel} profiles={profiles} onDone={refresh} />}
+        bulkActions={(sel) => <>
+          <MovieBulkActions sel={sel} profiles={profiles} onDone={refresh} />
+          <DebridBulkDelete kind="movie" sel={sel} lib={debridLib} onDone={refresh} />
+        </>}
         scope={folder.scope}
         empty={<LibraryEmpty noun="movies" folder="movies folder" addLabel="Add movie" onScan={() => setShowScan(true)} scanning={scan.running} />}
       />

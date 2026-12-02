@@ -145,8 +145,16 @@ func (s *Service) SetKeepLocal(ctx context.Context, media string, id int64, keep
 		_, err := s.DB.ExecContext(ctx, `INSERT OR IGNORE INTO debrid_keep_local (media, title_id) VALUES (?, ?)`, media, id)
 		return err
 	}
-	_, err := s.DB.ExecContext(ctx, `DELETE FROM debrid_keep_local WHERE media = ? AND title_id = ?`, media, id)
-	return err
+	res, err := s.DB.ExecContext(ctx, `DELETE FROM debrid_keep_local WHERE media = ? AND title_id = ?`, media, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		// Back in the search for other releases at once, among the never-searched: an old
+		// stamp from before it was kept local doesn't hold it back.
+		s.forgetSearches(ctx, media, id)
+	}
+	return nil
 }
 
 // TitleServed reports whether any file of a film or show is served from TorBox. Off, it's
