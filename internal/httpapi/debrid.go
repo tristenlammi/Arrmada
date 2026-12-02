@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/tristenlammi/arrmada/internal/auth"
@@ -36,6 +37,9 @@ func (a *api) registerDebridRoutes(mux *router) {
 	mux.HandleFunc("POST /api/v1/debrid/sweep", a.requireRole(auth.RoleAdmin, a.debridRoute(a.handleDebridSweep)))
 	// The paced search for other cached releases: how many searches an hour (admin).
 	mux.HandleFunc("PUT /api/v1/debrid/equivalents", a.requireRole(auth.RoleAdmin, a.debridRoute(a.handleDebridSetEquivRate)))
+	// What that search did, does next and found, for the card (admin, read only; no
+	// indexer or TorBox call).
+	mux.HandleFunc("GET /api/v1/debrid/equivalents/activity", a.requireRole(auth.RoleAdmin, a.debridRoute(a.handleDebridEquivActivity)))
 	// The cache indicator on the library pages (read only, staff like the lists).
 	mux.HandleFunc("GET /api/v1/debrid/movies", a.requireRole(auth.RoleManager, a.debridRoute(a.handleDebridMovies)))
 	mux.HandleFunc("GET /api/v1/debrid/series", a.requireRole(auth.RoleManager, a.debridRoute(a.handleDebridSeries)))
@@ -323,6 +327,27 @@ func (a *api) handleDebridSetEquivRate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.writeJSON(w, http.StatusOK, s.Status(r.Context()))
+}
+
+// handleDebridEquivActivity is the Debrid card's view of the search for other releases:
+// the overview, the recent searches, the next ones and what was found (?found_limit=N caps
+// the found list, at most debrid.EquivFoundMaxLimit).
+func (a *api) handleDebridEquivActivity(w http.ResponseWriter, r *http.Request) {
+	s, ok := a.debridService(w)
+	if !ok {
+		return
+	}
+	limit := 0
+	if v := r.URL.Query().Get("found_limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 1 {
+			a.writeError(w, http.StatusBadRequest, "found_limit must be a positive number")
+			return
+		}
+		limit = n
+	}
+	out, err := s.EquivActivity(r.Context(), limit)
+	a.debridAnswer(w, out, err)
 }
 
 // handleDebridSweep checks the whole library now, as a job, and lets the paced search for

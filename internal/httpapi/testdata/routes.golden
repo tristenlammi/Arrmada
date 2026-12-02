@@ -118,6 +118,7 @@ GET /api/v1/convert/stats staff -
 GET /api/v1/convert/status staff -
 GET /api/v1/dashboard staff -
 GET /api/v1/debrid admin -
+GET /api/v1/debrid/equivalents/activity admin -
 GET /api/v1/debrid/mount admin -
 GET /api/v1/debrid/movies staff -
 GET /api/v1/debrid/movies/{id} staff -
