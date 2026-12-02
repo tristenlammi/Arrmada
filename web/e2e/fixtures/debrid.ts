@@ -5,6 +5,7 @@ import type { PersonaInfo } from "./users";
 import { NOW } from "./clock";
 import type { Job } from "../../src/lib/api";
 import type { BulkLocalDeleteSummary, DebridLibrary, DebridMount, DebridStatus, DebridTitleFiles } from "../../src/lib/debridApi";
+import type { DebridEquivActivity } from "../../src/lib/debridActivity";
 
 // Debrid (TorBox). Off by default, as on a real install: the Settings card's GET is the
 // only call any page makes while it's off. debrid.spec.ts turns it on with /status.
@@ -75,9 +76,43 @@ export const mount: DebridMount = {
   password: "e2e-mount-password-0123456789abcdef",
 };
 
+const nowSec = Math.floor(NOW / 1000);
+const GB = 1024 ** 3;
+
+/** The Debrid card's view of the search for other releases, working (TorBox on). */
+export const equivActivity: DebridEquivActivity = {
+  overview: {
+    state: "on", per_hour: 30, total: 3275, searched: 58, found: 9, found_files: 31, found_bytes: 627 * GB, failed: 2,
+    never_searched: 2880, due: 335, empty: 47, keep_local: 3, anime: 12, first_pass_seconds: 2880 * 120,
+    last_at: nowSec - 300, next_at: nowSec + 1500, last_check_at: nowSec - 6 * 3600,
+  },
+  recent: [
+    { media: "series", title_id: 1, season: 2, title: "Harbour Lights", year: 2019, at: nowSec - 300, source: "library", outcome: "found",
+      releases: 140, in_profile: 22, cached: 9, matched: 2, matched_files: 2, matched_bytes: 31 * GB, next_due: -1 },
+    { media: "movie", title_id: 5, season: 0, title: "Iron Tide", year: 2023, at: nowSec - 2100, source: "library", outcome: "none",
+      releases: 35, in_profile: 6, cached: 0, matched: 0, matched_files: 0, matched_bytes: 0, next_due: nowSec - 2100 + 30 * 86400 },
+    { media: "movie", title_id: 4, season: 0, title: "Lanterns", year: 2022, at: nowSec - 3900, source: "library", outcome: "failed",
+      releases: 0, in_profile: 0, cached: 0, matched: 0, matched_files: 0, matched_bytes: 0, error: "every indexer timed out", next_due: nowSec - 3900 + 86400 },
+    { media: "movie", title_id: 1, season: 0, title: "The Cartographer", year: 2021, at: nowSec - 7200, source: "check", outcome: "rechecked", reason: "pace",
+      releases: 0, in_profile: 0, cached: 0, matched: 0, matched_files: 1, matched_bytes: 9 * GB, next_due: 0 },
+    { media: "movie", title_id: 77, season: 0, title: "", at: nowSec - 9000, source: "library", outcome: "none", gone: true,
+      releases: 3, in_profile: 0, cached: 0, matched: 0, matched_files: 0, matched_bytes: 0, next_due: 0 },
+  ],
+  next: [
+    { media: "movie", title_id: 2, season: 0, title: "Anchor Point", year: 2020, bytes: 58 * GB, at: nowSec + 1500 },
+    { media: "series", title_id: 1, season: 1, title: "Harbour Lights", year: 2019, bytes: 40 * GB, at: nowSec + 3300 },
+  ],
+  found: [
+    { media: "series", title_id: 1, season: 2, title: "Harbour Lights", year: 2019, release: "Harbour.Lights.S02.1080p.WEB-DL-GRP", releases: 1, files: 2, bytes: 31 * GB, found_at: nowSec - 300 },
+    { media: "movie", title_id: 1, season: 0, title: "The Cartographer", year: 2021, release: "The.Cartographer.2021.2160p.WEB-DL.DDP5.1.HEVC-NEW", releases: 1, files: 1, bytes: 9 * GB },
+  ],
+  found_total: 9,
+};
+
 export function routes(): MockRoute[] {
   return [
     { method: "GET", path: "/api/v1/debrid/mount", body: mount },
+    { method: "GET", path: "/api/v1/debrid/equivalents/activity", body: equivActivity },
     { method: "DELETE", path: /^\/api\/v1\/debrid\/cleanup\/[^/]+$/, body: statusOn },
     { method: "GET", path: "/api/v1/debrid", body: statusOff },
     { method: "GET", path: "/api/v1/debrid/movies", body: movies },
@@ -92,9 +127,10 @@ export function routes(): MockRoute[] {
   ];
 }
 
-/** Debrid switched on, as /status and the Settings card say it (for the contrast audit). */
+/** Debrid switched on, as /status and the Settings card say it (for the contrast audit), with the search for other releases working. */
 export async function mockDebridOn(page: Page, persona: PersonaInfo) {
+  const card: DebridStatus = { ...statusOn, equivalents: { per_hour: 30, total: 3275, searched: 58, found: 9, found_files: 31, found_bytes: 627 * GB, failed: 2 } };
   await page.route("**/api/v1/status", (route) => route.fulfill({ contentType: "application/json", body: JSON.stringify({ ...status(persona), debrid: "on" }) }));
   await page.route("**/api/v1/debrid", (route) =>
-    route.request().method() === "GET" ? route.fulfill({ contentType: "application/json", body: JSON.stringify(statusOn) }) : route.fallback());
+    route.request().method() === "GET" ? route.fulfill({ contentType: "application/json", body: JSON.stringify(card) }) : route.fallback());
 }

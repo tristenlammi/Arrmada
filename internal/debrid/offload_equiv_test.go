@@ -638,7 +638,7 @@ func TestEquivalentSearchPacing(t *testing.T) {
 		}
 	}
 	// Found no more: the equivalent goes.
-	if _, _, err := s.recordEquivalents(ctx, EquivalentQuery{Media: MediaMovie, ID: 3}, EquivalentResult{}); err != nil {
+	if _, _, _, err := s.recordEquivalents(ctx, EquivalentQuery{Media: MediaMovie, ID: 3}, EquivalentResult{}); err != nil {
 		t.Fatal(err)
 	}
 	_ = db.QueryRow(`SELECT cache_state FROM movies WHERE id = 3`).Scan(&st)

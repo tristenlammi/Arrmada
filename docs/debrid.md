@@ -210,7 +210,19 @@ release** of the film or season that TorBox has cached and your quality profile 
 - It carries on where it left off after a restart. **Check library now** (or Run now on the
   Tasks page) searches the next one at once, at most once per pause between searches.
 - The Debrid card shows how far it got: "searched X of Y films and seasons not cached
-  exactly; Z have another release cached (N TB)".
+  exactly; Z have another release cached (N TB)". Below that line, so you can watch it
+  work (read only; it updates every 45 seconds while the page is open):
+  - **Overview:** searched out of the total, not searched yet, found (files and size),
+    nothing found, due again, failed (retrying), skipped (Keep local, anime), the rate,
+    and roughly how long the first pass has left ("About 4 days to search everything once
+    at 30 an hour"), or why it's waiting (TorBox not answering).
+  - **Recent searches:** the last 25 the library search and title checks made, newest
+    first: the film or season (a link to its page), when, what it saw ("140 releases → 22
+    in profile → 9 cached → 2 matched (2 files, 31 GB)", "Indexer failed — tries again
+    tomorrow", "Already found — checked with TorBox") and when it looks again.
+  - **Up next:** the next five films or seasons, in the order it will pick them, with when.
+  - **Found:** the films and seasons with another release cached, biggest first, with the
+    release name, files and size (the biggest ten; "Show more" lists the rest).
 - It only notes a release Delete (Locally) would take (the same cut, at least as good under
   your profile): the badge says **On TorBox (other release: 1080p WEB-DL)**, next to **On
   TorBox (same file)** for exact matches. Nothing is added to TorBox, linked or deleted.
