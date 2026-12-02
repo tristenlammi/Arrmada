@@ -97,6 +97,7 @@ func (s *Service) SetEquivRate(ctx context.Context, n int) error {
 	if err := s.Settings.Set(ctx, keyEquivRate, strconv.Itoa(n)); err != nil {
 		return err
 	}
+	defer s.forgetEquivProgress() // up next's times follow the pace
 	// A faster pace counts from the last search at once, not from the clock the slower one
 	// set.
 	last, _ := strconv.ParseInt(s.Settings.Get(ctx, keyEquivLast, ""), 10, 64)
@@ -119,6 +120,9 @@ type equivState struct {
 	pmu        sync.Mutex
 	progress   *EquivProgress
 	progressAt time.Time
+	// The card's up next, kept as long (it walks the whole library too).
+	next   []EquivNextUnit
+	nextAt time.Time
 }
 
 func (e *equivState) init() { e.once.Do(func() { e.sem = make(chan struct{}, 1) }) }
@@ -450,6 +454,7 @@ func (s *Service) EquivProgress(ctx context.Context) *EquivProgress {
 func (s *Service) forgetEquivProgress() {
 	s.equiv.pmu.Lock()
 	s.equiv.progress = nil
+	s.equiv.next = nil
 	s.equiv.pmu.Unlock()
 }
 

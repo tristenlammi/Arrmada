@@ -303,7 +303,7 @@ func (s *Service) EquivActivity(ctx context.Context, foundLimit int) (*EquivActi
 	if out.Recent, err = s.recentSearches(ctx, equivRecentShown); err != nil {
 		return nil, err
 	}
-	if out.Next, err = s.upcomingEquivUnits(ctx, equivNextShown); err != nil {
+	if out.Next, err = s.cachedUpcoming(ctx); err != nil {
 		return nil, err
 	}
 	if out.Found, err = s.foundUnits(ctx, foundLimit); err != nil {
@@ -431,6 +431,26 @@ func (s *Service) upcomingEquivUnits(ctx context.Context, n int) ([]EquivNextUni
 	if err := s.nameUnits(ctx, units); err != nil {
 		return nil, err
 	}
+	return units, nil
+}
+
+// cachedUpcoming is upcomingEquivUnits for the card, reused for equivProgressTTL (it walks
+// the whole library) unless a search or a title check changed things since.
+func (s *Service) cachedUpcoming(ctx context.Context) ([]EquivNextUnit, error) {
+	s.equiv.pmu.Lock()
+	if n := s.equiv.next; n != nil && s.now().Sub(s.equiv.nextAt) < equivProgressTTL && !s.now().Before(s.equiv.nextAt) {
+		out := append([]EquivNextUnit{}, n...)
+		s.equiv.pmu.Unlock()
+		return out, nil
+	}
+	s.equiv.pmu.Unlock()
+	units, err := s.upcomingEquivUnits(ctx, equivNextShown)
+	if err != nil {
+		return nil, err
+	}
+	s.equiv.pmu.Lock()
+	s.equiv.next, s.equiv.nextAt = append([]EquivNextUnit{}, units...), s.now()
+	s.equiv.pmu.Unlock()
 	return units, nil
 }
 
