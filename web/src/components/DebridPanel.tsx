@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { cacheLabel, debridActive, debridApi, debridSize, type CacheState, type DebridFile, type DebridTitleFiles } from "../lib/debridApi";
+import { cacheLabel, debridActive, debridApi, debridSize, equivSearchLine, type CacheState, type DebridFile, type DebridTitleFiles } from "../lib/debridApi";
 import { useMe } from "../lib/me";
 import { setQueryData, useQuery } from "../lib/query";
 import { Button, StatusChip } from "../ui";
@@ -126,11 +126,21 @@ export function DebridPanel({ kind, id }: { kind: Kind; id: number }) {
           {coming > 0 && <span data-testid="debrid-coming-back">Coming back locally: {coming} file{coming === 1 ? "" : "s"}.</span>}
         </p>
       )}
-      {files.length > 0 && <p className="m-0 mt-1 text-xs text-ink-faint">{checkedLine(files)}. Checking also searches your indexers for another release your profile accepts. It changes nothing.</p>}
+      {files.length > 0 && (
+        <p className="m-0 mt-1 text-xs text-ink-faint">
+          {checkedLine(files)}.{" "}
+          {data.keep_local
+            ? "Checking asks TorBox for the same files only: other releases aren't searched for while it's set to Keep local. It changes nothing."
+            : "Checking also searches your indexers for another release your profile accepts. It changes nothing."}
+        </p>
+      )}
+      {data.equivalents_search && (
+        <p data-testid="debrid-equiv-search" className="m-0 mt-1 text-sm text-ink-dim">{equivSearchLine(data.equivalents_search, kind)}</p>
+      )}
       <label className="mt-2 flex items-center gap-2 text-sm">
         <input type="checkbox" checked={!!data.keep_local} disabled={keepBusy} onChange={(e) => void keepLocal(e.target.checked)} data-testid="debrid-keep-local" />
         Keep local
-        <span className="text-xs text-ink-faint">New downloads for this {kind === "movie" ? "film" : "show"} never come from TorBox.</span>
+        <span className="text-xs text-ink-faint">New downloads for this {kind === "movie" ? "film" : "show"} never come from TorBox, and it isn&apos;t searched for other releases.</span>
       </label>
       {data.equivalents_note && <p data-testid="debrid-equiv-note" className="m-0 mt-1 text-xs text-ink-faint">{data.equivalents_note}</p>}
       {error && <p role="alert" className="m-0 mt-2 text-sm" style={{ color: "var(--reject-text)" }}>{error}</p>}

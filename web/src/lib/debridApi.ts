@@ -135,7 +135,7 @@ export interface DebridEquivalents {
   per_hour: number;
   /** Films and seasons with a file that isn't cached exactly. */
   total: number;
-  /** Of those, searched in the last 14 days. */
+  /** Of those, searched and not due again yet (or found, and re-checked daily instead). */
   searched: number;
   /** Films and seasons with another release cached, and the files and size it would serve. */
   found: number;
@@ -167,6 +167,30 @@ export interface DebridTitle {
   exact: number;
   none: number;
   exact_bytes: number;
+  /** Local files TorBox has another release of. */
+  equivalent?: number;
+  /** Files served from TorBox already. */
+  served?: number;
+  /** Files on TorBox one way or another (served, cached exactly, or another release). */
+  cached?: number;
+  /** Local files Delete (Locally) would take (cached exactly or another release), and their size. */
+  offload?: number;
+  offload_bytes?: number;
+}
+
+/** Files of a title on TorBox one way or another (older answers: those cached exactly). */
+export function cachedFiles(t?: DebridTitle): number {
+  return t ? (t.cached ?? t.exact) : 0;
+}
+
+/** Every file of the title is on TorBox (cached exactly, another release, or served from it). */
+export function fullyCached(t?: DebridTitle): boolean {
+  return !!t && t.files > 0 && cachedFiles(t) >= t.files;
+}
+
+/** Some, but not all, of the title's files are on TorBox. */
+export function partlyCached(t?: DebridTitle): boolean {
+  return !!t && cachedFiles(t) > 0 && cachedFiles(t) < t.files;
 }
 
 /** A library list's indicator: per title id. */
@@ -226,8 +250,91 @@ export interface DebridTitleFiles {
   files: DebridFile[];
   /** The title never goes to TorBox. */
   keep_local?: boolean;
-  /** Why a check didn't also search for other releases this time (the pace), and when it can. */
+  /** Why a check didn't also search for other releases this time (the pace, Keep local), or which seasons it left. */
   equivalents_note?: string;
+  /** What a check's search for other releases found (only on a check that searched). */
+  equivalents_search?: DebridEquivSearch;
+}
+
+/** A check's search for other releases, step by step. */
+export interface DebridEquivSearch {
+  /** Releases the indexers answered. */
+  releases: number;
+  /** Of those, within the quality profile (for a show, season packs). */
+  eligible: number;
+  /** Of those, cached on TorBox. */
+  cached: number;
+  /** Of those, recorded for at least one of the files. */
+  matched: number;
+  /** A show: seasons searched, of its seasons with files. */
+  seasons_searched?: number;
+  seasons_total?: number;
+}
+
+/** "Searched 12 of 31 seasons: 140 releases, 22 season packs within your profile, 9 cached on TorBox, 2 matched your files." */
+export function equivSearchLine(s: DebridEquivSearch, kind: "movie" | "series"): string {
+  const counts = kind === "series"
+    ? `${plural(s.releases, "release")}, ${plural(s.eligible, "season pack")} within your profile, ${s.cached} cached on TorBox, ${s.matched} matched your files`
+    : `${plural(s.releases, "release")}, ${s.eligible} within your profile, ${s.cached} cached on TorBox, ${s.matched} matched`;
+  const head = kind === "series" && s.seasons_total
+    ? `Searched ${s.seasons_searched ?? 0} of ${plural(s.seasons_total, "season")}`
+    : "Searched";
+  return `${head}: ${counts}.`;
+}
+
+function plural(n: number, one: string, many = one + "s"): string {
+  return `${n.toLocaleString()} ${n === 1 ? one : many}`;
+}
+
+/** One title's outcome in a bulk Delete (Locally). */
+export interface BulkLocalDeleteTitle {
+  id: number;
+  title: string;
+  /** Why nothing was tried for it. */
+  skipped?: string;
+  /** Its files TorBox has neither exactly nor as another release: they stay on disk, untried. */
+  kept?: number;
+  summary?: LocalDeleteSummary;
+}
+
+/** A bulk Delete (Locally)'s outcome (the job's result). */
+export interface BulkLocalDeleteSummary {
+  titles: BulkLocalDeleteTitle[];
+  moved: number;
+  stayed: number;
+  skipped: number;
+  freed_bytes: number;
+  /** The run stopped before the end (TorBox paused, the job stopped). */
+  stopped?: string;
+}
+
+/** What a bulk Delete (Locally) of the selection would cover, from the list's counts. */
+export interface BulkOffloadPlan {
+  /** Titles with at least one file to go, and those files and their size. */
+  titles: number;
+  files: number;
+  bytes: number;
+  /** Of those titles, how many keep some files on disk (not cached on TorBox). */
+  partly: number;
+  /** Titles with nothing to go: skipped. */
+  skipped: number;
+}
+
+export function bulkOffloadPlan(lib: DebridLibrary, ids: number[]): BulkOffloadPlan {
+  const out: BulkOffloadPlan = { titles: 0, files: 0, bytes: 0, partly: 0, skipped: 0 };
+  for (const id of ids) {
+    const t = lib.titles[String(id)];
+    const n = t?.offload ?? 0;
+    if (!t || n === 0) {
+      out.skipped++;
+      continue;
+    }
+    out.titles++;
+    out.files += n;
+    out.bytes += t.offload_bytes ?? 0;
+    if (cachedFiles(t) < t.files) out.partly++;
+  }
+  return out;
 }
 
 /** A quality profile's TorBox policy for requests. */
@@ -297,6 +404,9 @@ export const debridApi = {
   /** Delete (Locally): admin only, while on. Runs as a job whose result is a LocalDeleteSummary. */
   deleteLocal: (kind: "movie" | "series", id: number, scope: OffloadScope) =>
     req<{ job_id?: number; existing?: boolean }>(`/api/v1/debrid/${kind === "movie" ? "movies" : "series"}/${id}/delete-local`, { method: "POST", body: JSON.stringify(scopeBody(scope)) }),
+  /** Delete (Locally) on a selection of films or shows, title by title, as one job (result: BulkLocalDeleteSummary). */
+  deleteLocalBulk: (kind: "movie" | "series", ids: number[]) =>
+    req<{ job_id?: number; existing?: boolean }>("/api/v1/debrid/delete-local", { method: "POST", body: JSON.stringify({ media: kind, ids }) }),
   /** Bring back locally: marks the files and starts the title's search; answers its panel. */
   bringBack: (kind: "movie" | "series", id: number, scope: OffloadScope) =>
     req<{ marked: number; job_id?: number; files: DebridTitleFiles }>(`/api/v1/debrid/${kind === "movie" ? "movies" : "series"}/${id}/bring-back`, { method: "POST", body: JSON.stringify(scopeBody(scope)) }),
@@ -334,10 +444,10 @@ export function debridSize(bytes: number): string {
   return `${bytes} B`;
 }
 
-/** What a title's badge says: every file cached exactly, some of them, or nothing. */
+/** What a title's badge says: every file on TorBox (cached exactly or another release), some of them, or nothing. */
 export function titleCacheLabel(t?: DebridTitle): "all" | "some" | "" {
-  if (!t || t.files === 0 || t.exact === 0) return "";
-  return t.exact >= t.files ? "all" : "some";
+  if (!t || t.files === 0 || cachedFiles(t) === 0) return "";
+  return fullyCached(t) ? "all" : "some";
 }
 
 export const CACHE_STATE_LABEL: Record<CacheState, string> = {
