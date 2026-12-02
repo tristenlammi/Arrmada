@@ -55,6 +55,8 @@ func (a *api) registerDebridRoutes(mux *router) {
 	// Delete (Locally) and Bring back locally (Phase 4): admin only, title by title.
 	mux.HandleFunc("POST /api/v1/debrid/movies/{id}/delete-local", a.requireRole(auth.RoleAdmin, a.debridRoute(a.handleDebridDeleteLocalMovie)))
 	mux.HandleFunc("POST /api/v1/debrid/series/{id}/delete-local", a.requireRole(auth.RoleAdmin, a.debridRoute(a.handleDebridDeleteLocalSeries)))
+	// The same, for a selection on the Movies or TV list, title by title as one job.
+	mux.HandleFunc("POST /api/v1/debrid/delete-local", a.requireRole(auth.RoleAdmin, a.debridRoute(a.handleDebridDeleteLocalBulk)))
 	mux.HandleFunc("POST /api/v1/debrid/movies/{id}/bring-back", a.requireRole(auth.RoleAdmin, a.debridRoute(a.handleDebridBringBackMovie)))
 	mux.HandleFunc("POST /api/v1/debrid/series/{id}/bring-back", a.requireRole(auth.RoleAdmin, a.debridRoute(a.handleDebridBringBackSeries)))
 	// Dismiss a TorBox removal that failed, from the card (admin).
@@ -581,6 +583,49 @@ func (a *api) handleDebridDeleteLocalSeries(w http.ResponseWriter, r *http.Reque
 		Kind: "debrid.delete_local", Target: jobTarget("series", id), Trigger: triggerFor(r), Timeout: debridDeleteLocalTimeout,
 		Fn: func(ctx context.Context, _ *jobs.Progress) (any, error) {
 			return a.deps.Automation.DeleteSeriesLocally(ctx, id, season, body.Episode)
+		},
+	})
+	if ok {
+		a.accepted(w, jid, existing, nil)
+	}
+}
+
+// debridBulkDeleteTimeout bounds a bulk Delete (Locally): each title runs as its own would.
+const debridBulkDeleteTimeout = 24 * time.Hour
+
+// handleDebridDeleteLocalBulk runs Delete (Locally) on a selection of films or shows as one
+// job, title by title through the single-title runs: {"media": "movie" | "series", "ids":
+// [1, 2]}. Only files TorBox has cached exactly or has another release recorded for go;
+// the rest of each title stays on disk. The job's result is the per-title summary.
+func (a *api) handleDebridDeleteLocalBulk(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Media string  `json:"media"`
+		IDs   []int64 `json:"ids"`
+	}
+	if !a.decodeJSON(w, r, &body) {
+		return
+	}
+	if body.Media != debrid.MediaMovie && body.Media != debrid.MediaSeries {
+		a.writeError(w, http.StatusBadRequest, `media must be "movie" or "series"`)
+		return
+	}
+	if len(body.IDs) == 0 || len(body.IDs) > automation.MaxBulkLocalDelete {
+		a.writeError(w, http.StatusBadRequest, "choose between 1 and 2000 titles")
+		return
+	}
+	if !a.debridOffloadOK(w, r) {
+		return
+	}
+	jid, existing, ok := a.submitOr503(w, r, jobs.Spec{
+		Kind: "debrid.delete_local_bulk", Target: body.Media + ":selection", Trigger: triggerFor(r), Timeout: debridBulkDeleteTimeout,
+		Fn: func(ctx context.Context, p *jobs.Progress) (any, error) {
+			return a.deps.Automation.DeleteLocallyBulk(ctx, body.Media, body.IDs, func(done, total int, title string) {
+				msg := "Finishing"
+				if title != "" {
+					msg = title
+				}
+				p.Set(float64(done)/float64(max(total, 1)), msg)
+			})
 		},
 	})
 	if ok {

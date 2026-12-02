@@ -400,6 +400,7 @@ POST /api/v1/convert/reindex staff -
 POST /api/v1/convert/requests staff -
 POST /api/v1/convert/series/{series} staff -
 POST /api/v1/convert/skips/clear staff -
+POST /api/v1/debrid/delete-local admin -
 POST /api/v1/debrid/movies/{id}/bring-back admin -
 POST /api/v1/debrid/movies/{id}/check staff -
 POST /api/v1/debrid/movies/{id}/delete-local admin -
