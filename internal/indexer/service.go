@@ -787,6 +787,9 @@ func (s *Service) Search(ctx context.Context, q SearchQuery) (SearchResult, erro
 		if s.skipUsenet(idx) {
 			continue
 		}
+		if q.TorrentOnly && idx.Transport() == TransportUsenet {
+			continue // a torrent-only search (TorBox) never spends a Usenet indexer's quota
+		}
 		priority[idx.Name] = idx.Priority
 		eligible++
 		// A background search leaves an indexer that keeps failing alone until its pause

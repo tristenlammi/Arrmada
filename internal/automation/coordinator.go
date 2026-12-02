@@ -21,6 +21,7 @@ import (
 
 	"github.com/tristenlammi/arrmada/internal/audiobook"
 	"github.com/tristenlammi/arrmada/internal/books"
+	"github.com/tristenlammi/arrmada/internal/debrid"
 	"github.com/tristenlammi/arrmada/internal/diskspace"
 	"github.com/tristenlammi/arrmada/internal/download"
 	"github.com/tristenlammi/arrmada/internal/eventbus"
@@ -58,8 +59,9 @@ type Coordinator struct {
 	bookCovers   string          // <data>/covers, for a Calibre folder's cover.jpg (SetBookCoverDir); "" = not used
 	music        *music.Service  // set post-construction via SetMusic
 	imp          *library.Importer
-	recycle      string      // recycle-bin dir for book deletes ("" = bin off); set via SetRecycleDir
-	binv         library.Bin // the bins set by SetBin; nil = the single bin at recycle
+	debrid       *debrid.Service // TorBox for requests (debrid.go, SetDebrid); nil = never
+	recycle      string          // recycle-bin dir for book deletes ("" = bin off); set via SetRecycleDir
+	binv         library.Bin     // the bins set by SetBin; nil = the single bin at recycle
 
 	// folderDownloadsFn is a library folder's own downloads folder ("" = none): torrent
 	// grabs for a title in that folder save there (grabfolder.go). nil = none anywhere.
@@ -739,6 +741,8 @@ func (c *Coordinator) SearchMissing(ctx context.Context) {
 		return
 	}
 	pace := newPacer(marked, func(ctx context.Context, id int64) error { return c.movies.SetSearchPaced(ctx, id, false) }, c.log, "movie")
+	// Films with tracks an admin is bringing back from TorBox (Off: none, nothing read).
+	all = c.bringBackMovies(ctx, all)
 	var outage outageTally
 	defer outage.report(c.log, "movie search sweep")
 	for _, m := range all {
@@ -1340,7 +1344,9 @@ func (c *Coordinator) missingVersions(ctx context.Context, movieID int64) []movi
 	}
 	var want []movies.Version
 	for _, v := range versions {
-		if v.Monitored && !v.HasFile {
+		// A track served from TorBox that an admin is bringing back locally is wanted too:
+		// its link stays until the local file's import replaces it (debrid_offload.go).
+		if v.Monitored && (!v.HasFile || c.bringBackVersion(ctx, movieID, v)) {
 			want = append(want, v)
 		}
 	}
@@ -1458,6 +1464,14 @@ func (c *Coordinator) grabMissingTitlesExcept(ctx context.Context, m movies.Movi
 			notesFrom(ctx).mark(winner.Title, DropPending)
 			continue // already grabbed this exact release and it's still in flight — don't loop
 		}
+		// TorBox first, when it's On and has a release the profile allows cached: served at
+		// once, no download (debrid.go). Anything else grabs as always.
+		if took, ok := c.debridMovie(ctx, m, v, profile, decision, byName, grabbed); ok {
+			grabbed[took.DownloadURL] = true
+			grabbed[hashKey(took.InfoHash)] = true // another track never takes it under another link
+			titles = append(titles, took.Title)
+			continue
+		}
 		if !c.diskOKFor(ctx, winner.Indexer, grabbedGB+decision.Winner.Candidate.SizeGB) {
 			c.log.Warn("automation: low disk, skipping grab", "movie", m.Title, "need_gb", decision.Winner.Candidate.SizeGB, "already_queued_gb", grabbedGB)
 			c.movies.AddEvent(ctx, m.ID, "failed", "Not enough free disk space to grab "+winner.Title)
@@ -1470,9 +1484,18 @@ func (c *Coordinator) grabMissingTitlesExcept(ctx context.Context, m movies.Movi
 			continue
 		}
 		grabbed[winner.DownloadURL] = true
+		if hash != "" {
+			grabbed[hashKey(hash)] = true // TorBox never serves another track the same torrent
+		}
 		titles = append(titles, winner.Title)
 		grabbedGB += decision.Winner.Candidate.SizeGB
-		c.recordGrab(ctx, m.ID, v.ID, winner.Title, winner.Indexer, profile, c.quality.StallMinutes(ctx, profile), hash)
+		if c.bringBackVersion(ctx, m.ID, v) {
+			// Bringing back a track served from TorBox: its link is still at its path, so the
+			// grab replaces that file, and only a different one at the track counts as landed.
+			c.recordGrabReplacing(ctx, m.ID, v.ID, winner.Title, winner.Indexer, profile, c.quality.StallMinutes(ctx, profile), hash, v.FilePath)
+		} else {
+			c.recordGrab(ctx, m.ID, v.ID, winner.Title, winner.Indexer, profile, c.quality.StallMinutes(ctx, profile), hash)
+		}
 		detail := winner.Title + " · " + winner.Indexer
 		if !v.IsDefault {
 			detail += " → " + v.Label
@@ -1787,6 +1810,12 @@ func (c *Coordinator) upgradeMovie(ctx context.Context, m movies.Movie, b *upgra
 		}
 		if pending[normTitle(winner.Title)] {
 			return false // this exact upgrade is already in flight — don't stack a second copy
+		}
+		// A track served from TorBox takes a cached upgrade from TorBox (a link swap). A
+		// local file's upgrade always downloads locally (debrid.go).
+		if c.debridMovieUpgrade(ctx, m, u.v, u.profile, winner) {
+			grabbed[winner.DownloadURL] = true
+			return true
 		}
 		if !c.diskOKFor(ctx, winner.Indexer, grabbedGB+u.pick.SizeGB) {
 			c.log.Warn("automation: low disk, skipping upgrade", "movie", m.Title, "need_gb", u.pick.SizeGB)
@@ -2837,7 +2866,8 @@ func (c *Coordinator) AttachMovieImport(ctx context.Context, rec library.ImportR
 		}
 		return library.Unmatched, fmt.Errorf("no movie in the library matches %q", titleYear(rec.Title, rec.Year))
 	}
-	if err := c.movies.MarkImportedTo(ctx, m.ID, versionID, rec.TargetPath, rec.ReleaseName, false); err != nil {
+	if err := c.movies.MarkImportedToAllowing(ctx, m.ID, versionID, rec.TargetPath, rec.ReleaseName, false,
+		c.movieReplaceJudge(ctx, m, rec)); err != nil {
 		if errors.Is(err, movies.ErrWorseQuality) || errors.Is(err, movies.ErrPathOwnedByOtherTrack) {
 			return library.Refused, err
 		}
@@ -2852,6 +2882,45 @@ func (c *Coordinator) AttachMovieImport(ctx context.Context, rec library.ImportR
 	c.keepReplacedBaseline(ctx, m.ID, rec.Hash) // a "Find a smaller release" grab (smaller.go)
 	c.log.Info("automation: import attached to movie", "movie", m.Title)
 	return library.Attached, nil
+}
+
+// movieReplaceJudge is the movie import gate's language rules (#137), for
+// MarkImportedToAllowing. It judges the track's file exactly as the sweep does
+// (currentMovieFile), and the download by the name the track records for it
+// (rec.ReleaseName):
+//
+//   - lower resolution: refused, but for the one downgrade the upgrade sweep grabs
+//     (quality.IsLanguageUpgrade) — the track's file carries only audio languages its
+//     profile avoids, and the download's name states one it wants — at most once per
+//     track;
+//   - equal, higher or unknown: taken, as MarkImportedTo always has; but when the quality
+//     rules read it as the escape all the same (quality.IsLanguageEscape: a name with no
+//     resolution, a converted file whose original had the higher one), it spends the
+//     track's one escape like the lower branch.
+//
+// An escape is recorded by MarkImportedToAllowing in the transaction that records the new
+// file, so it is spent exactly when it is taken.
+func (c *Coordinator) movieReplaceJudge(ctx context.Context, m movies.Movie, rec library.ImportRecord) movies.ReplaceJudge {
+	return func(v movies.Version, cmp int) (ok, escape bool) {
+		// A track served from TorBox that an admin is bringing back: the local copy is what
+		// was asked for, whatever its quality next to TorBox's (as episodeGate does).
+		if c.bringBackLinked(ctx, m.ID, v) {
+			return true, false
+		}
+		lower := cmp == movies.ImportLower
+		if v.UpgradeHold || c.quality == nil {
+			// Kept as it is: nothing lower replaces it on the importer's own initiative.
+			return !lower, false
+		}
+		profile := c.effectiveProfile(ctx, v.QualityProfile, quality.MediaMovie)
+		cur := c.currentMovieFile(ctx, m, v)
+		size := gbOf(rec.SizeBytes)
+		if lower {
+			ok := c.quality.IsLanguageUpgrade(ctx, profile, rec.ReleaseName, size, cur)
+			return ok, ok
+		}
+		return true, c.quality.IsLanguageEscape(ctx, profile, rec.ReleaseName, size, cur)
+	}
 }
 
 // untrackedMovie reports whether a torrent no grab knows (see untrackedQueue) is for the

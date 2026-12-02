@@ -102,7 +102,7 @@ test.describe("admin", () => {
     await expect(page.getByRole("cell", { name: /The Cartographer/ })).toBeVisible();
     await expect(page.getByRole("link", { name: "Connect Plex or Jellyfin →" })).toHaveAttribute("href", "/settings/connections#media-servers");
     await page.getByRole("tab", { name: "People" }).click();
-    await expect(page.getByRole("cell", { name: "Jesse" })).toBeVisible();
+    await expect(page.getByRole("tabpanel", { name: "People" }).getByRole("cell", { name: "Jesse" })).toBeVisible();
     await page.getByRole("tab", { name: "Graphs" }).click();
     await expect(page.getByText("Daily plays by media type")).toBeVisible();
     await expect(page.getByText(/coming soon/i)).toHaveCount(0);

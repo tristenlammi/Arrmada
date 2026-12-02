@@ -25,6 +25,8 @@ import { ScanStatus, scanProgressLabel, useMovieScan } from "../components/movie
 import { OrganizeModal } from "../components/OrganizeModal";
 import { shownTitle } from "../lib/displayTitle";
 import { useActionParam } from "../lib/useActionParam";
+import { DebridTotal, useDebridLibrary, withDebrid } from "../features/library/debrid";
+import { DebridBulkDelete } from "../features/library/DebridBulkDelete";
 
 const NO_MOVIES: MovieSummary[] = [];
 const NO_FITS = new Map<number, FitItem>();
@@ -120,7 +122,9 @@ export function Movies() {
     }
   };
 
-  const config = useMemo(() => movieLibraryConfig({
+  // TorBox's cache indicator: nothing while debrid is off (no fetch, the config unchanged).
+  const debridLib = useDebridLibrary("movies");
+  const baseConfig = useMemo(() => movieLibraryConfig({
     fits,
     queueKnown,
     actions: (m) => [
@@ -132,6 +136,7 @@ export function Movies() {
   // search reads only api and toast, both stable.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }), [fits, queueKnown]);
+  const config = useMemo(() => withDebrid(baseConfig, debridLib), [baseConfig, debridLib]);
 
   // The fit legend counts the folder shown, like the filter pills.
   const scopeMatch = folder.scope?.match;
@@ -161,9 +166,13 @@ export function Movies() {
         banners={<>
           {!metaOK && <MetadataMissing variant="banner" />}
           <ScanStatus scan={scan} />
+          <DebridTotal lib={debridLib} noun={{ one: "film", many: "films" }} />
         </>}
         tableNote={<FitLegend judged={judged} misfits={misfits} />}
-        bulkActions={(sel) => <MovieBulkActions sel={sel} profiles={profiles} onDone={refresh} />}
+        bulkActions={(sel) => <>
+          <MovieBulkActions sel={sel} profiles={profiles} onDone={refresh} />
+          <DebridBulkDelete kind="movie" sel={sel} lib={debridLib} onDone={refresh} />
+        </>}
         scope={folder.scope}
         empty={<LibraryEmpty noun="movies" folder="movies folder" addLabel="Add movie" onScan={() => setShowScan(true)} scanning={scan.running} />}
       />

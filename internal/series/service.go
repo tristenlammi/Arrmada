@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/tristenlammi/arrmada/internal/debrid/debridpath"
 	"github.com/tristenlammi/arrmada/internal/displaytitle"
 	"github.com/tristenlammi/arrmada/internal/eventbus"
 	"github.com/tristenlammi/arrmada/internal/libfolders"
@@ -1576,6 +1578,13 @@ func (s *Service) DeletePlan(ctx context.Context, id int64) (DeletePlan, error) 
 				continue
 			}
 			seen[e.FilePath] = true
+			if debridpath.IsLink(e.FilePath) {
+				// Served from TorBox, reachable or not: its link goes (never to the bin),
+				// and it frees no local space.
+				plan.Paths = append(plan.Paths, e.FilePath)
+				plan.Files++
+				continue
+			}
 			fi, err := os.Stat(e.FilePath)
 			if err != nil {
 				continue // already gone from disk: nothing to move
@@ -1603,6 +1612,7 @@ func (s *Service) DeletePlan(ctx context.Context, id int64) (DeletePlan, error) 
 func (s *Service) Delete(ctx context.Context, id int64, deleteFiles bool) (DeleteSummary, error) {
 	sum := DeleteSummary{Moved: []string{}, Failed: []string{}}
 	if !deleteFiles {
+		s.dropDebridLinks(ctx, id)
 		return sum, s.repo.Delete(ctx, id)
 	}
 	seasons, err := s.repo.SeasonsFor(ctx, id)
@@ -1636,8 +1646,11 @@ func (s *Service) Delete(ctx context.Context, id int64, deleteFiles bool) (Delet
 	for _, video := range plan.Paths {
 		subs := library.Sidecars(video)
 		size := int64(0)
-		if fi, err := os.Stat(video); err == nil {
-			size = fi.Size()
+		// A TorBox link frees nothing local, and its target isn't looked at.
+		if !debridpath.IsLink(video) {
+			if fi, err := os.Stat(video); err == nil {
+				size = fi.Size()
+			}
 		}
 		if _, err := library.RemoveToBin(bin, video); err != nil {
 			sum.Failed = append(sum.Failed, filepath.Base(video))
@@ -1699,6 +1712,30 @@ func (s *Service) Delete(ctx context.Context, id int64, deleteFiles bool) (Delet
 		return sum, fmt.Errorf("%w: %v", ErrFilesNotRemoved, failure)
 	}
 	return sum, s.repo.Delete(ctx, id)
+}
+
+// dropDebridLinks removes the show's links into TorBox's mounts on a delete that keeps its
+// files: they're TorBox's, not the owner's, and would be left pointing at items nothing
+// keeps any more. The debrid service hears of each (forgets it, and removes the TorBox
+// item once unused). Only links: local files stay. Off, nothing is a debrid link.
+func (s *Service) dropDebridLinks(ctx context.Context, id int64) {
+	if !debridpath.Active() {
+		return
+	}
+	seasons, err := s.repo.SeasonsFor(ctx, id)
+	if err != nil {
+		return
+	}
+	for _, sn := range seasons {
+		for _, e := range sn.Episodes {
+			if e.FilePath == "" {
+				continue
+			}
+			if _, err := debridpath.RemoveLink(e.FilePath); err != nil {
+				s.log.Warn("series delete: couldn't remove a TorBox link", "path", e.FilePath, "err", err)
+			}
+		}
+	}
 }
 
 // pruneEmptyDirs removes folders a delete emptied, deepest first so a season folder goes
@@ -1827,6 +1864,21 @@ type FailedFolder struct {
 //
 // progress, when set, hears how many show folders are done out of how many there are:
 // before the first, after each one, and at the end.
+// dropDebrid leaves out links into TorBox (debrid): they're only ever made for episodes
+// Arrmada already has, so a scan never adopts or attaches one. Off, nothing is one.
+func dropDebrid(videos []library.FoundVideo) []library.FoundVideo {
+	if !debridpath.Active() {
+		return videos
+	}
+	out := videos[:0:0]
+	for _, v := range videos {
+		if !debridpath.IsDebrid(v.Path) {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
 func (s *Service) ScanLibrary(ctx context.Context, rootOverride string, progress func(done, total int)) (ScanResult, error) {
 	var res ScanResult
 	if !s.meta.Available() {
@@ -1858,6 +1910,9 @@ func (s *Service) ScanLibrary(ctx context.Context, rootOverride string, progress
 	}
 	var shows []showDir
 	for _, root := range roots {
+		if debridpath.Under(root) {
+			continue // a TorBox (debrid) mount is never scanned for shows
+		}
 		entries, err := os.ReadDir(root)
 		if err != nil {
 			// With one folder that's the scan failing, as it always was. With several, one
@@ -1901,6 +1956,7 @@ func (s *Service) ScanLibrary(ctx context.Context, rootOverride string, progress
 		root := e.root
 		folder := filepath.Join(root, e.Name())
 		videos, _ := library.FindVideos(folder)
+		videos = dropDebrid(videos)
 		if len(videos) == 0 {
 			continue // no episode files here
 		}
@@ -2029,6 +2085,7 @@ func (s *Service) ImportFolderAs(ctx context.Context, rootOverride, folder strin
 	}
 	root = matched // the configured folder, not the request's spelling of it
 	videos, _ := library.FindVideos(filepath.Join(root, folder))
+	videos = dropDebrid(videos)
 	if len(videos) == 0 {
 		return fmt.Errorf("no episode files found in %q", folder)
 	}
@@ -2128,13 +2185,20 @@ func (s *Service) AdoptEpisodeFile(ctx context.Context, seriesID int64, season, 
 // recorded release stays only if the path is unchanged (a new file can't inherit the old
 // one's), and the upgrade path skips episodes without one.
 func (s *Service) SupersedeEpisodeFile(ctx context.Context, seriesID int64, season, episode int, path string, size int64, sourceRelease string) error {
+	return s.SupersedeEpisodeFileEscaping(ctx, seriesID, season, episode, path, size, sourceRelease, false)
+}
+
+// SupersedeEpisodeFileEscaping is SupersedeEpisodeFile for an import the quality gate took
+// as the episode's one language escape (#137) when escaped: the record of it is written in
+// the same statement as the new file, before the old one is touched.
+func (s *Service) SupersedeEpisodeFileEscaping(ctx context.Context, seriesID int64, season, episode int, path string, size int64, sourceRelease string, escaped bool) error {
 	old, _ := s.repo.EpisodeFilePath(ctx, seriesID, season, episode)
 	// The new file and its release are recorded together, before the old file is touched:
 	// a failure leaves the record wholly on the old file, never the old file under the new
 	// release. The same write ends the upgrade hold for a new path (the hold kept the file
 	// it had) and drops the pre-conversion baseline, which described the old file. Convert
 	// and rename go through RepointEpisodeFile / MarkEpisodeImported and keep both.
-	if err := s.repo.SupersedeEpisodeFile(ctx, seriesID, season, episode, path, size, sourceRelease); err != nil {
+	if err := s.repo.SupersedeEpisodeFileEscaping(ctx, seriesID, season, episode, path, size, sourceRelease, escaped); err != nil {
 		return err
 	}
 	// The recorded path can be the new file spelt another way (another case on a
@@ -2147,7 +2211,8 @@ func (s *Service) SupersedeEpisodeFile(ctx context.Context, seriesID int64, seas
 		if n, _ := s.repo.EpisodesSharingPath(ctx, seriesID, old, season, episode); n > 0 {
 			s.log.Info("series: old file still serves other episodes — keeping it",
 				"old", old, "shared_by", n, "new", path)
-		} else if _, err := os.Stat(old); err == nil {
+		} else if _, err := os.Stat(old); err == nil || debridpath.IsLink(old) {
+			// (A file served from TorBox goes too, reachable or not: only its link.)
 			// The old release's subtitles go with it: left behind they'd sit unpaired next to
 			// the new file. A same-name container swap keeps them (they pair with the new
 			// video too).
@@ -2242,7 +2307,7 @@ func (s *Service) WantsFile(ctx context.Context, seriesID int64, season, episode
 	if old == "" {
 		return true
 	}
-	if _, err := os.Stat(old); err != nil {
+	if _, err := debridpath.Stat(old); err != nil && !errors.Is(err, debridpath.ErrMissing) {
 		return true // recorded file no longer on disk — re-import it
 	}
 	cur := parser.Parse(filepath.Base(old)).Resolution
@@ -2330,6 +2395,31 @@ func (s *Service) SeasonHasMissing(ctx context.Context, seriesID int64, season i
 // SeasonHasWantedMissing counts only monitored episodes (repo.SeasonHasWantedMissing).
 func (s *Service) SeasonHasWantedMissing(ctx context.Context, seriesID int64, season int) bool {
 	return s.repo.SeasonHasWantedMissing(ctx, seriesID, season)
+}
+
+// ForgetEpisodeFileAt clears an episode's file record, only while it still records path
+// and nothing is at path on disk, and says so in the show's history (detail). It reports
+// whether it cleared it. It never touches the disk. Turning TorBox off by dropping its
+// files uses it once the episode's link is gone: the episode is wanted again.
+func (s *Service) ForgetEpisodeFileAt(ctx context.Context, seriesID int64, season, episode int, path, detail string) (bool, error) {
+	if path == "" {
+		return false, nil
+	}
+	if _, err := os.Lstat(path); err == nil {
+		return false, fmt.Errorf("%s is on disk", filepath.Base(path))
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return false, err
+	}
+	n, err := s.repo.ClearEpisodeFileAt(ctx, seriesID, season, episode, path)
+	if err != nil || n == 0 {
+		return false, err
+	}
+	s.fileRemoved(path)
+	s.changed(s.ShowFolderFor(path))
+	if detail != "" {
+		s.repo.AddEvent(ctx, seriesID, "file.deleted", detail)
+	}
+	return true, nil
 }
 
 // MarkEpisodeMissing flips an episode back to wanted (no file on disk) — used by

@@ -38,6 +38,9 @@ import (
 	"github.com/tristenlammi/arrmada/internal/config"
 	"github.com/tristenlammi/arrmada/internal/connstatus"
 	"github.com/tristenlammi/arrmada/internal/convert"
+	"github.com/tristenlammi/arrmada/internal/debrid"
+	"github.com/tristenlammi/arrmada/internal/debrid/dav"
+	"github.com/tristenlammi/arrmada/internal/debrid/torbox"
 	"github.com/tristenlammi/arrmada/internal/displaytitle"
 	"github.com/tristenlammi/arrmada/internal/download"
 	"github.com/tristenlammi/arrmada/internal/eventbus"
@@ -583,6 +586,43 @@ func main() {
 	// and attaches finished imports back to the movie.
 	coordinator := automation.New(movieSvc, indexers, downloads, qualitySvc, st.DB(), bus, modLog(log, "automation"), cfg.DownloadsDir)
 	coordinator.SetOutbox(box) // series and book imports queue their follow-up work
+	// Debrid (TorBox, docs/roadmap/DEBRID.md): off by default. Made and handed to the
+	// coordinator here, before any background work that may read it starts (the coordinator
+	// field is written once, unguarded). Making it calls nothing: with it Off there is no
+	// TorBox call and no debrid column read. One TorBox client, so one rate limiter: a key
+	// typed into the connection check shares it. Its tasks and serving are attached below,
+	// once the scheduler exists.
+	torboxClient := torbox.New(keyStore.Func(debrid.KeyID))
+	debridSvc := &debrid.Service{
+		DB: st.DB(), Settings: settingsSvc, Keys: keyStore,
+		Provider: torboxClient,
+		ForKey:   func(key string) debrid.Provider { return torboxClient.WithKey(key) },
+		Log:      modLog(log, "download"), // under Download clients; a module tag of its own would change the Logs filter while off
+	}
+	// A mount folder may never be (or be inside, or around) a library, downloads or data
+	// folder: everything under a mount reads as TorBox's.
+	debridSvc.Protected = func(ctx context.Context) []string {
+		out := []string{cfg.DataDir, roots.Downloads(ctx)}
+		for _, r := range roots.Libraries(ctx) {
+			out = append(out, r.Path)
+		}
+		for _, f := range append(libFolders.List(ctx, libfolders.MediaMovie), libFolders.List(ctx, libfolders.MediaSeries)...) {
+			out = append(out, f.Path, f.Downloads)
+		}
+		return out
+	}
+	// A local file an interrupted Delete (Locally) left beside its path, when another file
+	// took the path since, goes the normal way: the bins.
+	debridSvc.RemoveLocal = func(aside, orig string) error {
+		_, err := library.RemoveToBinAs(bins, aside, orig)
+		return err
+	}
+	// Requests (Phase 3): with the switch On, a grab takes a cached release from TorBox
+	// instead of downloading it; Off or Paused, grabbing is as it always was. A title's
+	// check also looks for a similar cached release (it searches the indexers, so only on
+	// demand).
+	coordinator.SetDebrid(debridSvc)
+	debridSvc.SetEquivalentFinder(coordinator.DebridEquivalents)
 	// Every grab's save path and the free-space check read the downloads folder live.
 	coordinator.SetDownloadsDirFunc(libroots.Func(roots.Downloads))
 	// ...except a torrent for a title whose library folder has its own downloads folder,
@@ -1550,6 +1590,17 @@ func main() {
 		}
 		return err
 	}, scheduler.Label("Tidy the import outbox"), scheduler.Description("Removes finished import follow-ups older than a week; failed ones stay until retried."))
+	// Debrid (TorBox): its service was made and handed to the coordinator right after the
+	// coordinator (before any background work starts). Its cache sweep task exists only
+	// while the switch is On or Paused (AttachScheduler registers it at boot when it
+	// already is, SetState adds and removes it), so an install with it Off has no extra
+	// task, makes no TorBox call and reads no debrid column.
+	debridSvc.AttachScheduler(context.Background(), sched)
+	// Serving (Phase 2): the repoint sweep and the mount paths follow the switch the same
+	// way; Arrmada's WebDAV for rclone answers only while it's On or Paused.
+	debridSvc.AttachServing(context.Background(), sched)
+	debridDAV := &dav.Handler{Source: debridSvc, Prefix: debrid.DAVPath, Log: modLog(log, "download")}
+
 	// The scheduler starts last: every task above, and the import sweeps in particular,
 	// must only run once the outbox has its consumers.
 	sched.Start(runCtx)
@@ -1663,6 +1714,8 @@ func main() {
 		Jellyfin:     media.Jellyfin,
 		JellyfinScan: media.JellyfinScan,
 		MediaServers: media.Registry,
+		Debrid:       debridSvc,
+		DebridDAV:    debridDAV,
 		HomeServer:   homeServer(authSvc), // whose Watch link a person sees first
 		// Everything else reads the folders live; the bundled qBittorrent's default save
 		// path is the one thing that has to be told. Same retries as at boot — the client

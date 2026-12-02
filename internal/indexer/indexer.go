@@ -165,6 +165,11 @@ type SearchQuery struct {
 	Artist    string
 	Album     string
 
+	// TorrentOnly asks torrent indexers only (Usenet ones are skipped, their API quota
+	// untouched): TorBox's search for other cached releases, which can only use torrents.
+	// False is every indexer, as always.
+	TorrentOnly bool
+
 	// defaultCats lets an indexer with stored caps and no categories of its own be asked
 	// for this media type's usual categories (defaultCategories). Service.Search sets it
 	// from the indexer_default_categories setting; it's unexported so nothing else can.

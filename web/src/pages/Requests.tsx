@@ -430,6 +430,7 @@ function RequestRow({ rq, staff, own, queueKnown, selectable, selected, onSelect
             </div>
             <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
               <StatusChip tone={stage.tone}>{stage.badge}</StatusChip>
+              {staff && rq.from_torbox && <StatusChip tone="faint" title="Served from TorBox, not a local download">From TorBox</StatusChip>}
               <span style={{ color: stage.detailTone ?? "var(--ink-dim)" }}>{stage.detail}</span>
             </div>
             <div className="mt-1 truncate font-mono text-xs text-ink-faint">

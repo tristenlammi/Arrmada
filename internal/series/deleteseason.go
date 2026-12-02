@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/tristenlammi/arrmada/internal/debrid/debridpath"
 	"github.com/tristenlammi/arrmada/internal/library"
 )
 
@@ -78,8 +79,11 @@ func (s *Service) SeasonDeletePlan(ctx context.Context, seriesID int64, season i
 		plan.Paths = []string{}
 	}
 	for _, p := range own {
+		if debridpath.IsLink(p) {
+			continue // a TorBox link frees nothing local, and its target isn't looked at
+		}
 		if fi, err := os.Stat(p); err == nil {
-			plan.Bytes += fi.Size()
+			plan.Bytes += fi.Size() // a TorBox link frees nothing local
 		}
 	}
 	return plan, nil
@@ -123,8 +127,11 @@ func (s *Service) DeleteSeasonFiles(ctx context.Context, seriesID int64, season 
 			subs = library.Sidecars(video)
 		}
 		size := int64(0)
-		if fi, err := os.Stat(video); err == nil {
-			size = fi.Size()
+		// A TorBox link frees nothing local, and its target isn't looked at.
+		if !debridpath.IsLink(video) {
+			if fi, err := os.Stat(video); err == nil {
+				size = fi.Size()
+			}
 		}
 		if _, err := library.RemoveToBin(bin, video); err != nil {
 			sum.Failed = append(sum.Failed, filepath.Base(video))

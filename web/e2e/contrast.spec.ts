@@ -1,7 +1,8 @@
 import AxeBuilder from "@axe-core/playwright";
 import type { Page } from "@playwright/test";
 import { test, expect, type MockedApi } from "./mockApi";
-import type { Persona } from "./fixtures/users";
+import { personas, type Persona } from "./fixtures/users";
+import { mockDebridOn } from "./fixtures/debrid";
 import { mockUsenet, SAB_ID } from "./fixtures/usenet";
 import { STAFF_PAGES, REQUESTER_PAGES, PAGE_EXTRA } from "./fixtures/pages";
 
@@ -95,6 +96,12 @@ const shots: Shot[] = [
   { persona: "admin", path: "/activity/queue", label: "usenet", setup: (page, api) => mockUsenet(page, api) },
   { persona: "admin", path: "/activity/queue?show=finishing", label: "usenet", setup: (page, api) => mockUsenet(page, api) },
   { persona: "admin", path: "/settings/downloads", label: "usenet", setup: (page, api) => mockUsenet(page, api) },
+  // Debrid (TorBox) switched on: the list badges and total, a season's chips and the
+  // TorBox panel, and the Settings card.
+  { persona: "admin", path: "/movies", label: "debrid on", setup: (page) => mockDebridOn(page, personas.admin) },
+  { persona: "admin", path: "/series/1?season=1", label: "debrid on", setup: (page) => mockDebridOn(page, personas.admin) },
+  { persona: "admin", path: "/movies/1", label: "debrid on", setup: (page) => mockDebridOn(page, personas.admin) },
+  { persona: "admin", path: "/settings/connections#debrid", label: "debrid on", setup: (page) => mockDebridOn(page, personas.admin) },
   // The command palette: groups, posters, the highlighted row and the matched letters.
   {
     persona: "admin",

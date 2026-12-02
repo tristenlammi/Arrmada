@@ -226,6 +226,7 @@ func (a *api) handleSetFolderDownloads(w http.ResponseWriter, r *http.Request) {
 	}
 	a.deps.Log.Info("library folders: downloads folder set", "media", in.Media, "folder", res.Folder.Path, "downloads", res.Folder.Downloads)
 	a.recheckHealth(r, "library", "library.downloads", "disk.free")
+	a.recheckDebridRoots(r)
 	a.writeJSON(w, http.StatusOK, res)
 }
 
@@ -332,6 +333,7 @@ func (a *api) handleAddLibraryFolder(w http.ResponseWriter, r *http.Request) {
 	}
 	a.deps.Log.Info("library folders: added", "media", f.Media, "folder", f.Path, "rule", f.Rule)
 	a.recheckHealth(r, "library", "recycle.drive")
+	a.recheckDebridRoots(r)
 	a.writeJSON(w, http.StatusCreated, f)
 }
 
@@ -400,6 +402,7 @@ func (a *api) handleRemoveLibraryFolder(w http.ResponseWriter, r *http.Request) 
 		a.deps.Log.Info("library folders: removed", "media", f.Media, "folder", f.Path)
 	}
 	a.recheckHealth(r, "library", "recycle.drive")
+	a.recheckDebridRoots(r)
 	w.WriteHeader(http.StatusNoContent)
 }
 

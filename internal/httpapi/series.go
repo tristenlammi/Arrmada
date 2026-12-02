@@ -1361,7 +1361,7 @@ func (a *api) handleDeleteEpisodeFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := a.deps.Series.DeleteEpisodeFile(r.Context(), id, season, episode); err != nil {
-		if errors.Is(err, library.ErrBinRefused) {
+		if errors.Is(err, library.ErrBinRefused) || errors.Is(err, library.ErrFileChanging) {
 			a.writeError(w, http.StatusConflict, err.Error())
 			return
 		}

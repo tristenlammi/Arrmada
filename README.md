@@ -141,6 +141,7 @@ server ([Following main](docs/updating.md#following-main-developers)).
 | [Configuration](docs/configuration.md) | Ports, `.env`, media folders and hardlinks, recycle bin, reverse proxies |
 | [VPN (Gluetun)](docs/vpn.md) | Sending qBittorrent's traffic through a VPN with Gluetun, Compose or Unraid |
 | [GPU](docs/gpu.md) | Hardware encoding for Convert (Intel, AMD, NVIDIA) and GPU AI subtitles |
+| [TorBox (debrid)](docs/debrid.md) | Optional: playing films and episodes from TorBox on Unraid (rclone mounts, media-server settings) |
 | [Backups](docs/backups.md) | Backups, restoring, a forgotten admin password |
 | [Troubleshooting](docs/troubleshooting.md) | Common problems and fixes |
 | [Features](docs/features.md) | Everything Arrmada does |

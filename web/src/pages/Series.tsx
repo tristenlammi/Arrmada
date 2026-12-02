@@ -14,6 +14,8 @@ import { LibraryGrid, useLibraryView } from "../features/library/LibraryGrid";
 import { LibraryEmpty } from "../features/library/LibraryEmpty";
 import { useFolderScope } from "../features/library/folderScope";
 import { manyOff, seriesLibraryConfig, statsOf } from "./series/library";
+import { DebridTotal, useDebridLibrary, withDebrid } from "../features/library/debrid";
+import { DebridBulkDelete } from "../features/library/DebridBulkDelete";
 import { SeriesBulkActions } from "./series/SeriesBulkActions";
 import { AddSeriesModal } from "./series/AddSeriesModal";
 import { shownTitle } from "../lib/displayTitle";
@@ -108,7 +110,9 @@ export function Series() {
     }
   };
 
-  const config = useMemo(() => seriesLibraryConfig({
+  // TorBox's cache indicator: nothing while debrid is off (no fetch, the config unchanged).
+  const debridLib = useDebridLibrary("series");
+  const baseConfig = useMemo(() => seriesLibraryConfig({
     fits,
     actions: (s) => [
       ...(s.monitored && statsOf(s).missing > 0 ? [{ label: "Search missing", onSelect: () => search(s) }] : []),
@@ -119,6 +123,7 @@ export function Series() {
   // search reads only api and toast, both stable.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }), [fits]);
+  const config = useMemo(() => withDebrid(baseConfig, debridLib), [baseConfig, debridLib]);
 
   return (
     <>
@@ -137,6 +142,7 @@ export function Series() {
         primary={{ label: "+ Add series", onClick: () => setAdding(true), disabled: !metaOK }}
         banners={<>
           {!metaOK && <MetadataMissing variant="banner" />}
+          <DebridTotal lib={debridLib} noun={{ one: "show", many: "shows" }} />
           {offCount > 0 && (
             <div data-testid="searching-off-hint" className="mb-3 rounded-lg px-3 py-2 text-sm text-ink-dim" style={{ border: "1px solid var(--line)", background: "var(--panel-2)" }}>
               <b className="font-semibold text-ink">{offCount === list?.length ? "Every show here has" : `${offCount} of ${list?.length} shows have`} searching off</b> — nothing is searched for them.
@@ -144,7 +150,10 @@ export function Series() {
             </div>
           )}
         </>}
-        bulkActions={(sel) => <SeriesBulkActions sel={sel} profiles={profiles} onDone={refresh} />}
+        bulkActions={(sel) => <>
+          <SeriesBulkActions sel={sel} profiles={profiles} onDone={refresh} />
+          <DebridBulkDelete kind="series" sel={sel} lib={debridLib} onDone={refresh} />
+        </>}
         scope={folder.scope}
         empty={<LibraryEmpty noun="series" folder="TV folder" addLabel="Add series" onScan={scanLibrary} scanning={scanning || scan.running} />}
       />

@@ -6,6 +6,7 @@ import { ConnectionSection } from "../../components/connections/ConnectionSectio
 import { IndexerEditor, indexerBody } from "../../components/connections/IndexerEditor";
 import { MediaServerCard } from "../../components/connections/MediaServerCard";
 import { MusicBrainzCard } from "../../components/connections/MusicBrainzCard";
+import { DebridCard } from "../../components/connections/DebridCard";
 import { DiscoveryRegion, KeyEditor, keyRowsFor, useAPIKeys } from "../../components/connections/KeyEditor";
 import { ProwlarrPanel } from "../../components/connections/ProwlarrPanel";
 import { type DownloadClient, type Indexer } from "../../lib/api";
@@ -348,7 +349,17 @@ export function ConnectionsSettings() {
   };
 
   const below = (id: ConnectionSectionId): ReactNode => {
-    if (id === "downloads" && dl.data?.categories) return <CategoryLine c={dl.data.categories} usenet={usenet} />;
+    // Debrid (TorBox) sits under the download clients, for admins (its key is a credential).
+    if (id === "downloads") {
+      const cats = dl.data?.categories ? <CategoryLine c={dl.data.categories} usenet={usenet} /> : null;
+      if (!admin) return cats ?? undefined;
+      return (
+        <>
+          {cats}
+          <DebridCard />
+        </>
+      );
+    }
     if (id === "metadata" && admin) {
       return (
         <>
