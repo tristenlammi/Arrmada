@@ -432,6 +432,42 @@ func TestClientIP(t *testing.T) {
 	}
 }
 
+// Security headers are set on every response (mirroring httpapi.securityHeaders).
+func TestSecurityHeaders(t *testing.T) {
+	h := newHarness(t)
+	for _, path := range []string{"/status", "/api/me"} {
+		code, _ := h.do("GET", path, nil, nil)
+		if code != 200 && code != 401 {
+			t.Errorf("%s: HTTP %d", path, code)
+			continue
+		}
+		// Need a fresh request to get headers.
+		req, _ := http.NewRequest("GET", h.http.URL+path, nil)
+		req.Header.Set("Authorization", "Bearer "+h.token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		check := func(header, want string) {
+			if got := resp.Header.Get(header); got != want {
+				t.Errorf("%s: %s = %q, want %q", path, header, got, want)
+			}
+		}
+		check("X-Content-Type-Options", "nosniff")
+		check("X-Frame-Options", "SAMEORIGIN")
+		check("Referrer-Policy", "strict-origin-when-cross-origin")
+		check("Cross-Origin-Opener-Policy", "same-origin-allow-popups")
+		check("Permissions-Policy", "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()")
+		check("Cross-Origin-Resource-Policy", "same-origin")
+		check("Cross-Origin-Embedder-Policy", "require-corp")
+		// HSTS only on HTTPS; httptest is HTTP, so it shouldn't be present.
+		if got := resp.Header.Get("Strict-Transport-Security"); got != "" {
+			t.Errorf("%s: Strict-Transport-Security = %q, want empty on HTTP", path, got)
+		}
+	}
+}
+
 // Guessing one account's password is limited however many addresses take turns.
 func TestLoginLimitPerAccount(t *testing.T) {
 	h := newHarness(t)
