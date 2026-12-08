@@ -13,19 +13,19 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"github.com/tristenlammi/arrmada/internal/toolrun"
 )
 
 // Available reports whether ffmpeg and ffprobe are on PATH.
 func Available() bool {
-	if _, err := exec.LookPath("ffmpeg"); err != nil {
+	if err := toolrun.Command(context.Background(), toolrun.Normal, "ffmpeg", "-version").Run(); err != nil {
 		return false
 	}
-	_, err := exec.LookPath("ffprobe")
-	return err == nil
+	return toolrun.Command(context.Background(), toolrun.Normal, "ffprobe", "-version").Run() == nil
 }
 
 // audioInfo is what a source file tells us about itself.
@@ -192,15 +192,21 @@ func runMerge(ctx context.Context, in mergeInputs, cover bool, run func(ctx cont
 }
 
 func runFFmpeg(ctx context.Context, args []string) ([]byte, error) {
-	return exec.CommandContext(ctx, "ffmpeg", args...).CombinedOutput()
+	return toolrun.Command(ctx, toolrun.Background, "ffmpeg", args...).CombinedOutput()
+}
+
+func runFFprobe(ctx context.Context, args []string) ([]byte, error) {
+	return toolrun.Command(ctx, toolrun.Normal, "ffprobe", args...).Output()
 }
 
 // hasCover reports whether a file carries a picture stream (an embedded cover). When
 // ffprobe can't say, it answers yes: the cover is mapped as optional ("2:v:0?"), so
 // trying costs nothing when there's none.
 func hasCover(ctx context.Context, path string) bool {
-	out, err := exec.CommandContext(ctx, "ffprobe", "-v", "quiet", "-select_streams", "v",
-		"-show_entries", "stream=index", "-of", "csv=p=0", path).Output()
+	out, err := runFFprobe(ctx, []string{
+		"-v", "quiet", "-select_streams", "v",
+		"-show_entries", "stream=index", "-of", "csv=p=0", path,
+	})
 	return err != nil || strings.TrimSpace(string(out)) != ""
 }
 
@@ -219,7 +225,7 @@ func Duration(ctx context.Context, path string) (float64, error) {
 // Xing/VBRI header from its bitrate and can be several percent out, which would fail a
 // perfectly good merge's length check every time.
 func DecodedDuration(ctx context.Context, path string) (float64, error) {
-	out, err := exec.CommandContext(ctx, "ffmpeg", "-nostdin", "-v", "error", "-i", path,
+	out, err := toolrun.Command(ctx, toolrun.Background, "ffmpeg", "-nostdin", "-v", "error", "-i", path,
 		"-map", "0:a:0", "-f", "null", "-progress", "pipe:1", "-").Output()
 	if err != nil {
 		return 0, fmt.Errorf("couldn't decode %s: %v", filepath.Base(path), err)
@@ -257,8 +263,11 @@ var mergedTagOrder = []string{"title", "artist", "album_artist", "album", "compo
 // readTags reads a file's global (format-level) tags, keys lower-cased.
 func readTags(ctx context.Context, path string) map[string]string {
 	tags := map[string]string{}
-	out, err := exec.CommandContext(ctx, "ffprobe", "-v", "quiet",
-		"-show_entries", "format_tags", "-of", "default=noprint_wrappers=1", path).Output()
+	out, err := runFFprobe(ctx, []string{
+		"-v", "quiet",
+		"-show_entries", "format_tags",
+		"-of", "default=noprint_wrappers=1", path,
+	})
 	if err != nil {
 		return tags
 	}
@@ -447,10 +456,12 @@ func maxChannels(infos []audioInfo) int {
 // probeAudio reads a file's codec, bitrate, sample rate, channels and duration. Anything
 // unreadable comes back zeroed, which planOf treats as "can't copy" — the safe answer.
 func probeAudio(ctx context.Context, path string) audioInfo {
-	out, err := exec.CommandContext(ctx, "ffprobe", "-v", "quiet",
+	out, err := runFFprobe(ctx, []string{
+		"-v", "quiet",
 		"-select_streams", "a:0",
 		"-show_entries", "stream=codec_name,bit_rate,sample_rate,channels:format=duration,bit_rate",
-		"-of", "default=noprint_wrappers=1", path).Output()
+		"-of", "default=noprint_wrappers=1", path,
+	})
 	if err != nil {
 		return audioInfo{}
 	}
