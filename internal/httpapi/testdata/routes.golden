@@ -154,6 +154,7 @@ GET /api/v1/health/system staff -
 GET /api/v1/history staff ext key
 GET /api/v1/indexers staff -
 GET /api/v1/indexers/prowlarr staff -
+GET /api/v1/indexers/{id}/categories staff -
 GET /api/v1/insights/activity staff -
 GET /api/v1/insights/graphs staff -
 GET /api/v1/insights/history staff -

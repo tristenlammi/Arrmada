@@ -256,3 +256,95 @@ func TestUpdateIndexerIgnoresProwlarrOwnedFields(t *testing.T) {
 		t.Fatalf("missing row = %d", w.Code)
 	}
 }
+
+// Issue #139: the per-kind category choice saves (cleaned), an edit that leaves it out —
+// an older page, a "Used for" pill — keeps it, and a Prowlarr-synced row takes it like any
+// other setting of the owner's.
+func TestUpdateIndexerSearchCategories(t *testing.T) {
+	a, svc := indexerAPI(t)
+	ctx := context.Background()
+	row, err := svc.Create(ctx, indexer.Indexer{Name: "Prowlarr · DE", Kind: indexer.KindTorznab, URL: "http://p:9696/4/api", APIKey: "pk", Enabled: true, ProwlarrID: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := strconv.FormatInt(row.ID, 10)
+	put := func(body string) {
+		t.Helper()
+		if w := callIndexer(t, a.handleUpdateIndexer, http.MethodPut, "/api/v1/indexers/"+id, id, body); w.Code != http.StatusNoContent {
+			t.Fatalf("update = %d: %s", w.Code, w.Body.String())
+		}
+	}
+	put(`{"name":"x","kind":"torznab","enabled":true,"search_categories":{"movie":[100001,2000,2000],"book":[],"games":[1]}}`)
+	want := map[string][]int{"movie": {2000, 100001}, "book": {}}
+	if got, _ := svc.Get(ctx, row.ID); !reflectEqual(got.SearchCategories, want) {
+		t.Fatalf("saved %#v, want %#v", got.SearchCategories, want)
+	}
+	put(`{"name":"x","kind":"torznab","enabled":true,"media_types":["movie"]}`)
+	if got, _ := svc.Get(ctx, row.ID); !reflectEqual(got.SearchCategories, want) || len(got.MediaTypes) != 1 {
+		t.Fatalf("left out: %#v / %v", got.SearchCategories, got.MediaTypes)
+	}
+	put(`{"name":"x","kind":"torznab","enabled":true,"search_categories":{}}`)
+	if got, _ := svc.Get(ctx, row.ID); got.SearchCategories != nil {
+		t.Fatalf("every kind back on Automatic: %#v", got.SearchCategories)
+	}
+
+	// Created with a choice.
+	w := callIndexer(t, a.handleCreateIndexer, http.MethodPost, "/api/v1/indexers", "",
+		`{"name":"New","kind":"torznab","url":"http://n/api","search_categories":{"series":[5000,100003]}}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create = %d: %s", w.Code, w.Body.String())
+	}
+	var created indexer.Indexer
+	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := svc.Get(ctx, created.ID); !reflectEqual(got.SearchCategories, map[string][]int{"series": {5000, 100003}}) {
+		t.Fatalf("created with %#v", got.SearchCategories)
+	}
+}
+
+// GET /indexers/{id}/categories is what the editor's picker reads.
+func TestIndexerCategoriesRoute(t *testing.T) {
+	a, svc := indexerAPI(t)
+	ctx := context.Background()
+	row, err := svc.Create(ctx, indexer.Indexer{Name: "P", Kind: indexer.KindTorznab, URL: "http://p/api", Enabled: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := strconv.FormatInt(row.ID, 10)
+	w := callIndexer(t, a.handleIndexerCategories, http.MethodGet, "/api/v1/indexers/"+id+"/categories", id, "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("categories = %d: %s", w.Code, w.Body.String())
+	}
+	var got map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["supported"] != true || got["read"] != false || got["default_categories_on"] != true {
+		t.Errorf("body = %s", w.Body.String())
+	}
+	if cats, ok := got["categories"].([]any); !ok || len(cats) != 0 {
+		t.Errorf("categories should be an empty list before caps are read: %s", w.Body.String())
+	}
+	if w := callIndexer(t, a.handleIndexerCategories, http.MethodGet, "/api/v1/indexers/999/categories", "999", ""); w.Code != http.StatusNotFound {
+		t.Errorf("missing = %d", w.Code)
+	}
+}
+
+func reflectEqual(a, b map[string][]int) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		w, ok := b[k]
+		if !ok || len(v) != len(w) || (v == nil) != (w == nil) {
+			return false
+		}
+		for i := range v {
+			if v[i] != w[i] {
+				return false
+			}
+		}
+	}
+	return true
+}

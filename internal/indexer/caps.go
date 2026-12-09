@@ -17,16 +17,34 @@ import (
 // kinds of search it takes and with which parameters, its categories (subcategories
 // included) and its result limits.
 type Caps struct {
-	Search        SearchMode `json:"search"`
-	TV            SearchMode `json:"tv"`
-	Movie         SearchMode `json:"movie"`
-	Music         SearchMode `json:"music"`
-	Audio         SearchMode `json:"audio"`
-	Book          SearchMode `json:"book"`
-	Categories    []int      `json:"categories,omitempty"`
-	LimitsMax     int        `json:"limits_max,omitempty"`
-	LimitsDefault int        `json:"limits_default,omitempty"`
+	Search     SearchMode `json:"search"`
+	TV         SearchMode `json:"tv"`
+	Movie      SearchMode `json:"movie"`
+	Music      SearchMode `json:"music"`
+	Audio      SearchMode `json:"audio"`
+	Book       SearchMode `json:"book"`
+	Categories []int      `json:"categories,omitempty"`
+	// CategoryTree is every category with its name and the category it's listed under (0
+	// at the top), in the order the indexer listed them. Caps stored before it existed have
+	// only Categories (see TreeRead).
+	CategoryTree  []CapsCategory `json:"category_tree,omitempty"`
+	LimitsMax     int            `json:"limits_max,omitempty"`
+	LimitsDefault int            `json:"limits_default,omitempty"`
 }
+
+// CapsCategory is one category an indexer offers: a standard Newznab one (2000 Movies,
+// 2040 Movies/HD) or one of its own (100000 and up, "Filme/DE"). Parent is the category
+// it's listed under, 0 at the top.
+type CapsCategory struct {
+	ID     int    `json:"id"`
+	Name   string `json:"name,omitempty"`
+	Parent int    `json:"parent,omitempty"`
+}
+
+// TreeRead reports whether these caps carry the category tree (names and parents). Caps
+// stored before it was read have ids only: Automatic then goes by the standard ranges
+// alone, and the daily refresh reads them again.
+func (c Caps) TreeRead() bool { return len(c.CategoryTree) > 0 || len(c.Categories) == 0 }
 
 // SearchMode is one kind of search an indexer takes and the parameters it understands.
 type SearchMode struct {
@@ -106,6 +124,8 @@ func parseCaps(data []byte) (Caps, error) {
 
 	var c Caps
 	seen := map[int]bool{}
+	// parent is the <category> being read, so a <subcat> inside it knows where it sits.
+	parent := 0
 	for {
 		tok, err := d.Token()
 		if err == io.EOF {
@@ -113,6 +133,12 @@ func parseCaps(data []byte) (Caps, error) {
 		}
 		if err != nil {
 			return Caps{}, fmt.Errorf("couldn't read the indexer's capabilities: %w", err)
+		}
+		if ee, ok := tok.(xml.EndElement); ok {
+			if strings.EqualFold(ee.Name.Local, "category") {
+				parent = 0
+			}
+			continue
 		}
 		se, ok := tok.(xml.StartElement)
 		if !ok {
@@ -143,10 +169,29 @@ func parseCaps(data []byte) (Caps, error) {
 				c.Book = m
 			}
 		case "category", "subcat":
-			if id, err := strconv.Atoi(strings.TrimSpace(attr(se.Attr, "id"))); err == nil && id > 0 && !seen[id] {
-				seen[id] = true
-				c.Categories = append(c.Categories, id)
+			id, err := strconv.Atoi(strings.TrimSpace(attr(se.Attr, "id")))
+			if err != nil || id <= 0 {
+				continue
 			}
+			under := 0
+			if name == "subcat" {
+				under = parent
+			} else {
+				parent = id
+			}
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			c.Categories = append(c.Categories, id)
+			label := strings.TrimSpace(attr(se.Attr, "name"))
+			if label == "" {
+				label = strings.TrimSpace(attr(se.Attr, "description"))
+			}
+			if under == id {
+				under = 0
+			}
+			c.CategoryTree = append(c.CategoryTree, CapsCategory{ID: id, Name: label, Parent: under})
 		}
 	}
 	sort.Ints(c.Categories)

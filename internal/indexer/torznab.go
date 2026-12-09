@@ -194,11 +194,11 @@ const maxSearchPages = 10
 // incomplete id tagging — or that the indexer refuses with its own error document is
 // followed by today's text search, so asking by id can never find less than before.
 func (c *TorznabSearcher) Search(ctx context.Context, idx Indexer, q SearchQuery) ([]Release, error) {
-	// Said once per indexer search, so result counts with and without the default
-	// categories can be compared in the log before relying on them.
-	if c.log != nil && len(q.Categories) == 0 && len(idx.Categories) == 0 {
-		if cats := defaultCategories(idx, q); len(cats) > 0 {
-			c.log.Info("torznab: cat filter applied", "indexer", idx.Name, "media", q.MediaType, "cat", joinInts(cats))
+	// Said once per indexer search, so result counts with and without categories can be
+	// compared in the log, and where they came from (automatic, chosen, every…) is plain.
+	if c.log != nil && q.MediaType != "" {
+		if cats, src := searchCategories(idx, q); src != CatsQuery && src != CatsNone {
+			c.log.Info("torznab: cat filter applied", "indexer", idx.Name, "media", q.MediaType, "source", string(src), "cat", joinInts(cats))
 		}
 	}
 	if name, _ := idParam(idx, q); name != "" {
@@ -448,18 +448,18 @@ func buildURL(idx Indexer, t string, q SearchQuery) (string, error) {
 	if idx.APIKey != "" {
 		qs.Set("apikey", idx.APIKey)
 	}
-	cats := q.Categories
-	if len(cats) == 0 {
-		cats = idx.Categories
+	var cats []int
+	src := CatsNone
+	if t == "search" {
+		cats, src = searchCategories(idx, q)
+	} else if len(q.Categories) > 0 {
+		cats = q.Categories
 	}
 	text := torznabText(q)
-	if len(cats) == 0 && t == "search" {
-		cats = defaultCategories(idx, q)
-		if slices.Contains(cats, catAudiobook) {
-			// The default audiobook category already says it; the word would only drop
-			// the releases in it whose names don't happen to carry "audiobook".
-			text = q.Text
-		}
+	if (src == CatsAutomatic && q.BookEdition == editionAudiobook) || (src == CatsChosen && slices.Contains(cats, catAudiobook)) {
+		// The audiobook categories already say it; the word would only drop the releases
+		// in them whose names don't happen to carry "audiobook".
+		text = q.Text
 	}
 	// An id the indexer takes replaces the text: q alongside it would narrow the id match
 	// to releases that also carry the text, which is exactly what a foreign or re-titled
@@ -688,22 +688,16 @@ func searchMode(idx Indexer, base string, q SearchQuery) string {
 	return t
 }
 
-// Default Newznab categories per kind of search (defaultCategories).
-const (
-	catMovies    = 2000
-	catAudio     = 3000
-	catAudiobook = 3030
-	catTV        = 5000
-	catBooks     = 7000
-	catEbook     = 7020
-)
+// catAudiobook is the standard Newznab audiobook category (Audio/Audiobook), which holds
+// books, not music (standardKind).
+const catAudiobook = 3030
 
-// defaultCategories are the categories a search asks an indexer for when neither the
-// query nor the indexer names any — a Prowlarr-synced row has none, so a book search went
-// to every category and could come back with films. Only for an indexer whose stored caps
-// list categories, only those it lists (a category it doesn't have would match nothing),
-// and only while the indexer_default_categories setting is on. Nothing in common, no caps,
-// or the setting off is no cat at all: today's URL.
+// defaultCategories are Automatic's categories (AutoCategories) for a search when neither
+// the query nor the indexer names any — a Prowlarr-synced row has none, so a book search
+// went to every category and could come back with films. Only for an indexer whose stored
+// caps list categories, only those it lists (a category it doesn't have would match
+// nothing), and only while the indexer_default_categories setting is on. Nothing in
+// common, no caps, or the setting off is no cat at all: today's URL.
 func defaultCategories(idx Indexer, q SearchQuery) []int {
 	if !q.defaultCats {
 		return nil
@@ -712,34 +706,7 @@ func defaultCategories(idx Indexer, q SearchQuery) []int {
 	if !ok || len(caps.Categories) == 0 {
 		return nil
 	}
-	var want []int
-	switch q.MediaType {
-	case MediaMovie:
-		want = []int{catMovies}
-	case MediaSeries:
-		want = []int{catTV}
-	case MediaMusic:
-		want = []int{catAudio}
-	case MediaBook:
-		switch q.BookEdition {
-		case "ebook":
-			want = []int{catBooks, catEbook}
-		case "audiobook":
-			want = []int{catAudiobook}
-		default:
-			want = []int{catBooks, catEbook, catAudiobook}
-		}
-	}
-	var out []int
-	for _, c := range want {
-		for _, have := range caps.Categories {
-			if have == c {
-				out = append(out, c)
-				break
-			}
-		}
-	}
-	return out
+	return AutoCategories(caps, q.MediaType, q.BookEdition)
 }
 
 // searchType maps a query to the right Torznab endpoint. The generic "search" works
