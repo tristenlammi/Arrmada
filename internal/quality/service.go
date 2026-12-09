@@ -243,9 +243,10 @@ func (s *Service) UpgradeCandidate(ctx context.Context, ref string, current Curr
 
 // UpgradePick is UpgradeCandidate with the key that decided it, so an upgrade grab records
 // what kind of gain it was: the improvement the profile's trigger accepted (resolution,
-// preferences, custom, source, proper, or language under the language trigger), KeyAvoid for leaving a low-quality group's file
-// (under v2 also a file the profile no longer accepts), KeySize for a gain only the size
-// lean scores (classic ranking only), or KeyBitrate for the bitrate step.
+// preferences, custom, source, proper, or language under the language trigger), KeyAvoid
+// for leaving a low-quality group's file (under v2 also a file the profile no longer
+// accepts), KeySize for a gain only the size lean scores (classic ranking only), or
+// KeyBitrate for the bitrate step.
 func (s *Service) UpgradePick(ctx context.Context, ref string, current CurrentFile, cands []Candidate) (Candidate, RankKey, bool) {
 	currentRelease, runtimeMin := current.Release, current.RuntimeMin
 	sp, err := s.GetStored(ctx, ref)
