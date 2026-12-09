@@ -37,7 +37,7 @@ wired up.
 - **Notifications** — Apprise alerts for admins, or signed JSON to [n8n or any webhook](n8n.md) for your own automations; an in-app inbox and web push for requesters.
 - **Problem reports** — anyone can report a problem with a title, and many have a one-click fix.
 - **Personal API keys** — anyone can make keys on their Me page so n8n, Home Assistant or a script can search, request and follow requests as them; read-only or full, with an expiry, revocable at once ([how](api.md)).
-- **Homepage dashboard** — a read-only widget for [gethomepage.dev](homepage.md): how many titles, what's wanted, downloads, requests waiting, what needs you, disk space and updates, as counts only.
+- **Homepage dashboard** — a read-only widget for [gethomepage.dev](homepage.md): how many titles, what's wanted, downloads, requests waiting, what needs you, disk space and updates, as counts only. The same numbers work on [Homarr](homarr.md) with an importable Custom Widget.
 
 ## Media tools
 

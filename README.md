@@ -148,6 +148,7 @@ server ([Following main](docs/updating.md#following-main-developers)).
 | [Alerts to n8n](docs/n8n.md) | Sending alerts to n8n or any webhook as signed JSON, and every event's fields |
 | [API keys for scripts](docs/api.md) | Personal API keys: calling Arrmada from n8n, Home Assistant or curl |
 | [Homepage dashboard](docs/homepage.md) | Arrmada's numbers on a gethomepage.dev dashboard: the widget key, the `services.yaml` entry and every field |
+| [Homarr dashboard](docs/homarr.md) | The same numbers on a Homarr 2 dashboard: an importable Custom Widget, its switches and setup |
 | [Development](docs/development.md) | Building and testing it yourself |
 | [Releasing](docs/releasing.md) | For maintainers |
 
