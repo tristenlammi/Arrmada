@@ -57,4 +57,20 @@
 // whether the decoder and encoder ran on hardware (folded into HardwareAccelerationType);
 // the Watch link is /web/index.html#!/item?id=…&serverId=…; and there is no Quick Connect
 // (ErrUnsupported, nothing sent).
+//
+// Silo. NewFor(ServerSilo, …) speaks to Silo's Jellyfin-compatible API (a listener of its
+// own, port 8096 by default, beside Silo's web app on 8090). It follows Silo's docs
+// (docs/jellycompat-api.md in Silo-Server/silo-server, December 2026) and its source, not a
+// running server. It takes Jellyfin's Authorization header and an administrator's unscoped
+// "sa_" API key, which acts as that account's primary profile; scoped or profile keys are
+// refused there. The differences the client handles: item ids are dashed UUIDs (turned into
+// Jellyfin's 32 hex digits on the way in, dashed again on the way out); /Library/Refresh
+// and /Items/{id}/Refresh don't exist (ErrUnsupported; a whole-library scan is a
+// /Library/Media/Updated report of the library's folders, which Silo answers for an
+// administrator's key); /Sessions lists only the caller's own plays (ErrUnsupported:
+// internal/silo reads Silo's own admin sessions) and /Users only the caller; items carry
+// no real file path (Path is "/silo/<file id>.<ext>"); every user reports
+// IsAdministrator false; and the Watch link goes to Silo's own web app at
+// /item/<content id> (SiloWatchURL). Sign-in names a profile as "account#profile" (the bare
+// account name for its main profile), and Quick Connect works.
 package jellyfin

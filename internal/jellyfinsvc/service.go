@@ -23,6 +23,7 @@ import (
 	"github.com/tristenlammi/arrmada/internal/jellyfin"
 	"github.com/tristenlammi/arrmada/internal/netsafe"
 	"github.com/tristenlammi/arrmada/internal/plexscan"
+	"github.com/tristenlammi/arrmada/internal/silo"
 )
 
 // Settings keys. The API key is not one of them: it's the hidden apikeys entry "jellyfin"
@@ -38,6 +39,12 @@ const (
 	// Emby, the server Jellyfin grew out of, speaks nearly the same API, so it uses this
 	// same connection, index, scanner and sign-in; only the client's dialect changes.
 	KeyServerKind = "jellyfin_server_kind"
+	// KeySiloURL is, for a Silo connection, the address of Silo itself (its web app and its
+	// own API, port 8090 by default). KeyURL is then Silo's Jellyfin-compatible API (port
+	// 8096), which does almost everything; Silo's own API is what says who is watching
+	// (Insights) and who is an administrator (sign-in), and its web app is where Watch
+	// links open. "" = none: those three then do without.
+	KeySiloURL = "jellyfin_silo_url"
 	// Partial scans after changes (the plexscan.Scanner built for Jellyfin keeps these).
 	KeyScanOnImport = "jellyfin_scan_on_import"
 	KeyPathMap      = "jellyfin_path_map"
@@ -126,6 +133,36 @@ func (s *Service) ServerKind(ctx context.Context) string {
 
 // IsEmby reports whether the connection is to an Emby server.
 func (s *Service) IsEmby(ctx context.Context) bool { return s.ServerKind(ctx) == jellyfin.ServerEmby }
+
+// IsSilo reports whether the connection is to Silo (through its Jellyfin-compatible API).
+func (s *Service) IsSilo(ctx context.Context) bool { return s.ServerKind(ctx) == jellyfin.ServerSilo }
+
+// SiloURL is the saved address of Silo itself ("" = none, or not a Silo connection).
+func (s *Service) SiloURL(ctx context.Context) string {
+	if !s.IsSilo(ctx) {
+		return ""
+	}
+	return strings.TrimRight(strings.TrimSpace(s.settings.Get(ctx, KeySiloURL, "")), "/")
+}
+
+// SiloClient is a client for Silo's own API at the saved Silo address with the saved key,
+// or nil when this isn't a Silo connection or no Silo address is saved.
+func (s *Service) SiloClient(ctx context.Context) *silo.Client {
+	base := s.SiloURL(ctx)
+	if base == "" || !s.Configured(ctx) {
+		return nil
+	}
+	return silo.New(base, s.apiKey(ctx), s.hc)
+}
+
+// siloWebURL is where people open Silo's own web app: the public address when one is set,
+// else the Silo address.
+func (s *Service) siloWebURL(ctx context.Context) string {
+	if p := strings.TrimRight(strings.TrimSpace(s.settings.Get(ctx, KeyPublicURL, "")), "/"); p != "" {
+		return p
+	}
+	return s.SiloURL(ctx)
+}
 
 // Label is the connected server's product name for people: "Jellyfin" or "Emby".
 func (s *Service) Label(ctx context.Context) string { return jellyfin.ServerLabel(s.ServerKind(ctx)) }
@@ -218,6 +255,7 @@ func (s *Service) clientFor(ctx context.Context, kind, base, key string) *jellyf
 type Config struct {
 	URL               string `json:"url"`
 	PublicURL         string `json:"public_url"` // "" = the connection URL
+	SiloURL           string `json:"silo_url"`   // Silo's own address (Silo only): KeySiloURL
 	KeySet            bool   `json:"key_set"`
 	ServerName        string `json:"server_name"`
 	ServerID          string `json:"server_id"`
@@ -231,6 +269,7 @@ func (s *Service) Config(ctx context.Context) Config {
 	return Config{
 		URL:               s.URL(ctx),
 		PublicURL:         strings.TrimRight(strings.TrimSpace(s.settings.Get(ctx, KeyPublicURL, "")), "/"),
+		SiloURL:           s.SiloURL(ctx),
 		KeySet:            s.apiKey(ctx) != "",
 		ServerName:        s.settings.Get(ctx, KeyServerName, ""),
 		ServerID:          s.settings.Get(ctx, KeyServerID, ""),
@@ -288,16 +327,55 @@ func (s *Service) Save(ctx context.Context, rawURL, rawPublic, apiKey string) er
 // to keep the saved kind. A changed kind counts as a new server (its identity is read
 // again and the index rebuilt), but needs no new key: the key goes to the same address.
 func (s *Service) SaveFor(ctx context.Context, kind, rawURL, rawPublic, apiKey string) error {
+	return s.SaveConnection(ctx, Connection{Kind: kind, URL: rawURL, PublicURL: rawPublic, SiloURL: s.SiloURL(ctx), APIKey: apiKey})
+}
+
+// Connection is what the connection card saves.
+type Connection struct {
+	Kind      string // "jellyfin", "emby" or "silo"; "" keeps the saved kind
+	URL       string // the (Jellyfin-compatible) API address
+	PublicURL string // where people open it; "" = URL (for Silo: the Silo address)
+	SiloURL   string // Silo's own address (Silo only; "" = none)
+	APIKey    string // "" keeps the saved key
+}
+
+// validKind reports whether kind is one the card offers.
+func validKind(kind string) bool {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case jellyfin.ServerJellyfin, jellyfin.ServerEmby, jellyfin.ServerSilo:
+		return true
+	}
+	return false
+}
+
+// SaveConnection is SaveFor with Silo's own address. The saved key goes to that address
+// too (Silo's own API takes the same key), so a new Silo address needs the key typed again,
+// exactly like a new connection address.
+func (s *Service) SaveConnection(ctx context.Context, in Connection) error {
+	kind, rawURL, rawPublic, apiKey := in.Kind, in.URL, in.PublicURL, in.APIKey
 	if strings.TrimSpace(kind) == "" {
 		kind = s.ServerKind(ctx)
-	} else if k := strings.ToLower(strings.TrimSpace(kind)); k != jellyfin.ServerJellyfin && k != jellyfin.ServerEmby {
-		return inputError("Choose Jellyfin or Emby.")
+	} else if !validKind(kind) {
+		return inputError("Choose Jellyfin, Emby or Silo.")
 	}
 	kind = jellyfin.NormalizeServerKind(kind)
 	label := jellyfin.ServerLabel(kind)
 	base, err := NormalizeURL(rawURL)
 	if err != nil {
 		return err
+	}
+	siloBase := ""
+	if kind == jellyfin.ServerSilo && strings.TrimSpace(in.SiloURL) != "" {
+		if siloBase, err = NormalizeURL(in.SiloURL); err != nil {
+			return inputError("Silo address: " + err.Error())
+		}
+		if siloBase == base {
+			return inputError("The Silo address is Silo's own web address (port 8090 unless changed), not its Jellyfin-compatible one (8096).")
+		}
+	}
+	savedSilo := strings.TrimRight(strings.TrimSpace(s.settings.Get(ctx, KeySiloURL, "")), "/")
+	if strings.TrimSpace(apiKey) == "" && siloBase != "" && s.apiKey(ctx) != "" && !netsafe.SameEndpoint(siloBase, savedSilo) {
+		return ErrKeyForNewAddress
 	}
 	public := ""
 	if strings.TrimSpace(rawPublic) != "" {
@@ -316,6 +394,12 @@ func (s *Service) SaveFor(ctx context.Context, kind, rawURL, rawPublic, apiKey s
 		return ErrKeyForNewAddress
 	}
 	changed := base != s.URL(ctx) || (apiKey != "" && apiKey != s.apiKey(ctx)) || kind != s.ServerKind(ctx)
+	if siloBase != savedSilo {
+		// Only a Silo connection keeps one; another kind forgets it.
+		if err := s.settings.Set(ctx, KeySiloURL, siloBase); err != nil {
+			return err
+		}
+	}
 	if kind != s.ServerKind(ctx) {
 		// An install that never chose keeps the setting unset (it reads as Jellyfin).
 		if err := s.settings.Set(ctx, KeyServerKind, kind); err != nil {
@@ -368,7 +452,7 @@ func (s *Service) Disconnect(ctx context.Context) error {
 			return err
 		}
 	}
-	for _, k := range []string{KeyURL, KeyPublicURL, KeyServerID, KeyServerName, KeyVersion} {
+	for _, k := range []string{KeyURL, KeyPublicURL, KeySiloURL, KeyServerID, KeyServerName, KeyVersion} {
 		if err := s.settings.Set(ctx, k, ""); err != nil {
 			return err
 		}
@@ -398,6 +482,64 @@ func (s *Service) Test(ctx context.Context, rawURL, apiKey string) TestResult {
 // another kind than the saved one tests what's typed as a new connection, so the saved
 // connection's health isn't touched.
 func (s *Service) TestFor(ctx context.Context, kind, rawURL, apiKey string) TestResult {
+	return s.TestConnection(ctx, kind, rawURL, "", apiKey)
+}
+
+// TestConnection is TestFor with Silo's own address (rawSilo; blank = the saved one). For
+// Silo it also checks that the Jellyfin-compatible address really is Silo's, and that the
+// key reads live sessions at the Silo address — under the same rule: the saved key goes
+// only to the saved Silo address.
+func (s *Service) TestConnection(ctx context.Context, kind, rawURL, rawSilo, apiKey string) TestResult {
+	res := s.testCompat(ctx, kind, rawURL, apiKey)
+	if strings.TrimSpace(kind) == "" {
+		kind = s.ServerKind(ctx)
+	}
+	if !res.OK || jellyfin.NormalizeServerKind(kind) != jellyfin.ServerSilo {
+		return res
+	}
+	savedSilo := strings.TrimRight(strings.TrimSpace(s.settings.Get(ctx, KeySiloURL, "")), "/")
+	siloBase := savedSilo
+	if strings.TrimSpace(rawSilo) != "" {
+		var err error
+		if siloBase, err = NormalizeURL(rawSilo); err != nil {
+			return TestResult{Detail: "Silo address: " + err.Error(), ServerName: res.ServerName, Version: res.Version}
+		}
+	}
+	if siloBase == "" {
+		res.Detail = "Connected. Add Silo's own address too, for watch monitoring, Silo administrators at sign-in and Watch links into Silo's app."
+		return res
+	}
+	key := strings.TrimSpace(apiKey)
+	if key == "" {
+		if !netsafe.SameEndpoint(siloBase, savedSilo) || !s.IsSilo(ctx) {
+			res.OK = false
+			res.Detail = "The Jellyfin-compatible API answers. Paste the API key to test the Silo address too (the saved key is only sent to the saved address)."
+			return res
+		}
+		key = s.apiKey(ctx)
+	}
+	if err := silo.New(siloBase, key, s.hc).SessionCapabilities(ctx); err != nil {
+		res.OK = false
+		res.Detail = "The Jellyfin-compatible API answers, but the Silo address doesn't: " + describeSilo(err)
+		return res
+	}
+	return res
+}
+
+// describeSilo puts a failure of Silo's own API in plain words.
+func describeSilo(err error) string {
+	switch {
+	case errors.Is(err, silo.ErrUnauthorized):
+		return "Silo rejected the API key there."
+	case errors.Is(err, silo.ErrForbidden):
+		return "Silo refused: the key must be an administrator's, with no scopes."
+	case errors.Is(err, silo.ErrNotFound):
+		return "nothing there answers like Silo (is it the web address, port 8090?)."
+	}
+	return err.Error()
+}
+
+func (s *Service) testCompat(ctx context.Context, kind, rawURL, apiKey string) TestResult {
 	savedKind := s.ServerKind(ctx)
 	if strings.TrimSpace(kind) == "" {
 		kind = savedKind
@@ -440,6 +582,18 @@ func (s *Service) TestFor(ctx context.Context, kind, rawURL, apiKey string) Test
 		// Emby never sends a product name; Jellyfin says "Jellyfin Server".
 		return TestResult{Detail: "This is a Jellyfin server, not Emby: choose Jellyfin instead.", ServerName: pub.ServerName, Version: pub.Version}
 	}
+	if kind != jellyfin.ServerEmby {
+		// Silo's Jellyfin-compatible API calls itself "Jellyfin Server" too; only its login
+		// disclaimer names Silo.
+		if b, err := c.Branding(ctx); err == nil {
+			switch isSilo := b.LooksLikeSilo(); {
+			case kind == jellyfin.ServerSilo && !isSilo:
+				return TestResult{Detail: "This is a Jellyfin server, not Silo: choose Jellyfin instead.", ServerName: pub.ServerName, Version: pub.Version}
+			case kind == jellyfin.ServerJellyfin && isSilo:
+				return TestResult{Detail: "This is Silo's Jellyfin-compatible API, not Jellyfin: choose Silo instead.", ServerName: pub.ServerName, Version: pub.Version}
+			}
+		}
+	}
 	if key == "" {
 		return TestResult{
 			Detail:     label + " answers at this address. Paste the API key to test it too (the saved key is only sent to the saved address).",
@@ -454,16 +608,22 @@ func (s *Service) TestFor(ctx context.Context, kind, rawURL, apiKey string) Test
 }
 
 func article(label string) string {
-	if label == "Emby" {
+	switch label {
+	case "Emby":
 		return "an Emby"
+	case "Silo":
+		return "Silo's Jellyfin-compatible"
 	}
 	return "a " + label
 }
 
 // keyMenu is where each server makes API keys.
 func keyMenu(kind string) string {
-	if jellyfin.NormalizeServerKind(kind) == jellyfin.ServerEmby {
+	switch jellyfin.NormalizeServerKind(kind) {
+	case jellyfin.ServerEmby:
 		return "Dashboard → Advanced → API Keys"
+	case jellyfin.ServerSilo:
+		return "Settings → API keys, as an administrator, with no scopes"
 	}
 	return "Dashboard → API Keys"
 }
@@ -476,22 +636,29 @@ func (s *Service) describe(ctx context.Context, err error) string {
 // DescribeFor is Describe naming the right server: Jellyfin's words for Jellyfin, the same
 // sentences about Emby (and where Emby makes API keys) for Emby.
 func DescribeFor(kind string, err error) string {
-	if jellyfin.NormalizeServerKind(kind) != jellyfin.ServerEmby {
+	kind = jellyfin.NormalizeServerKind(kind)
+	if kind == jellyfin.ServerJellyfin {
 		return Describe(err)
 	}
+	label := jellyfin.ServerLabel(kind)
 	switch {
 	case err == nil:
 		return ""
 	case errors.Is(err, jellyfin.ErrNotConfigured):
-		return "Emby isn't connected: add its address and API key."
+		return label + " isn't connected: add its address and API key."
 	case errors.Is(err, jellyfin.ErrUnauthorized):
-		return "Emby rejected the API key. Make a new one in Emby (" + keyMenu(kind) + ") and paste it here."
+		return label + " rejected the API key. Make a new one in " + label + " (" + keyMenu(kind) + ") and paste it here."
 	case errors.Is(err, jellyfin.ErrForbidden):
-		return "Emby refused: the key isn't an administrator's API key."
+		if kind == jellyfin.ServerSilo {
+			return "Silo refused: the key must be an administrator's, with no scopes."
+		}
+		return label + " refused: the key isn't an administrator's API key."
 	case errors.Is(err, jellyfin.ErrUnsupported):
-		return "Emby doesn't offer that."
+		return label + " doesn't offer that."
+	case kind == jellyfin.ServerSilo && errors.Is(err, jellyfin.ErrNotFound):
+		return "Silo's Jellyfin-compatible API isn't answering there. Check \"Allow Jellyfin apps to connect\" is on in Silo (admin settings → Compatibility) and that this is its port (8096 unless changed)."
 	}
-	return strings.Replace(err.Error(), "jellyfin ", "emby ", 1)
+	return strings.Replace(err.Error(), "jellyfin ", strings.ToLower(label)+" ", 1)
 }
 
 // Describe puts a client error in plain words for a person. It never holds the key.

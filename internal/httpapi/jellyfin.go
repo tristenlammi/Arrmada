@@ -25,8 +25,8 @@ func (a *api) jellyfinReady(w http.ResponseWriter) bool {
 	return true
 }
 
-// jellyfinConfigView is the saved connection plus which server it is: "jellyfin" or
-// "emby" (Emby connects through the same slot).
+// jellyfinConfigView is the saved connection plus which server it is: "jellyfin", "emby"
+// or "silo" (Emby and Silo connect through the same slot).
 type jellyfinConfigView struct {
 	jellyfinsvc.Config
 	ServerKind string `json:"server_kind"`
@@ -44,26 +44,35 @@ func (a *api) handleJellyfinConfig(w http.ResponseWriter, r *http.Request) {
 	a.writeJSON(w, http.StatusOK, a.jellyfinConfig(r.Context()))
 }
 
-// handleJellyfinSave answers PUT /api/v1/jellyfin {server_kind?, url, public_url, api_key?}
-// (server_kind "emby" connects an Emby server through the same slot): a missing
-// or blank key keeps the saved one. Answers with the saved connection.
+// handleJellyfinSave answers PUT /api/v1/jellyfin {server_kind?, url, public_url, silo_url?,
+// api_key?} (server_kind "emby" or "silo" connects Emby or Silo through the same slot; for
+// Silo, url is its Jellyfin-compatible API and silo_url Silo itself): a missing or blank
+// key keeps the saved one, a missing silo_url the saved one. Answers with the saved
+// connection.
 func (a *api) handleJellyfinSave(w http.ResponseWriter, r *http.Request) {
 	if !a.jellyfinReady(w) {
 		return
 	}
 	var req struct {
-		// ServerKind is "jellyfin" or "emby"; missing or blank keeps the saved kind.
-		ServerKind string `json:"server_kind"`
-		URL        string `json:"url"`
-		PublicURL  string `json:"public_url"`
-		APIKey     string `json:"api_key"`
+		// ServerKind is "jellyfin", "emby" or "silo"; missing or blank keeps the saved kind.
+		ServerKind string  `json:"server_kind"`
+		URL        string  `json:"url"`
+		PublicURL  string  `json:"public_url"`
+		SiloURL    *string `json:"silo_url"`
+		APIKey     string  `json:"api_key"`
 	}
 	if !a.decodeJSON(w, r, &req) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-	if err := a.deps.Jellyfin.SaveFor(ctx, req.ServerKind, req.URL, req.PublicURL, req.APIKey); err != nil {
+	in := jellyfinsvc.Connection{Kind: req.ServerKind, URL: req.URL, PublicURL: req.PublicURL, APIKey: req.APIKey}
+	if req.SiloURL != nil {
+		in.SiloURL = *req.SiloURL
+	} else {
+		in.SiloURL = a.deps.Jellyfin.SiloURL(ctx)
+	}
+	if err := a.deps.Jellyfin.SaveConnection(ctx, in); err != nil {
 		if errors.Is(err, jellyfinsvc.ErrInvalid) {
 			a.writeError(w, http.StatusBadRequest, err.Error())
 			return
@@ -93,8 +102,9 @@ func (a *api) handleJellyfinDisconnect(w http.ResponseWriter, r *http.Request) {
 	a.writeJSON(w, http.StatusOK, a.jellyfinConfig(r.Context()))
 }
 
-// handleJellyfinTest answers POST /api/v1/jellyfin/test {url?, api_key?}: the typed values
-// (blank = the saved ones) tested without saving. Always 200: ok says how it went.
+// handleJellyfinTest answers POST /api/v1/jellyfin/test {server_kind?, url?, silo_url?,
+// api_key?}: the typed values (blank = the saved ones) tested without saving. Always 200:
+// ok says how it went.
 func (a *api) handleJellyfinTest(w http.ResponseWriter, r *http.Request) {
 	if !a.jellyfinReady(w) {
 		return
@@ -102,6 +112,7 @@ func (a *api) handleJellyfinTest(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ServerKind string `json:"server_kind"` // "" = the saved kind
 		URL        string `json:"url"`
+		SiloURL    string `json:"silo_url"` // Silo only; "" = the saved one
 		APIKey     string `json:"api_key"`
 	}
 	if !a.decodeJSON(w, r, &req) { // {} tests the saved connection
@@ -109,7 +120,7 @@ func (a *api) handleJellyfinTest(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
-	res := a.deps.Jellyfin.TestFor(ctx, req.ServerKind, req.URL, req.APIKey)
+	res := a.deps.Jellyfin.TestConnection(ctx, req.ServerKind, req.URL, req.SiloURL, req.APIKey)
 	res.Detail = connstatus.Redact(res.Detail)
 	a.writeJSON(w, http.StatusOK, res)
 }

@@ -1,0 +1,22 @@
+{
+  "items": [
+    {
+      "id": "primary",
+      "name": "",
+      "is_primary": true,
+      "is_child": false,
+      "has_pin": false,
+      "avatar": "",
+      "avatar_source": "none"
+    },
+    {
+      "id": "child",
+      "name": "Kids",
+      "is_primary": false,
+      "is_child": true,
+      "has_pin": false,
+      "avatar": "preset:fox",
+      "avatar_source": "preset"
+    }
+  ]
+}

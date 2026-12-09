@@ -123,7 +123,14 @@ func hwName(s string) string {
 
 // Sessions lists sessions seen within the last activeWithinSeconds (0 = Jellyfin's default,
 // every session it still holds).
+//
+// Silo's Jellyfin-compatible /Sessions lists only the plays of the token that asks, so it
+// can't show what everyone is watching: on Silo this is ErrUnsupported (internal/silo reads
+// Silo's own admin sessions instead).
 func (c *Client) Sessions(ctx context.Context, activeWithinSeconds int) ([]Session, error) {
+	if c.silo {
+		return nil, ErrUnsupported
+	}
 	var q url.Values
 	if activeWithinSeconds > 0 {
 		q = url.Values{"activeWithinSeconds": {strconv.Itoa(activeWithinSeconds)}}

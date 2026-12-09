@@ -1,0 +1,32 @@
+[
+  {
+    "Name": "Movies",
+    "Locations": ["/media/movies"],
+    "CollectionType": "movies",
+    "LibraryOptions": {
+      "Enabled": true,
+      "EnableRealtimeMonitor": true,
+      "EnableInternetProviders": true,
+      "SeasonZeroDisplayName": "Specials",
+      "TypeOptions": []
+    },
+    "ItemId": "01000000-0000-0000-0000-000000000001",
+    "RefreshProgress": 0,
+    "RefreshStatus": ""
+  },
+  {
+    "Name": "TV Shows",
+    "Locations": ["/media/tv", "/media/anime"],
+    "CollectionType": "tvshows",
+    "LibraryOptions": {
+      "Enabled": true,
+      "EnableRealtimeMonitor": true,
+      "EnableInternetProviders": true,
+      "SeasonZeroDisplayName": "Specials",
+      "TypeOptions": []
+    },
+    "ItemId": "01000000-0000-0000-0000-000000000002",
+    "RefreshProgress": 0,
+    "RefreshStatus": ""
+  }
+]

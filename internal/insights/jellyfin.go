@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/tristenlammi/arrmada/internal/jellyfin"
@@ -110,13 +111,19 @@ type jellyfinSource struct {
 	rates map[string]int64
 
 	lastUsers time.Time
+	// warnedNoSilo: the log already said a Silo connection has no Silo address to watch.
+	warnedNoSilo atomic.Bool
 }
 
 func (*jellyfinSource) Kind() mediaserver.Kind { return mediaserver.Jellyfin }
 
 // Sessions lists what's playing on Jellyfin as neutral sessions. Idle apps (no
 // NowPlayingItem) and things Insights doesn't record (books, photos, live TV) are left out.
+// A Silo connection is read through Silo's own API (silo.go).
 func (j *jellyfinSource) Sessions(ctx context.Context) ([]mediaserver.Session, error) {
+	if j.jf.IsSilo(ctx) {
+		return j.siloSessions(ctx)
+	}
 	c := j.jf.Client(ctx)
 	raw, err := c.Sessions(ctx, 0)
 	if err != nil {
@@ -325,8 +332,11 @@ func jellyfinRatingKey(id string) string {
 
 const embyKeyPrefix = "emby-"
 
-// isServerKey reports whether a recorded rating key is a Jellyfin or Emby one, never Plex's.
-func isServerKey(k string) bool { return isGUID(k) || strings.HasPrefix(k, embyKeyPrefix) }
+// isServerKey reports whether a recorded rating key is a Jellyfin, Emby or Silo one, never
+// Plex's.
+func isServerKey(k string) bool {
+	return isGUID(k) || strings.HasPrefix(k, embyKeyPrefix) || strings.HasPrefix(k, siloKeyPrefix)
+}
 
 // clientIP is a RemoteEndPoint as a bare address: no port, no IPv4-mapped prefix.
 func clientIP(ep string) string {
@@ -353,6 +363,11 @@ func (j *jellyfinSource) syncUsers(ctx context.Context, now time.Time) {
 	j.lastUsers = now
 	cctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
+	if j.jf.IsSilo(cctx) {
+		// Silo's Jellyfin-compatible /Users answers only the caller; its own API lists all.
+		j.syncSiloUsers(cctx)
+		return
+	}
 	users, err := j.jf.Client(cctx).Users(cctx)
 	if err != nil {
 		j.s.log.Debug("insights: couldn't list Jellyfin's users", "err", err)

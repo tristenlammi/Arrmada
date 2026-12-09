@@ -1,0 +1,47 @@
+{
+  "items": [
+    {
+      "id": "1",
+      "username": "owner",
+      "email": "",
+      "role": "admin",
+      "enabled": true,
+      "is_owner": true,
+      "break_glass": false,
+      "password_login": true,
+      "password_change_required": false,
+      "permissions": [],
+      "created_at": "2026-06-01T00:00:00.000Z",
+      "updated_at": "2026-06-01T00:00:00.000Z"
+    },
+    {
+      "id": "7",
+      "username": "alice",
+      "email": "",
+      "role": "user",
+      "enabled": true,
+      "is_owner": false,
+      "break_glass": false,
+      "password_login": true,
+      "password_change_required": false,
+      "permissions": [],
+      "created_at": "2026-07-01T00:00:00.000Z",
+      "updated_at": "2026-07-01T00:00:00.000Z"
+    },
+    {
+      "id": "9",
+      "username": "bob",
+      "email": "",
+      "role": "user",
+      "enabled": false,
+      "is_owner": false,
+      "break_glass": false,
+      "password_login": true,
+      "password_change_required": false,
+      "permissions": [],
+      "created_at": "2026-07-02T00:00:00.000Z",
+      "updated_at": "2026-07-02T00:00:00.000Z"
+    }
+  ],
+  "page": { "has_more": false }
+}
