@@ -21,6 +21,9 @@ import { Select } from "../../ui/Select";
 //
 // The same form connects an Emby server instead (Emby is what Jellyfin grew out of, and
 // speaks nearly the same API): the Server choice at the top, and every word follows it.
+// Silo connects here too, through its Jellyfin-compatible API; it adds one field, Silo's
+// own address, for what that API can't tell Arrmada (who's watching, who's an admin) and
+// for Watch links into Silo's own app.
 //
 // testFirst (the setup wizard): Save tests what's typed first and only saves an address or
 // key Jellyfin turned down if the admin says so. inWizard leaves out the link to Settings
@@ -29,6 +32,12 @@ import { Select } from "../../ui/Select";
 const JELLYFIN_KEY = "jellyfin";
 
 const KINDS: Record<JellyfinServerKind, { label: string; keyHint: string; url: string; publicUrl: string }> = {
+  silo: {
+    label: "Silo",
+    keyHint: "Make one in Silo while signed in as an administrator: Settings → API keys, with no scopes. It's never shown again once saved.",
+    url: "http://silo:8096",
+    publicUrl: "https://silo.example.com",
+  },
   jellyfin: {
     label: "Jellyfin",
     keyHint: "Make one in Jellyfin: Dashboard → API Keys → +. It's never shown again once saved.",
@@ -42,6 +51,11 @@ const KINDS: Record<JellyfinServerKind, { label: string; keyHint: string; url: s
     publicUrl: "https://emby.example.com",
   },
 };
+
+// asKind reads a saved or chosen kind; anything unknown is Jellyfin.
+function asKind(v: string | undefined): JellyfinServerKind {
+  return v === "emby" || v === "silo" ? v : "jellyfin";
+}
 
 export function JellyfinConnect({ onChanged, testFirst, inWizard }: { onChanged?: () => void; testFirst?: boolean; inWizard?: boolean }) {
   const q = useQuery(JELLYFIN_KEY, jellyfinApi.get, { staleMs: 0 });
@@ -64,37 +78,46 @@ export function JellyfinConnect({ onChanged, testFirst, inWizard }: { onChanged?
 function JellyfinForm({ cfg, onChanged, testFirst, inWizard }: { cfg: JellyfinConfig; onChanged?: () => void; testFirst?: boolean; inWizard?: boolean }) {
   const toast = useToast();
   const confirm = useConfirm();
-  const savedKind: JellyfinServerKind = cfg.server_kind === "emby" ? "emby" : "jellyfin";
+  const savedKind = asKind(cfg.server_kind);
   const [kind, setKind] = useState<JellyfinServerKind>(savedKind);
+  const silo = kind === "silo";
   const [url, setUrl] = useState(cfg.url);
+  const [siloUrl, setSiloUrl] = useState(cfg.silo_url ?? "");
   const [key, setKey] = useState("");
-  // The public address follows the URL until it's typed in itself.
+  // The public address follows the URL (for Silo, its own address) until it's typed in
+  // itself.
   const [ownPublic, setOwnPublic] = useState<string | null>(cfg.public_url || null);
-  const publicUrl = ownPublic ?? url;
+  const follows = silo ? siloUrl : url;
+  const publicUrl = ownPublic ?? follows;
   const [busy, setBusy] = useState<"save" | "test" | null>(null);
   const [test, setTest] = useState<JellyfinTestResult | null>(null);
   const k = KINDS[kind];
-  // The kind goes up only when it says something: Emby, or a change. A blank kind keeps
-  // the saved one, so a Jellyfin connection saves exactly as it always has.
-  const kindField = kind === "emby" || kind !== savedKind ? { server_kind: kind } : {};
+  // The kind goes up only when it says something: not Jellyfin, or a change. A blank kind
+  // keeps the saved one, so a Jellyfin connection saves exactly as it always has. Silo's
+  // own address goes up only for Silo.
+  const kindField = kind !== "jellyfin" || kind !== savedKind ? { server_kind: kind } : {};
+  const siloField = silo ? { silo_url: siloUrl.trim() } : {};
   const name = k.label;
 
-  const savedPublic = cfg.public_url || cfg.url;
-  const dirty = kind !== savedKind || url.trim() !== cfg.url || key.trim() !== "" || publicUrl.trim() !== savedPublic;
+  const savedSilo = cfg.silo_url ?? "";
+  const savedPublic = cfg.public_url || (savedKind === "silo" ? savedSilo : cfg.url);
+  const dirty = kind !== savedKind || url.trim() !== cfg.url || key.trim() !== "" || publicUrl.trim() !== savedPublic || (silo && siloUrl.trim() !== savedSilo);
   const markClean = useUnsavedGuard(dirty);
   // The saved key is only sent to the address it was saved for (the server refuses a new
-  // address with the key left blank), so a changed address asks for it again.
-  const keyMoved = secretMoved({ saved: cfg.key_set, typed: key, url, savedUrl: cfg.url });
+  // address with the key left blank), so a changed address asks for it again. For Silo
+  // that's either address: its own API takes the same key.
+  const keyMoved = secretMoved({ saved: cfg.key_set, typed: key, url, savedUrl: cfg.url })
+    || (silo && siloUrl.trim() !== "" && secretMoved({ saved: cfg.key_set, typed: key, url: siloUrl, savedUrl: savedSilo }));
   const needsKey = (!cfg.key_set || keyMoved) && !key.trim();
   const homeOnly = lanOnly(publicUrl);
 
   const save = async (e?: FormEvent) => {
     e?.preventDefault();
     if (!url.trim() || needsKey) return;
-    if (testFirst && (kind !== savedKind || url.trim() !== cfg.url || key.trim())) {
+    if (testFirst && (kind !== savedKind || url.trim() !== cfg.url || key.trim() || (silo && siloUrl.trim() !== savedSilo))) {
       setBusy("test");
       setTest(null);
-      const r = await jellyfinApi.test({ ...kindField, url: url.trim(), api_key: key.trim() || undefined }).catch((err: Error) => ({ ok: false, detail: err.message }) as JellyfinTestResult);
+      const r = await jellyfinApi.test({ ...kindField, url: url.trim(), ...siloField, api_key: key.trim() || undefined }).catch((err: Error) => ({ ok: false, detail: err.message }) as JellyfinTestResult);
       setTest(r);
       setBusy(null);
       if (!r.ok && !(await confirm({
@@ -106,11 +129,15 @@ function JellyfinForm({ cfg, onChanged, testFirst, inWizard }: { cfg: JellyfinCo
     }
     setBusy("save");
     try {
-      const next = await jellyfinApi.save({ ...kindField, url: url.trim(), public_url: publicUrl.trim(), api_key: key.trim() || undefined });
+      // A public address the same as the one it follows is left blank, so it keeps
+      // following it.
+      const pub = publicUrl.trim() === follows.trim() ? (silo ? "" : publicUrl.trim()) : publicUrl.trim();
+      const next = await jellyfinApi.save({ ...kindField, url: url.trim(), public_url: pub, ...siloField, api_key: key.trim() || undefined });
       setQueryData(JELLYFIN_KEY, next);
       setJellyfinSlotKind(next.server_kind);
       setKey("");
       setUrl(next.url);
+      setSiloUrl(next.silo_url ?? "");
       setOwnPublic(next.public_url || null);
       markClean();
       onChanged?.();
@@ -126,7 +153,7 @@ function JellyfinForm({ cfg, onChanged, testFirst, inWizard }: { cfg: JellyfinCo
     setBusy("test");
     setTest(null);
     try {
-      setTest(await jellyfinApi.test({ ...kindField, url: url.trim() || undefined, api_key: key.trim() || undefined }));
+      setTest(await jellyfinApi.test({ ...kindField, url: url.trim() || undefined, ...(silo && siloUrl.trim() ? { silo_url: siloUrl.trim() } : {}), api_key: key.trim() || undefined }));
     } catch (err) {
       setTest({ ok: false, detail: (err as Error).message });
     } finally {
@@ -143,10 +170,11 @@ function JellyfinForm({ cfg, onChanged, testFirst, inWizard }: { cfg: JellyfinCo
         )}
       </div>
 
-      <Field label="Server" hint="Emby works here too: it's the server Jellyfin grew out of, and speaks nearly the same language.">
-        <Select value={kind} onChange={(e) => { setKind(e.target.value === "emby" ? "emby" : "jellyfin"); setTest(null); }}>
+      <Field label="Server" hint="Emby works here too (it's the server Jellyfin grew out of), and so does Silo, through its Jellyfin-compatible API.">
+        <Select value={kind} onChange={(e) => { setKind(asKind(e.target.value)); setTest(null); }}>
           <option value="jellyfin">Jellyfin</option>
           <option value="emby">Emby</option>
+          <option value="silo">Silo</option>
         </Select>
       </Field>
       {kind === "emby" && (
@@ -156,9 +184,33 @@ function JellyfinForm({ cfg, onChanged, testFirst, inWizard }: { cfg: JellyfinCo
         </Note>
       )}
 
-      <Field label="Server URL" hint={`As Arrmada reaches it, for example http://192.168.1.10:8096 or ${k.url}.`}>
+      {silo && (
+        <Note tone="info">
+          Arrmada talks to Silo's Jellyfin-compatible API, so turn on "Allow Jellyfin apps to connect" in Silo (admin
+          settings → Compatibility). People sign in with their Silo username and password (a profile as name#profile)
+          or with Quick Connect. Watch links, library updates, "ready" checks and Recently added work through it; watch
+          monitoring, spotting Silo's administrators at sign-in and Watch links into Silo's own app need Silo's own
+          address below too.
+        </Note>
+      )}
+
+      <Field
+        label={silo ? "Jellyfin-compatible API URL" : "Server URL"}
+        hint={silo
+          ? `Silo's Jellyfin-compatible address as Arrmada reaches it: port 8096 unless you changed it, for example ${k.url}.`
+          : `As Arrmada reaches it, for example http://192.168.1.10:8096 or ${k.url}.`}
+      >
         <Input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="http://192.168.1.10:8096" autoComplete="off" spellCheck={false} />
       </Field>
+
+      {silo && (
+        <Field
+          label="Silo address"
+          hint="Silo's own web address as Arrmada reaches it: port 8090 unless you changed it, for example http://silo:8090. Optional, but watch monitoring and spotting Silo's administrators at sign-in need it."
+        >
+          <Input value={siloUrl} onChange={(e) => setSiloUrl(e.target.value)} placeholder="http://192.168.1.10:8090" autoComplete="off" spellCheck={false} />
+        </Field>
+      )}
 
       <Field
         label="API key"
@@ -178,7 +230,9 @@ function JellyfinForm({ cfg, onChanged, testFirst, inWizard }: { cfg: JellyfinCo
       <div className="flex flex-col gap-2">
         <Field
           label="Public address for Watch links"
-          hint={`Where people open ${name} from outside your home. Watch links in notifications and "ready" messages use this address. Left as the server URL, they point at the connection address, which usually only opens on your home network.`}
+          hint={silo
+            ? `Where people open Silo from outside your home. Watch links open Silo's own app at this address. Left as the Silo address, they point at that, which usually only opens on your home network.`
+            : `Where people open ${name} from outside your home. Watch links in notifications and "ready" messages use this address. Left as the server URL, they point at the connection address, which usually only opens on your home network.`}
         >
           <Input value={publicUrl} onChange={(e) => setOwnPublic(e.target.value)} placeholder={k.publicUrl} autoComplete="off" spellCheck={false} />
         </Field>
@@ -209,6 +263,10 @@ function JellyfinForm({ cfg, onChanged, testFirst, inWizard }: { cfg: JellyfinCo
           {test.ok
             ? `✓ Connected${test.server_name ? ` to ${test.server_name}` : ""}${test.version ? ` · ${name} ${test.version}` : ""}`
             : `✕ ${test.detail || `Couldn't reach ${name}`}`}
+          {/* A pass with something to add (Silo without its own address). */}
+          {test.ok && test.detail && test.detail !== "Connected" && (
+            <span className="mt-1 block text-xs font-normal">{test.detail.replace(/^Connected\.\s*/, "")}</span>
+          )}
         </div>
       )}
       {!inWizard && (

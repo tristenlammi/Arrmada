@@ -46,7 +46,8 @@
      marks on Settings → Connections). Same in both themes; the brand stays the brand.
      Jellyfin's purple end is too light for white (4.18:1), so its ink is near-black:
      4.79 on #aa5cc3, 7.0 on #00a4dc. Plex ink on Plex: 8.19. Emby (connected through the
-     Jellyfin slot) is its green with near-black ink. components/brand/contrast.test.ts
+     Jellyfin slot) is its green with near-black ink; Silo (the same slot) its deep blue
+     with white ink. components/brand/contrast.test.ts
      checks every pair. */
   --plex: #e5a00d;
   --plex-ink: #1f1200;
@@ -54,6 +55,8 @@
   --jellyfin-ink: #0b0614;
   --emby: #52b54b;
   --emby-ink: #071a06;
+  --silo: #2124b8;
+  --silo-ink: #ffffff;
   --shadow: 0 18px 48px rgba(0, 0, 0, 0.45), 0 2px 8px rgba(0, 0, 0, 0.3);
   /* Native controls (the open list of a <select>, scrollbars, date pickers) follow the
      theme instead of the device's light default. */
@@ -98,6 +101,8 @@
     --jellyfin-ink: #0b0614;
     --emby: #52b54b;
     --emby-ink: #071a06;
+    --silo: #2124b8;
+    --silo-ink: #ffffff;
     --shadow: 0 14px 36px rgba(60, 40, 20, 0.14), 0 2px 6px rgba(60, 40, 20, 0.08);
     color-scheme: light;
   }
@@ -116,6 +121,7 @@
   --plex: #e5a00d; --plex-ink: #1f1200;
   --jellyfin: linear-gradient(135deg, #aa5cc3, #00a4dc); --jellyfin-ink: #0b0614;
   --emby: #52b54b; --emby-ink: #071a06;
+  --silo: #2124b8; --silo-ink: #ffffff;
   --shadow: 0 18px 48px rgba(0,0,0,.45), 0 2px 8px rgba(0,0,0,.3);
   color-scheme: dark;
 }
@@ -133,6 +139,7 @@
   --plex: #e5a00d; --plex-ink: #1f1200;
   --jellyfin: linear-gradient(135deg, #aa5cc3, #00a4dc); --jellyfin-ink: #0b0614;
   --emby: #52b54b; --emby-ink: #071a06;
+  --silo: #2124b8; --silo-ink: #ffffff;
   --shadow: 0 14px 36px rgba(60,40,20,.14), 0 2px 6px rgba(60,40,20,.08);
   color-scheme: light;
 }

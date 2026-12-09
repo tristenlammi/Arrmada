@@ -55,6 +55,7 @@ const PAIRS = [
   { fill: "--plex", ink: "--plex-ink" },
   { fill: "--jellyfin", ink: "--jellyfin-ink" },
   { fill: "--emby", ink: "--emby-ink" },
+  { fill: "--silo", ink: "--silo-ink" },
 ];
 
 describe("brand token contrast", () => {

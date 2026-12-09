@@ -15,22 +15,35 @@ export const SERVER_FILL: Record<MediaServerKind, string> = { plex: "var(--plex)
 export const SERVER_INK: Record<MediaServerKind, string> = { plex: "var(--plex-ink)", jellyfin: "var(--jellyfin-ink)" };
 
 // Emby, the server Jellyfin grew out of, connects through the Jellyfin slot (same settings,
-// recorded plays and linked accounts). When it does, the slot is named and drawn as Emby
-// everywhere these tables are read. The app sets it from /status (and the connection card
-// after a save); nothing else changes.
-let embyInSlot = false;
+// recorded plays and linked accounts), and so does Silo, through its Jellyfin-compatible
+// API. When one does, the slot is named and drawn as it everywhere these tables are read.
+// The app sets it from /status (and the connection card after a save); nothing else
+// changes.
+export type JellyfinSlotKind = "jellyfin" | "emby" | "silo";
+let slotKind: JellyfinSlotKind = "jellyfin";
 
-/** Says which server the Jellyfin slot is connected to ("emby", else Jellyfin). */
+const SLOT: Record<JellyfinSlotKind, { label: string; fill: string; ink: string }> = {
+  jellyfin: { label: "Jellyfin", fill: "var(--jellyfin)", ink: "var(--jellyfin-ink)" },
+  emby: { label: "Emby", fill: "var(--emby)", ink: "var(--emby-ink)" },
+  silo: { label: "Silo", fill: "var(--silo)", ink: "var(--silo-ink)" },
+};
+
+/** Says which server the Jellyfin slot is connected to ("emby", "silo", else Jellyfin). */
 export function setJellyfinSlotKind(kind: string | undefined | null): void {
-  embyInSlot = kind === "emby";
-  SERVER_LABEL.jellyfin = embyInSlot ? "Emby" : "Jellyfin";
-  SERVER_FILL.jellyfin = embyInSlot ? "var(--emby)" : "var(--jellyfin)";
-  SERVER_INK.jellyfin = embyInSlot ? "var(--emby-ink)" : "var(--jellyfin-ink)";
+  slotKind = kind === "emby" || kind === "silo" ? kind : "jellyfin";
+  SERVER_LABEL.jellyfin = SLOT[slotKind].label;
+  SERVER_FILL.jellyfin = SLOT[slotKind].fill;
+  SERVER_INK.jellyfin = SLOT[slotKind].ink;
+}
+
+/** Which server the Jellyfin slot is connected to. */
+export function jellyfinSlotKind(): JellyfinSlotKind {
+  return slotKind;
 }
 
 /** Whether the Jellyfin slot is connected to an Emby server. */
 export function jellyfinSlotIsEmby(): boolean {
-  return embyInSlot;
+  return slotKind === "emby";
 }
 
 export function isMediaServer(s: string | undefined | null): s is MediaServerKind {

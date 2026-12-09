@@ -25,7 +25,7 @@ export default function JellyfinAccountLink({ variant = "me" }: { variant?: "sid
   const [sheet, setSheet] = useState(false);
   const [conflict, setConflict] = useState<JellyfinLinkConflict | null>(null);
   const [merging, setMerging] = useState<number | null>(null);
-  // "Jellyfin", or "Emby" when the Jellyfin slot is connected to Emby.
+  // "Jellyfin", or "Emby" / "Silo" when the Jellyfin slot is connected to one of them.
   const name = SERVER_LABEL.jellyfin;
 
   const done = (r: LinkResult) => {

@@ -61,7 +61,7 @@ export function MeProvider({ children }: { children: ReactNode }) {
       setMusicEnabled(status.value.music_enabled);
       setMetadataReady(status.value.metadata_ready ?? true);
       setDebrid(status.value.debrid === "on" || status.value.debrid === "paused" ? status.value.debrid : "off");
-      // An Emby server in the Jellyfin slot is named and drawn as Emby everywhere.
+      // An Emby or Silo server in the Jellyfin slot is named and drawn as itself everywhere.
       setJellyfinSlotKind(status.value.jellyfin_server_kind);
     }
     setUnreachable(false);

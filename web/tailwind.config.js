@@ -66,6 +66,9 @@ export default {
         // Emby, when it's connected through the Jellyfin slot.
         emby: "var(--emby)",
         "emby-ink": "var(--emby-ink)",
+        // Silo, the same way.
+        silo: "var(--silo)",
+        "silo-ink": "var(--silo-ink)",
       },
       boxShadow: {
         panel: "var(--shadow)",
