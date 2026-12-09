@@ -303,7 +303,7 @@ FROM ubuntu:24.04 AS runtime-amd64
 # clinfo can show whether the compute side of the card is visible.
 COPY docker/apprise-requirements.txt /tmp/apprise-requirements.txt
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        ca-certificates curl gnupg gosu python3 python3-pip libgomp1 vainfo \
+        ca-certificates curl gnupg gosu tini python3 python3-pip libgomp1 vainfo \
         libvulkan1 mesa-vulkan-drivers vulkan-tools ocl-icd-libopencl1 clinfo && \
     mkdir -p /etc/apt/keyrings && \
     curl -fsSL https://repo.jellyfin.org/jellyfin_team.gpg.key \
@@ -356,7 +356,7 @@ RUN ln -s /opt/whisper/whisper-cli /usr/local/bin/whisper-cli && \
 FROM ubuntu:24.04 AS runtime-arm64
 COPY docker/apprise-requirements.txt /tmp/apprise-requirements.txt
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        ca-certificates curl gnupg gosu python3 python3-pip libgomp1 && \
+        ca-certificates curl gnupg gosu tini python3 python3-pip libgomp1 && \
     mkdir -p /etc/apt/keyrings && \
     curl -fsSL https://repo.jellyfin.org/jellyfin_team.gpg.key \
         | gpg --dearmor -o /etc/apt/keyrings/jellyfin.gpg && \
@@ -403,11 +403,15 @@ VOLUME ["/data", "/media"]
 
 # curl, not wget: the Ubuntu runtime has no wget, so the old check failed forever and
 # Docker/Unraid showed the container as unhealthy. The first boot runs migrations, hence
-# the minute's grace.
+# the minute's grace. Exec form, and curl gives up before Docker's timeout: a shell-form
+# check that timed out left its curl orphaned, handed to PID 1 as a zombie (issue #146).
 HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 \
-    CMD curl -fsS -o /dev/null "http://127.0.0.1:7878/api/health" || exit 1
+    CMD ["curl", "-fsS", "--max-time", "4", "-o", "/dev/null", "http://127.0.0.1:7878/api/health"]
 
-ENTRYPOINT ["/entrypoint.sh"]
+# tini is PID 1: it reaps any orphaned process handed to it (a healthcheck or docker exec
+# killed part way) and passes the stop signal on. Arrmada itself doesn't reap processes it
+# didn't start (issue #146).
+ENTRYPOINT ["/usr/bin/tini", "--", "/entrypoint.sh"]
 
 # What update.sh reads before it calls into an image. org.arrmada.cli says the binary
 # understands `arrmada <command>`: an older one ignores its arguments and starts a whole
