@@ -223,6 +223,23 @@ test.describe("Quality editor", () => {
     expect(body.ideal?.language).toEqual({ fr: "must" });
   });
 
+  test("Replace for offers Audio language only, explains it, and saves it (#125)", async ({ page, api }) => {
+    await mockEditor(page, api);
+    await page.goto("/quality/movie/hd-1080p");
+    const upgrades = page.getByRole("button", { name: /^4 · Upgrades/ });
+    await expect(upgrades).toContainText("for any improvement");
+    await upgrades.click();
+    const replaceFor = page.getByRole("combobox", { name: "Replace for" });
+    await replaceFor.selectOption("language");
+    await expect(page.getByText(/Only a release that matches your Audio language row better/)).toBeVisible();
+    await expect(page.getByText(/A higher resolution or better source alone never counts/)).toBeVisible();
+    await expect(upgrades).toContainText("for audio language only");
+    await page.getByRole("button", { name: "Save profile" }).click();
+    await expect.poll(() => api.callsTo("PUT", "/api/v1/quality/profiles/7").length).toBe(1);
+    const body = api.callsTo("PUT", "/api/v1/quality/profiles/7")[0].body as StoredProfile;
+    expect(body.upgrade_trigger).toBe("language");
+  });
+
   test("Duplicate opens a copy; a failed one says so in a toast", async ({ page, api }) => {
     await mockEditor(page, api);
     await page.goto("/quality");

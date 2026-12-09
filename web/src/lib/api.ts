@@ -571,7 +571,7 @@ export interface StoredProfile {
   stall_minutes: number;
   upgrades_enabled: boolean;
   upgrade_min_percent: number;
-  // Which gains replace a file ("Replace for"): any | source | format | resolution. The
+  // Which gains replace a file ("Replace for"): any | source | format | resolution | language. The
   // server reads a missing one as "any".
   upgrade_trigger?: UpgradeTrigger;
   allow_prerelease?: boolean; // grab cams/telesyncs/screeners (movie & series; off = refused)
@@ -612,7 +612,7 @@ export interface Evaluation {
 // RankKey names a ranking step (quality.RankKey); "only" = the one eligible release.
 // "network" = the preferred network (Settings → Downloads → When a release is on both
 // Usenet and torrents) decided between releases that otherwise score the same.
-export type RankKey = "avoid" | "resolution" | "preferences" | "custom" | "source" | "proper" | "group" | "bitrate" | "network" | "health" | "size" | "only" | "tie";
+export type RankKey = "avoid" | "resolution" | "preferences" | "custom" | "source" | "proper" | "language" | "group" | "bitrate" | "network" | "health" | "size" | "only" | "tie";
 
 // Decision fields from ranking v2 (shadow mode): merged into Decision.
 export interface Decision {
@@ -621,7 +621,7 @@ export interface Decision {
   shadow?: { mode?: "v1" | "v2"; winner: string; decided_by: RankKey; differs: boolean; over_key?: RankKey; v1_key?: RankKey };
 }
 
-export type UpgradeTrigger = "any" | "source" | "format" | "resolution";
+export type UpgradeTrigger = "any" | "source" | "format" | "resolution" | "language";
 
 // ProfileImpact mirrors quality.Impact: the files an edit would make eligible for
 // replacement — no longer meeting the profile (replace), or searched again (search).
