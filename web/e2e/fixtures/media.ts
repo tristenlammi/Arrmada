@@ -1,6 +1,6 @@
 import type {
   APIKeyStatus, ActivityFeed, BlocklistRow, Book, BookSweepStatus, BookUpgradeStatus, CalendarItem, DashboardData, DeletePreview, DownloadClientList, FitCounts,
-  FitItem, FormatInfo, Movie, MovieBulkUpdateReply, MovieFile, MovieVersion, MovieDeletePreview, RecycleMode, ReleaseList, SeriesFitSummary, HistoryEvent, HistoryPage, ImportRecord, ImportReview, Indexer, Job, MovieDownloadRow, MovieSummary, MovieWantedRow, MoviesMissing, MyBook, MyRequest, QualityProfileInfo, Series, WantedLists,
+  FitItem, FormatInfo, Movie, MovieBulkUpdateReply, MovieFile, MovieVersion, MovieDeletePreview, RecycleMode, ReleaseList, SeriesFitSummary, HistoryEvent, HistoryPage, ImportRecord, ImportReview, Indexer, IndexerCategories, Job, MovieDownloadRow, MovieSummary, MovieWantedRow, MoviesMissing, MyBook, MyRequest, QualityProfileInfo, Series, WantedLists,
 } from "../../src/lib/api";
 import type { ConnectionSectionData } from "../../src/lib/connectionsApi";
 import type { JellyfinConfig, JellyfinSave, JellyfinTestResult } from "../../src/lib/jellyfinApi";
@@ -403,6 +403,35 @@ export const indexers: { indexers: Indexer[] } = {
     caps_summary: "Movies (imdbid, tmdbid) · TV (season, ep, tvdbid) · 12 categories",
     status: { state: "ok", last_ok_at: new Date(NOW - 3 * 60_000).toISOString(), consecutive_failures: 0, queries_24h: 214, failures_24h: 3 },
   }],
+};
+
+// The Fixture Indexer's categories as a Prowlarr indexer with German extras lists them:
+// standard ones with subcategories, and its own (100000+) named for what they hold.
+export const indexerCategories: IndexerCategories = {
+  supported: true,
+  read: true,
+  names_read: true,
+  read_at: new Date(NOW - 2 * 86_400_000).toISOString(),
+  default_categories_on: true,
+  categories: [
+    { id: 2000, name: "Movies", kinds: ["movie"] },
+    { id: 2040, name: "Movies/HD", parent: 2000, kinds: ["movie"] },
+    { id: 2045, name: "Movies/UHD", parent: 2000, kinds: ["movie"] },
+    { id: 3000, name: "Audio", kinds: ["music"] },
+    { id: 3030, name: "Audio/Audiobook", parent: 3000, kinds: ["book"] },
+    { id: 5000, name: "TV", kinds: ["series"] },
+    { id: 5040, name: "TV/HD", parent: 5000, kinds: ["series"] },
+    { id: 7000, name: "Books", kinds: ["book"] },
+    { id: 100001, name: "Movies-DE", kinds: ["movie"] },
+    { id: 100003, name: "TV/Serien DE", kinds: ["series"] },
+    { id: 100007, name: "Games" },
+  ],
+  automatic: {
+    movie: [2000, 2040, 2045, 100001],
+    series: [5000, 5040, 100003],
+    music: [3000],
+    book: [3030, 7000],
+  },
 };
 
 export const importedFiles: { imports: ImportRecord[] } = {

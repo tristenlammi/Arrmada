@@ -8,6 +8,7 @@ import { useOptionalSettings } from "../../lib/useSettings";
 import { describeGoal } from "../../lib/seedingApi";
 import { Field } from "../../ui/Field";
 import { Switch } from "../../ui/Switch";
+import { categoryChoice, categoryState, SearchCategories, type CategoryState } from "./SearchCategories";
 
 // The indexer forms, moved from the old Indexers page into the cards on Settings →
 // Connections: editing one (with its seed rules), testing settings before they are saved,
@@ -93,6 +94,9 @@ function EditForm({ idx, onSaved }: { idx: Indexer; onSaved: () => void }) {
   const [seedTime, setSeedTime] = useState(initHours % 24 === 0 && initHours > 0 ? initHours / 24 : initHours);
   const [seedUnit, setSeedUnit] = useState<"hours" | "days">(initHours % 24 === 0 && initHours > 0 ? "days" : "hours");
   const [enabled, setEnabled] = useState(idx.enabled);
+  // Torznab/Newznab only: the native trackers search their own categories.
+  const hasCategories = idx.kind === "torznab" || isNewznab;
+  const [cats, setCats] = useState<CategoryState>(() => categoryState(idx.search_categories));
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   // A saved key is only sent to the address it was saved for: a changed URL needs it again.
@@ -107,6 +111,8 @@ function EditForm({ idx, onSaved }: { idx: Indexer; onSaved: () => void }) {
     password: isTL ? password : undefined,
     api_key: apiKey, // blank = keep existing
     categories: idx.categories,
+    // Left out for the native trackers, which keep whatever is saved.
+    ...(hasCategories ? { search_categories: categoryChoice(cats) } : {}),
     media_types: idx.media_types, // scoping is edited via the pills; preserve it here
     priority,
     min_seeders: minSeeders,
@@ -136,7 +142,7 @@ function EditForm({ idx, onSaved }: { idx: Indexer; onSaved: () => void }) {
     <form onSubmit={submit} aria-label={`Edit ${idx.name}`} className="mt-3 rounded-lg p-3.5" style={{ background: "var(--panel-2)", border: "1px solid var(--line)" }}>
       {managed && (
         <p className="mb-3 mt-0 text-sm text-ink-dim">
-          Managed by Prowlarr: its name, URL and key come from Prowlarr. Change them in Prowlarr; it syncs hourly. Scope, seeding, minimum seeders, tie-break and on/off below stay yours.
+          Managed by Prowlarr: its name, URL and key come from Prowlarr. Change them in Prowlarr; it syncs hourly. Scope, search categories, seeding, minimum seeders, tie-break and on/off below stay yours.
         </p>
       )}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -182,6 +188,8 @@ function EditForm({ idx, onSaved }: { idx: Indexer; onSaved: () => void }) {
 
       {/* Nothing from Usenet seeds: there are no seed rules to set. */}
       {!isNewznab && <SeedingRules enabled={seedEnabled} mode={seedMode} ratio={seedRatio} time={seedTime} unit={seedUnit} onEnabled={setSeedEnabled} onMode={setSeedMode} onRatio={setSeedRatio} onTime={setSeedTime} onUnit={setSeedUnit} />}
+
+      {hasCategories && <SearchCategories idx={idx} state={cats} onChange={setCats} />}
 
       <label className="mt-3 flex items-center gap-2 text-base">
         <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />

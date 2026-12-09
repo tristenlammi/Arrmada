@@ -28,7 +28,7 @@ export function DownloadsSettings() {
           <Link to={LINKS.indexers} style={{ color: "var(--accent-text)" }}>Indexers →</Link>
         </div>
       </Section>
-      <Section id="search-categories" title="Search categories" subtitle="Which categories an indexer is searched in when it names none of its own (Prowlarr's synced indexers name none).">
+      <Section id="search-categories" title="Search categories" subtitle="Which categories an indexer on Automatic is searched in. Each indexer can also choose its own, per kind of search, in its editor under Settings → Connections.">
         <DefaultCategories />
       </Section>
       <NetworkSection />
@@ -41,15 +41,15 @@ export function DownloadsSettings() {
   );
 }
 
-// DefaultCategories switches the usual search categories for indexers that name none of
-// their own (Prowlarr's synced indexers), so a book search stops coming back with films.
-// Off asks every category, as before.
+// DefaultCategories switches Automatic search categories for every indexer left on it, so a
+// book search stops coming back with films. Off asks every category, as before. An
+// indexer's own choice (Choose or Every category in its editor) applies either way.
 function DefaultCategories() {
   const save = useSetting("indexer_default_categories");
   return (
     <AutoToggle
       label="Search the usual categories"
-      hint="Indexers without categories of their own are asked only for the kind of release being searched for — movies, TV, books, audiobooks or music — when they list that category. Turn off if an indexer files releases in odd categories."
+      hint="Indexers on Automatic are asked only for the kind of release being searched for — movies, TV, books, audiobooks or music: the standard category, its subcategories, and the indexer's own categories named for it (like “Movies-DE”). Turn off to ask every category on every indexer left on Automatic; to change just one indexer, choose its categories in its editor instead."
       save={save}
     />
   );
