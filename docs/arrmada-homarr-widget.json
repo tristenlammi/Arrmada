@@ -1,0 +1,71 @@
+{
+  "$schema": "homarr-custom-widget-v2",
+  "name": "Arrmada",
+  "description": "Library counts, wanted, requests, downloads, health, disk space and version from Arrmada's read-only dashboard widget. Counts only, never titles.",
+  "iconUrl": "https://raw.githubusercontent.com/tristenlammi/Arrmada/main/web/public/icon-192.png",
+  "sources": {
+    "default": {
+      "name": "Arrmada",
+      "baseUrl": "http://192.168.1.10:7878",
+      "auth": {
+        "type": "apiKeyHeader",
+        "name": "X-Api-Key"
+      }
+    }
+  },
+  "requests": {
+    "summary": {
+      "path": "/api/v1/widget/homepage",
+      "cacheSeconds": 15
+    }
+  },
+  "options": {
+    "showEpisodes": {
+      "label": "Show episodes",
+      "control": "switch",
+      "default": false
+    },
+    "showBooks": {
+      "label": "Show books",
+      "control": "switch",
+      "default": true
+    },
+    "showMusic": {
+      "label": "Show music",
+      "control": "switch",
+      "default": false,
+      "description": "Artists, albums and tracks. They stay 0 while Arrmada's Music module is off."
+    },
+    "showWanted": {
+      "label": "Show wanted, needs you and requests",
+      "control": "switch",
+      "default": true
+    },
+    "showQueue": {
+      "label": "Show the download queue",
+      "control": "switch",
+      "default": true
+    },
+    "showSpeeds": {
+      "label": "Show download and upload speed",
+      "control": "switch",
+      "default": true
+    },
+    "showHealth": {
+      "label": "Show health",
+      "control": "switch",
+      "default": true
+    },
+    "showDisk": {
+      "label": "Show free disk space",
+      "control": "switch",
+      "default": true
+    },
+    "showVersion": {
+      "label": "Show version and updates",
+      "control": "switch",
+      "default": true
+    }
+  },
+  "template": "<Stack gap=\"sm\" p=\"sm\" h=\"100%\" style={{ minWidth: 0, minHeight: 0 }}>\n  <Group justify=\"space-between\" wrap=\"nowrap\">\n    <Group gap=\"xs\" style={{ minWidth: 0 }}>\n      <Text fw={700}>Arrmada</Text>\n      {options.showVersion && data.summary?.version ? <Badge variant=\"light\" color=\"gray\">{data.summary.version}</Badge> : null}\n      {options.showVersion && data.summary?.update_available ? <Badge variant=\"filled\" color=\"orange\">{\"Update: \" + (data.summary.latest_version || \"available\")}</Badge> : null}\n      {options.showVersion && data.summary && !data.summary.update_available && data.summary.latest_version ? <Badge variant=\"light\" color=\"green\">Up to date</Badge> : null}\n    </Group>\n    <RefreshButton requestId=\"summary\" label=\"Refresh Arrmada\" size=\"xs\" />\n  </Group>\n  {status.summary?.loading && !data.summary && <Skeleton height={140} radius=\"md\" />}\n  {status.summary?.ok === false && <Alert color=\"red\" title=\"Can't read Arrmada\">{status.summary.status === 401 ? \"Arrmada refused the widget key. Make a new one in Arrmada (Settings → System → Dashboard widget) and enter it under Configure sources.\" : status.summary.status === 403 ? \"Arrmada only answers the widget on your home network. Use its LAN address or container name as the source URL.\" : status.summary.status === 429 ? \"Too many wrong keys from this address. Check the key under Configure sources, then wait a minute.\" : (status.summary.error || \"Check the source URL and key under Configure sources.\")}</Alert>}\n  {status.summary?.ok === true && !data.summary && <Alert color=\"gray\" title=\"No data\">Arrmada sent an empty answer. Refresh to try again.</Alert>}\n  {status.summary?.ok !== false && data.summary && <ScrollArea style={{ flex: 1, minHeight: 0 }}>{[data.summary].map(s => <Stack key=\"summary\" gap=\"sm\">\n    <SimpleGrid type=\"container\" cols={{ base: 2, \"360px\": 4 }} spacing=\"xs\">{[\n      { label: \"Movies\", value: s.movies, show: true },\n      { label: \"Shows\", value: s.shows, show: true },\n      { label: \"Episodes\", value: s.episodes, show: options.showEpisodes },\n      { label: \"Books\", value: s.books, show: options.showBooks },\n      { label: \"Artists\", value: s.artists, show: options.showMusic },\n      { label: \"Albums\", value: s.albums, show: options.showMusic },\n      { label: \"Tracks\", value: s.tracks, show: options.showMusic }\n    ].filter(item => item.show).map(item => <Paper key={item.label} withBorder radius=\"md\" p=\"xs\"><Text size=\"xs\" c=\"dimmed\">{item.label}</Text><Text fw={700} size=\"lg\">{item.value == null ? \"—\" : item.value.toLocaleString(\"en-US\")}</Text></Paper>)}</SimpleGrid>\n    {options.showWanted && <Group gap=\"xs\">\n      <Badge variant=\"light\" color={s.wanted?.total > 0 ? \"blue\" : \"gray\"}>{\"Wanted \" + (s.wanted?.total ?? \"—\")}</Badge>\n      <Badge variant=\"light\" color={s.needs_you > 0 ? \"orange\" : \"gray\"}>{\"Needs you \" + (s.needs_you ?? \"—\")}</Badge>\n      <Badge variant=\"light\" color={s.requests_pending > 0 ? \"violet\" : \"gray\"}>{\"Requests \" + (s.requests_pending ?? \"—\")}</Badge>\n    </Group>}\n    {options.showWanted && s.wanted?.total > 0 && <Text size=\"xs\" c=\"dimmed\">{[\n      { n: s.wanted.movies, one: \"movie\", many: \"movies\" },\n      { n: s.wanted.episodes, one: \"episode\", many: \"episodes\" },\n      { n: s.wanted.books, one: \"book\", many: \"books\" },\n      { n: s.wanted.albums, one: \"album\", many: \"albums\" }\n    ].filter(w => w.n > 0).map(w => w.n + \" \" + (w.n === 1 ? w.one : w.many)).join(\" · \")}</Text>}\n    {options.showQueue && s.queue?.ok === false && <Badge variant=\"filled\" color=\"red\">Download client unreachable</Badge>}\n    {options.showQueue && s.queue?.ok !== false && <Group gap=\"xs\">{[\n      { label: \"Downloading\", n: s.queue?.downloading, color: \"blue\", always: true },\n      { label: \"Seeding\", n: s.queue?.seeding, color: \"teal\", always: true },\n      { label: \"Stalled\", n: s.queue?.stalled, color: \"orange\", always: false },\n      { label: \"Paused\", n: s.queue?.paused, color: \"gray\", always: false },\n      { label: \"Errored\", n: s.queue?.errored, color: \"red\", always: false }\n    ].filter(q => q.always || q.n > 0).map(q => <Badge key={q.label} variant=\"light\" color={q.n > 0 ? q.color : \"gray\"}>{q.label + \" \" + (q.n ?? \"—\")}</Badge>)}</Group>}\n    {options.showQueue && options.showSpeeds && s.queue?.ok !== false && <Text size=\"sm\">{[\n      { arrow: \"↓\", v: s.queue?.down_speed ?? 0 },\n      { arrow: \"↑\", v: s.queue?.up_speed ?? 0 }\n    ].map(r => r.arrow + \" \" + (r.v >= 1099511627776 ? (r.v / 1099511627776).toFixed(1) + \" TiB\" : r.v >= 1073741824 ? (r.v / 1073741824).toFixed(1) + \" GiB\" : r.v >= 1048576 ? (r.v / 1048576).toFixed(1) + \" MiB\" : r.v >= 1024 ? (r.v / 1024).toFixed(0) + \" KiB\" : r.v + \" B\") + \"/s\").join(\"   \")}</Text>}\n    {options.showHealth && <Group gap=\"xs\"><Badge variant=\"light\" color={s.health?.status === \"error\" ? \"red\" : s.health?.status === \"warning\" ? \"yellow\" : \"green\"}>{s.health?.problems > 0 ? \"Health: \" + s.health.errors + (s.health.errors === 1 ? \" error, \" : \" errors, \") + s.health.warnings + (s.health.warnings === 1 ? \" warning\" : \" warnings\") : \"Health OK\"}</Badge></Group>}\n    {options.showDisk && s.disk?.ok === true && <Stack gap={4}>\n      <Group justify=\"space-between\" gap=\"xs\"><Text size=\"xs\" c=\"dimmed\">Fullest disk</Text><Text size=\"xs\">{(s.disk.lowest_free_bytes >= 1099511627776 ? (s.disk.lowest_free_bytes / 1099511627776).toFixed(1) + \" TiB\" : s.disk.lowest_free_bytes >= 1073741824 ? (s.disk.lowest_free_bytes / 1073741824).toFixed(1) + \" GiB\" : s.disk.lowest_free_bytes >= 1048576 ? (s.disk.lowest_free_bytes / 1048576).toFixed(1) + \" MiB\" : s.disk.lowest_free_bytes >= 1024 ? (s.disk.lowest_free_bytes / 1024).toFixed(0) + \" KiB\" : s.disk.lowest_free_bytes + \" B\") + \" free (\" + s.disk.lowest_free_pct + \"%)\"}</Text></Group>\n      <Progress value={Math.max(0, Math.min(100, 100 - s.disk.lowest_free_pct))} color={s.disk.lowest_free_pct < 10 ? \"red\" : s.disk.lowest_free_pct < 20 ? \"orange\" : \"blue\"} size=\"sm\" aria-label=\"Space used on the fullest disk\" />\n      <Text size=\"xs\" c=\"dimmed\">{\"All disks: \" + (s.disk.free_bytes >= 1099511627776 ? (s.disk.free_bytes / 1099511627776).toFixed(1) + \" TiB\" : s.disk.free_bytes >= 1073741824 ? (s.disk.free_bytes / 1073741824).toFixed(1) + \" GiB\" : s.disk.free_bytes >= 1048576 ? (s.disk.free_bytes / 1048576).toFixed(1) + \" MiB\" : s.disk.free_bytes >= 1024 ? (s.disk.free_bytes / 1024).toFixed(0) + \" KiB\" : s.disk.free_bytes + \" B\") + \" free of \" + (s.disk.total_bytes >= 1099511627776 ? (s.disk.total_bytes / 1099511627776).toFixed(1) + \" TiB\" : s.disk.total_bytes >= 1073741824 ? (s.disk.total_bytes / 1073741824).toFixed(1) + \" GiB\" : s.disk.total_bytes >= 1048576 ? (s.disk.total_bytes / 1048576).toFixed(1) + \" MiB\" : s.disk.total_bytes >= 1024 ? (s.disk.total_bytes / 1024).toFixed(0) + \" KiB\" : s.disk.total_bytes + \" B\")}</Text>\n    </Stack>}\n    {options.showDisk && s.disk?.ok !== true && <Text size=\"xs\" c=\"dimmed\">Disk space not read yet</Text>}\n  </Stack>)}</ScrollArea>}\n</Stack>"
+}
