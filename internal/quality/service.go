@@ -243,7 +243,7 @@ func (s *Service) UpgradeCandidate(ctx context.Context, ref string, current Curr
 
 // UpgradePick is UpgradeCandidate with the key that decided it, so an upgrade grab records
 // what kind of gain it was: the improvement the profile's trigger accepted (resolution,
-// preferences, custom, source, proper), KeyAvoid for leaving a low-quality group's file
+// preferences, custom, source, proper, or language under the language trigger), KeyAvoid for leaving a low-quality group's file
 // (under v2 also a file the profile no longer accepts), KeySize for a gain only the size
 // lean scores (classic ranking only), or KeyBitrate for the bitrate step.
 func (s *Service) UpgradePick(ctx context.Context, ref string, current CurrentFile, cands []Candidate) (Candidate, RankKey, bool) {
@@ -296,7 +296,9 @@ func (s *Service) UpgradePick(ctx context.Context, ref string, current CurrentFi
 		// place it is exactly the bug this shares its logic to prevent. It also brings the
 		// margin floors and codec normalization to the grab side, which compared raw
 		// bitrates and so over-valued a bloated older-codec encode.
-		if bar.noWorse(ev) && s.IsBitrateUpgrade(ctx, ref,
+		// Under the language trigger a heavier encode never costs a language (#125): the
+		// next sweep would take the language back, round and round.
+		if bar.noWorse(ev) && !bar.languageLoss(sp.UpgradeTrigger, ev) && s.IsBitrateUpgrade(ctx, ref,
 			Encode{SizeGB: sizeOver(ev.Candidate, runtimeMin), Codec: ev.Candidate.Release.Codec},
 			bar.encode, runtimeMin) {
 			return ev.Candidate, KeyBitrate, true
@@ -425,6 +427,27 @@ func (s *Service) IntoAvoidedLanguage(ctx context.Context, ref, candRelease stri
 	}
 	bar := current.upgradeBar(p, e)
 	return bar.namesAvoided(candRelease) && !(bar.langAvoided && bar.recordedAvoided())
+}
+
+// LosesLanguage reports an arriving release that meets the profile's Audio language rules
+// worse than the file (upgradeBar.losesLanguage) under a profile whose "Replace for" is
+// language (#125). The sweep never takes such a release over the file, for any gain or the
+// bitrate step, so an import gate's own equal-resolution accepts that read no language (the
+// bitrate margin) refuse it too. Always false under every other trigger.
+func (s *Service) LosesLanguage(ctx context.Context, ref, candRelease string, candSizeGB float64, current CurrentFile) bool {
+	if strings.TrimSpace(candRelease) == "" || strings.TrimSpace(current.Release) == "" {
+		return false
+	}
+	sp, err := s.GetStored(ctx, ref)
+	if err != nil || NormalizeTrigger(sp.UpgradeTrigger) != TriggerLanguage {
+		return false
+	}
+	p, e := s.Resolve(ctx, ref)
+	if !p.hasLanguageRules() {
+		return false
+	}
+	bar := current.upgradeBar(p, e)
+	return bar.losesLanguage(e.Evaluate(p, current.arriving(candRelease, candSizeGB)))
 }
 
 // arriving is a downloaded release as the import gates score it against this file.

@@ -18,6 +18,7 @@ const (
 	KeyCustom      RankKey = "custom"      // custom formats, keywords and the other built-in formats
 	KeySource      RankKey = "source"      // a better source (WEB → BluRay → Remux)
 	KeyProper      RankKey = "proper"      // a PROPER or REPACK
+	KeyLanguage    RankKey = "language"    // audio languages the profile asks for (TriggerLanguage)
 	KeyGroup       RankKey = "group"       // the release group
 	KeyBitrate     RankKey = "bitrate"     // a heavier encode
 	KeyHealth      RankKey = "health"      // seeders
@@ -30,12 +31,13 @@ const (
 	TriggerSource     = "source"     // resolution, preferences, custom formats or a better source
 	TriggerFormat     = "format"     // resolution, preferences or custom formats
 	TriggerResolution = "resolution" // resolution only
+	TriggerLanguage   = "language"   // audio language only (upgradeBar.languageGain)
 )
 
 // ValidTrigger reports whether t is a trigger a profile may be saved with ("" is TriggerAny).
 func ValidTrigger(t string) bool {
 	switch t {
-	case "", TriggerAny, TriggerSource, TriggerFormat, TriggerResolution:
+	case "", TriggerAny, TriggerSource, TriggerFormat, TriggerResolution, TriggerLanguage:
 		return true
 	}
 	return false
@@ -79,6 +81,8 @@ func improvementKey(cand, cur Evaluation) RankKey {
 // behaved before triggers existed. Leaving a file the profile avoids (KeyAvoid: a
 // low-quality group's encode) counts under every trigger: the profile already said it
 // doesn't want that file, so a clean copy that gives nothing up is always worth having.
+// TriggerLanguage takes only KeyLanguage, which no score names: upgradeBar.languageGain
+// decides it, apart from the score (current.go).
 func triggerAllows(trigger string, k RankKey) bool {
 	if k == KeyAvoid {
 		return true
@@ -90,6 +94,8 @@ func triggerAllows(trigger string, k RankKey) bool {
 		return k == KeyResolution || k == KeyPreferences || k == KeyCustom
 	case TriggerResolution:
 		return k == KeyResolution
+	case TriggerLanguage:
+		return k == KeyLanguage
 	}
 	return true
 }

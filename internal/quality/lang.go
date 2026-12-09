@@ -238,6 +238,7 @@ type langVerdict struct {
 	// a MULTi or Dual naming none of them. Refused like missing, with its own reason.
 	unnamed []string
 	prefs   []string // the preferred or required languages it has
+	musts   []string // the required ones among prefs
 	// unknown are the Must and Prefer languages it may or may not carry: an open set that
 	// doesn't name them (MULTi alone, an untagged track), or every rule when nothing can be
 	// told. Neither refused nor credited. A Must is only here when it isn't unnamed.
@@ -273,6 +274,9 @@ func judgeLangs(rules map[string]string, s langSet, mr mustReading) langVerdict 
 		case st != PrefMust && st != PrefWant:
 		case has:
 			v.prefs = append(v.prefs, code)
+			if st == PrefMust {
+				v.musts = append(v.musts, code)
+			}
 			if st == PrefWant {
 				v.wanted++
 			}

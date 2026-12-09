@@ -73,6 +73,10 @@ type upgradeBar struct {
 	// fits is whether the profile would still grab the file as it is (ev's eligibility
 	// before describe).
 	fits bool
+	// lev is the file scored for the language trigger (languageGain): ev when the profile
+	// still accepts the file, else the file with the profile's gates lifted (describe), so a
+	// file missing a Must language still has its languages and quality keys to compare.
+	lev Evaluation
 	// origEv is the converted file's original, scored like ev; nil when never converted.
 	// Under v2 an upgrade must rank above it as well as above the file.
 	origEv *Evaluation
@@ -120,6 +124,12 @@ func (p Profile) avoidsALanguage() bool {
 	return false
 }
 
+// hasLanguageRules reports a profile with an Audio language row: the only profiles the
+// language trigger (languageGain) can tell two releases apart for.
+func (p Profile) hasLanguageRules() bool {
+	return !p.NoUnwanted && len(p.Languages) > 0
+}
+
 // namesAvoided is nameLangAvoided under this file's profile and title.
 func (b upgradeBar) namesAvoided(name string) bool {
 	return nameLangAvoided(b.langRules, name, b.titleLang)
@@ -138,6 +148,18 @@ func (b upgradeBar) recordedAvoided() bool {
 // score under classic ranking (qualityGain, gainKey), the ordered keys under v2 (v2Gain).
 func (b upgradeBar) gain(trigger string, cand Evaluation) (RankKey, bool) {
 	cand = b.creditable(cand)
+	if NormalizeTrigger(trigger) == TriggerLanguage {
+		if b.languageGain(cand) {
+			return KeyLanguage, true
+		}
+		// The gains every trigger takes (a same-group PROPER, leaving a low-quality group's
+		// file) still count, but never at the cost of a language: a "language" profile
+		// never steps down on the one thing it upgrades for, so nothing it takes can be
+		// undone by a language gain on the next sweep.
+		if b.losesLanguage(cand) {
+			return "", false
+		}
+	}
 	if b.mode == RankingV2 {
 		return b.v2Gain(trigger, cand)
 	}
@@ -145,6 +167,94 @@ func (b upgradeBar) gain(trigger string, cand Evaluation) (RankKey, bool) {
 		return b.gainKey(cand), true
 	}
 	return "", false
+}
+
+// langStanding is how well an evaluation meets the profile's Audio language rules, in the
+// order the language trigger reads them (#125): out of the avoided tier first (some
+// language it carries isn't avoided — neutral beats Avoid), then how many required
+// languages it is known to carry, then how many preferred ones (Must > Prefer). A
+// language is only counted when it is known to be there.
+type langStanding struct {
+	unavoided   bool
+	musts, pref int
+}
+
+// better reports whether s meets the rules better than o.
+func (s langStanding) better(o langStanding) bool {
+	if s.unavoided != o.unavoided {
+		return s.unavoided
+	}
+	if s.musts != o.musts {
+		return s.musts > o.musts
+	}
+	return s.pref > o.pref
+}
+
+// standing is ev's langStanding against this file: a language the file may already carry
+// (b.lev.langUnknown — its audio unread, an untagged track) is counted for neither side,
+// as creditable does, so a language rule never re-downloads a file whose audio nobody has
+// read, and a release that only might carry a language (a MULTi not naming it) is never a
+// language upgrade.
+func (b upgradeBar) standing(ev Evaluation) langStanding {
+	st := langStanding{unavoided: !ev.langAvoided}
+	for _, code := range ev.langPrefCodes {
+		if containsStr(b.lev.langUnknown, code) {
+			continue
+		}
+		if containsStr(ev.langMustCodes, code) {
+			st.musts++
+		} else {
+			st.pref++
+		}
+	}
+	return st
+}
+
+// languageGain is the language trigger's own gain (TriggerLanguage, #125): cand is a
+// release the profile would grab (and, as the callers check, nothing it avoids where the
+// file isn't: intoAvoid) that meets the profile's Audio
+// language rules better than the file (langStanding) — at the same resolution, source and
+// formats, or better — and gives up nothing else: no lower resolution, no fewer of the
+// target's preferred formats (codec, HDR, audio), no lower custom-format score and no
+// lower source than the file. The same rule in both rankings, so a language upgrade means
+// one thing whichever ranks the grabs. Size and bitrate don't enter into it: a release
+// with the language is taken whatever its size, as any other quality gain is.
+//
+// It can't loop: each upgrade strictly raises the file's standing, which never goes back
+// down under this trigger (losesLanguage), and the escape below the file's resolution
+// (langEscape) is one-shot.
+func (b upgradeBar) languageGain(cand Evaluation) bool {
+	if !cand.Eligible || !cand.Candidate.alive() {
+		return false
+	}
+	cur := b.lev
+	if !b.standing(cand).better(b.standing(cur)) {
+		return false
+	}
+	return qualityNoWorse(cand, cur)
+}
+
+// losesLanguage reports a candidate that meets the profile's Audio language rules worse
+// than the file (langStanding): under the language trigger never a replacement, for any
+// reason (gain, the bitrate step).
+func (b upgradeBar) losesLanguage(cand Evaluation) bool {
+	return b.standing(b.lev).better(b.standing(cand))
+}
+
+// languageLoss is losesLanguage under the language trigger only: every other trigger
+// judges a release's languages as it always has.
+func (b upgradeBar) languageLoss(trigger string, cand Evaluation) bool {
+	return NormalizeTrigger(trigger) == TriggerLanguage && b.losesLanguage(cand)
+}
+
+// qualityNoWorse reports whether a ranks no lower than b on the quality keys other than
+// the languages: resolution, the target's preferred formats, custom formats and source.
+// Read from the rank keys (fillRankKeys), which both rankings fill.
+func qualityNoWorse(a, b Evaluation) bool {
+	return resRank[a.Candidate.Release.Resolution] >= resRank[b.Candidate.Release.Resolution] &&
+		a.PrefCount-a.langPrefs >= b.PrefCount-b.langPrefs &&
+		a.CustomScore >= b.CustomScore &&
+		a.SourceTier >= b.SourceTier
 }
 
 // creditable takes back the language credit cand earns for a language the file may already
@@ -199,7 +309,7 @@ func (b upgradeBar) intoAvoid(cand Evaluation) bool {
 // would grab, alive, out of the avoided tier altogether, whose name states a language the
 // profile wants or requires that the file lacks (statesWanted). The gain is named like
 // escapeKey names a language escape, preferences, so a "resolution only" trigger never
-// takes it.
+// takes it; the "language" trigger (#125) does — it is exactly the gain that trigger is for.
 //
 // Why both readings of the file: a release the escape places names a wanted language, so
 // its recorded name never reads as avoided again, whatever its probe finds — the escape
@@ -221,6 +331,9 @@ func (b upgradeBar) langEscape(trigger string, cand Evaluation) bool {
 	}
 	if !b.statesWanted(cand) {
 		return false
+	}
+	if NormalizeTrigger(trigger) == TriggerLanguage {
+		return true
 	}
 	if b.mode == RankingV2 {
 		return v2TriggerAllows(trigger, KeyPreferences)
@@ -312,7 +425,7 @@ func (c CurrentFile) upgradeBar(p Profile, e *Engine) upgradeBar {
 		total: cur.Total, avoided: cur.Avoided, resRank: resRank[curCand.Release.Resolution],
 		encode:  Encode{SizeGB: c.SizeGB, Codec: curCand.Release.Codec},
 		current: c.Release, curCodec: curCand.Release.Codec, ev: cur,
-		mode: NormalizeRanking(e.Ranking), fits: cur.Eligible,
+		mode: NormalizeRanking(e.Ranking), fits: cur.Eligible, lev: cur,
 	}
 	// The language escape's readings (#137), only for a profile that avoids a language:
 	// without an Avoid nothing is ever all-avoided, so every other profile does exactly
@@ -324,7 +437,7 @@ func (c CurrentFile) upgradeBar(p Profile, e *Engine) upgradeBar {
 		b.nameAvoided = b.namesAvoided(c.Release)
 		b.langAvoided = cur.langAvoided
 	}
-	if !cur.Eligible && (escapable || b.mode == RankingV2) {
+	if !cur.Eligible && (escapable || b.mode == RankingV2 || p.hasLanguageRules()) {
 		// Evaluate stops at the first gate a file fails (a missing Must language, a
 		// resolution no longer allowed), before the language avoid is read.
 		d := e.describe(p, curCand)
@@ -334,6 +447,7 @@ func (c CurrentFile) upgradeBar(p Profile, e *Engine) upgradeBar {
 		if b.mode == RankingV2 {
 			b.ev = d
 		}
+		b.lev = d
 	}
 	if orig := strings.TrimSpace(c.OrigRelease); orig != "" && !strings.EqualFold(orig, strings.TrimSpace(c.Release)) {
 		size := c.OrigSizeGB
