@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -35,13 +36,19 @@ type Person struct {
 }
 
 const (
-	personTTL        = 24 * time.Hour
-	personMinVotes   = 10  // a low floor: a real but small film is still their work
-	personMaxCredits = 200 // a prolific character actor's whole list is plenty
+	personTTL = 24 * time.Hour
+	// personMaxCredits only bounds a pathological answer (a cameo machine with thousands of
+	// rows). It is far above any real filmography, so no real credit is hidden by it; the
+	// page itself shows a first screenful and the rest behind "Show all".
+	personMaxCredits = 2000
+	// personCacheKey is versioned: v1 answers were trimmed by a vote floor and a 200 cap
+	// (#142), so they must not be served once this ships.
+	personCacheKey = "tmdb:person:v2:"
 )
 
-// personCrewJobs are the crew credits a filmography lists: what they directed or created.
-var personCrewJobs = map[string]bool{"Director": true, "Creator": true}
+// personCrewJobs are the crew credits a filmography lists: what they directed, created or
+// wrote. Producing and the technical jobs are not their filmography.
+var personCrewJobs = map[string]bool{"Director": true, "Creator": true, "Writer": true, "Screenplay": true}
 
 // Person fetches a person with their combined movie and TV credits. Kept for a day (stale
 // served while it refreshes). An adult person is ErrNotFound.
@@ -49,7 +56,7 @@ func (t *TMDB) Person(ctx context.Context, id int) (*Person, error) {
 	if id <= 0 {
 		return nil, ErrNotFound
 	}
-	p, err := swr(ctx, t.disk, "tmdb:person:v1:"+strconv.Itoa(id), personTTL, func(ctx context.Context) (*Person, error) {
+	p, err := swr(ctx, t.disk, personCacheKey+strconv.Itoa(id), personTTL, func(ctx context.Context) (*Person, error) {
 		q := url.Values{}
 		q.Set("append_to_response", "combined_credits,external_ids")
 		body, err := t.get(ctx, "/person/"+strconv.Itoa(id), q)
@@ -67,8 +74,42 @@ func (t *TMDB) Person(ctx context.Context, id int) (*Person, error) {
 	return p, nil
 }
 
-// parsePerson maps TMDB's /person answer: credits (cast, plus directing and creating)
-// through toItem with a low vote floor, one card per title, most popular first.
+// talkNewsGenres are TMDB's Talk and News TV genres. A person's guest spot on a talk show
+// or a news broadcast is an appearance, not their work, so it's left off the filmography;
+// hosting one, or playing a part in one, is kept. Soaps are acting work and always kept.
+var talkNewsGenres = map[int]bool{10767: true, 10763: true}
+
+// isSelfAppearance reports a cast row on a talk or news show where they appear as
+// themselves (TMDB's "Self", "Himself", "Self - Guest", ...) rather than as its host.
+func isSelfAppearance(genreIDs []int, character string) bool {
+	talkNews := false
+	for _, g := range genreIDs {
+		talkNews = talkNews || talkNewsGenres[g]
+	}
+	if !talkNews {
+		return false
+	}
+	c := strings.ToLower(strings.TrimSpace(character))
+	if strings.Contains(c, "host") || strings.Contains(c, "presenter") || strings.Contains(c, "anchor") {
+		return false
+	}
+	if c == "" {
+		return true
+	}
+	for _, p := range []string{"self", "himself", "herself", "themselves", "themself", "guest"} {
+		if strings.HasPrefix(c, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// parsePerson maps TMDB's /person answer: every cast credit plus what they directed,
+// created or wrote, one card per title, most popular first (the page's "Known for"; the
+// filmography sorts by date itself). Unlike browse rows there is no vote floor: a small
+// regional film with three votes is still their work (#142), and a posterless credit gets
+// the card's placeholder. Still dropped: adult rows and adult titles (toItem's always-on
+// filter), untitled rows, and guest spots on talk and news shows.
 func parsePerson(body []byte, genres map[int]string) (*Person, error) {
 	var raw struct {
 		ID                 int    `json:"id"`
@@ -80,7 +121,10 @@ func parsePerson(body []byte, genres map[int]string) (*Person, error) {
 		KnownForDepartment string `json:"known_for_department"`
 		Adult              bool   `json:"adult"`
 		CombinedCredits    struct {
-			Cast []tmdbDiscoverItem `json:"cast"`
+			Cast []struct {
+				tmdbDiscoverItem
+				Character string `json:"character"`
+			} `json:"cast"`
 			Crew []struct {
 				tmdbDiscoverItem
 				Job string `json:"job"`
@@ -100,34 +144,45 @@ func parsePerson(body []byte, genres map[int]string) (*Person, error) {
 	if raw.Adult {
 		return p, nil // nothing else is kept for an adult person
 	}
-	rows := append([]tmdbDiscoverItem(nil), raw.CombinedCredits.Cast...)
+	var rows []tmdbDiscoverItem
+	for _, c := range raw.CombinedCredits.Cast {
+		if !isSelfAppearance(c.GenreIDs, c.Character) {
+			rows = append(rows, c.tmdbDiscoverItem)
+		}
+	}
 	for _, c := range raw.CombinedCredits.Crew {
 		if personCrewJobs[c.Job] {
 			rows = append(rows, c.tmdbDiscoverItem)
 		}
 	}
 	type ranked struct {
-		item DiscoverItem
-		pop  float64
+		item  DiscoverItem
+		pop   float64
+		votes int
 	}
 	seen := map[string]int{}
 	var list []ranked
 	for _, r := range rows {
-		// Talk-show and news appearances are dropped (dropNoise): they aren't their work.
-		di, ok := r.toItem("", personMinVotes, true)
+		di, ok := r.card("", false)
 		if !ok {
 			continue
 		}
 		k := di.MediaType + ":" + strconv.Itoa(di.TMDBID)
 		if i, dup := seen[k]; dup {
 			list[i].pop = max(list[i].pop, r.Popularity)
+			list[i].votes = max(list[i].votes, r.VoteCount)
 			continue
 		}
 		di.Genres = genreLabels(r.GenreIDs, genres)
 		seen[k] = len(list)
-		list = append(list, ranked{item: di, pop: r.Popularity})
+		list = append(list, ranked{item: di, pop: r.Popularity, votes: r.VoteCount})
 	}
-	sort.SliceStable(list, func(i, j int) bool { return list[i].pop > list[j].pop })
+	sort.SliceStable(list, func(i, j int) bool {
+		if list[i].pop != list[j].pop {
+			return list[i].pop > list[j].pop
+		}
+		return list[i].votes > list[j].votes
+	})
 	for _, r := range list {
 		if len(p.Credits) >= personMaxCredits {
 			break
