@@ -29,7 +29,7 @@ func TestLibraryFitIgnoresExtraVersions(t *testing.T) {
 	ctx := context.Background()
 	dir := t.TempDir()
 	mv := movies.NewService(db, nil, nil, dir, "", nil, log)
-	cv := convert.NewService(db, mv, nil, settings.NewService(db), filepath.Join(dir, "no-ffmpeg"), filepath.Join(dir, "no-ffprobe"),
+	cv := convert.NewService(db, mv, nil, nil, settings.NewService(db), filepath.Join(dir, "no-ffmpeg"), filepath.Join(dir, "no-ffprobe"),
 		filepath.Join(dir, "scratch"), filepath.Join(dir, "recycle"), log)
 	a := &api{deps: Deps{Store: st, Log: log, Movies: mv, Quality: quality.NewService(db), Convert: cv}}
 

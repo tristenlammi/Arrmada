@@ -30,7 +30,7 @@ func audioAPI(t *testing.T) (*api, context.Context) {
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	dir := t.TempDir()
 	mv := movies.NewService(db, nil, nil, dir, "", nil, log)
-	cv := convert.NewService(db, mv, nil, settings.NewService(db), filepath.Join(dir, "no-ffmpeg"), filepath.Join(dir, "no-ffprobe"),
+	cv := convert.NewService(db, mv, nil, nil, settings.NewService(db), filepath.Join(dir, "no-ffmpeg"), filepath.Join(dir, "no-ffprobe"),
 		filepath.Join(dir, "scratch"), filepath.Join(dir, "recycle"), log)
 	return &api{deps: Deps{Store: st, Log: log, Movies: mv, Quality: quality.NewService(db), Convert: cv}}, context.Background()
 }
