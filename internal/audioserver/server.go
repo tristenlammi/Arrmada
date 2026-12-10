@@ -260,6 +260,19 @@ func (s *Server) withCommon(next http.Handler) http.Handler {
 			}
 		}()
 		h := w.Header()
+		// Security headers (mirror httpapi.securityHeaders, safe for audiobookshelf clients).
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "SAMEORIGIN")
+		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		h.Set("Cross-Origin-Opener-Policy", "same-origin-allow-popups")
+		h.Set("Permissions-Policy", "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()")
+		h.Set("Cross-Origin-Resource-Policy", "same-origin")
+		h.Set("Cross-Origin-Embedder-Policy", "require-corp")
+		// HSTS only when the client actually reached us over HTTPS (or via a TLS-terminating proxy).
+		if requestIsHTTPS(r) {
+			h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		}
+		// CORS for web clients (Audiobookshelf web player, etc.).
 		h.Set("Access-Control-Allow-Origin", "*")
 		h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, x-refresh-token, x-return-tokens, Range")
 		h.Set("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
@@ -272,6 +285,20 @@ func (s *Server) withCommon(next http.Handler) http.Handler {
 		next.ServeHTTP(sw, r)
 		s.logRequest(r, sw.status, sw.bytes)
 	})
+}
+
+// requestIsHTTPS reports whether the ORIGINAL client request used HTTPS.
+func requestIsHTTPS(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	if p := r.Header.Get("X-Forwarded-Proto"); p != "" {
+		return strings.EqualFold(strings.TrimSpace(strings.Split(p, ",")[0]), "https")
+	}
+	if f := r.Header.Get("Forwarded"); strings.Contains(strings.ToLower(f), "proto=https") {
+		return true
+	}
+	return false
 }
 
 // requireAuth checks the bearer token (header, or ?token= for players that can't set
