@@ -196,14 +196,14 @@ export function ReleaseSearchModal({
             {resAvailable.length > 1 && (
               <FilterGroup label="Resolution">
                 {resAvailable.map((r) => (
-                  <Chip key={r} active={resFilter.has(r)} onClick={() => toggle(setResFilter, r)}>{r}</Chip>
+                  <Chip key={r} active={resFilter.has(r)} onClick={() => toggle(setResFilter, r)} ariaLabel={`Filter by ${r} resolution`}>{r}</Chip>
                 ))}
               </FilterGroup>
             )}
             {featAvailable.length > 0 && (
               <FilterGroup label="Must have">
                 {featAvailable.map((f) => (
-                  <Chip key={f.key} active={featFilter.has(f.key)} onClick={() => toggle(setFeatFilter, f.key)}>{f.label}</Chip>
+                  <Chip key={f.key} active={featFilter.has(f.key)} onClick={() => toggle(setFeatFilter, f.key)} ariaLabel={`Filter by ${f.label}`}>{f.label}</Chip>
                 ))}
               </FilterGroup>
             )}
@@ -258,9 +258,11 @@ function FilterGroup({ label, children }: { label: string; children: React.React
   );
 }
 
-function Chip({ active, onClick, children }: { active: boolean; onClick: () => void; children: React.ReactNode }) {
+function Chip({ active, onClick, children, ariaLabel }: { active: boolean; onClick: () => void; children: React.ReactNode; ariaLabel?: string }) {
   return (
     <button
+      aria-pressed={active}
+      aria-label={ariaLabel}
       onClick={onClick}
       className="rounded-full px-2.5 py-1 text-xs font-semibold transition-colors"
       style={{

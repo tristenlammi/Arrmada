@@ -407,9 +407,9 @@ function Saves({ bytes, of, faint, measured }: { bytes: number; of: number; fain
   );
 }
 
-function Pill({ active, onClick, children }: { active: boolean; onClick: () => void; children: ReactNode }) {
+function Pill({ active, onClick, children, ariaLabel }: { active: boolean; onClick: () => void; children: ReactNode; ariaLabel?: string }) {
   return (
-    <button type="button" onClick={onClick} className="rounded-full px-2.5 py-1 text-xs font-semibold transition-colors"
+    <button type="button" aria-pressed={active} aria-label={ariaLabel} onClick={onClick} className="rounded-full px-2.5 py-1 text-xs font-semibold transition-colors"
       style={{ border: `1px solid ${active ? "var(--accent)" : "var(--line)"}`, background: active ? "var(--accent-soft)" : "transparent", color: active ? "var(--accent-text)" : "var(--ink-dim)" }}>
       {children}
     </button>
@@ -662,7 +662,7 @@ function Library({ flash, onRequested, onRescan, onCompare, running, reload, ori
           )}
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="mr-0.5 font-mono text-2xs uppercase text-ink-faint">Codec</span>
-            {codecs.map(([cc, n]) => <Pill key={cc} active={codecF.has(cc)} onClick={() => toggleCodec(cc)}>{cc} <span className="opacity-60">{n}</span></Pill>)}
+            {codecs.map(([cc, n]) => <Pill key={cc} active={codecF.has(cc)} onClick={() => toggleCodec(cc)} ariaLabel={`Toggle ${cc} codec filter`}>{cc} <span className="opacity-60">{n}</span></Pill>)}
             {codecF.size > 0 && <button onClick={() => setCodecF(new Set())} className="ml-1 text-xs text-ink-faint underline hover:text-[var(--ink)]">clear</button>}
           </div>
           <p className="text-xs text-ink-faint">“Saves” is a deliberately cautious estimate from each file's own bitrate until a file has been test-encoded — then it's the <b>measured</b> number. <b>Compare</b> measures one now, and lets you watch the clips.</p>

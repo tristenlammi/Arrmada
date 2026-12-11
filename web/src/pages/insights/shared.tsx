@@ -152,9 +152,9 @@ export function FilterGroup({ label, children }: { label: string; children: Reac
   );
 }
 
-export function Chip({ active, onClick, children }: { active: boolean; onClick: () => void; children: ReactNode }) {
+export function Chip({ active, onClick, children, ariaLabel }: { active: boolean; onClick: () => void; children: ReactNode; ariaLabel?: string }) {
   return (
-    <button type="button" aria-pressed={active} onClick={onClick} className="rounded-full px-2.5 py-1 text-xs font-semibold transition-colors" style={{ border: `1px solid ${active ? "var(--accent)" : "var(--line)"}`, background: active ? "var(--accent-soft)" : "var(--panel-2)", color: active ? "var(--accent-text)" : "var(--ink-dim)" }}>
+    <button type="button" aria-pressed={active} aria-label={ariaLabel} onClick={onClick} className="rounded-full px-2.5 py-1 text-xs font-semibold transition-colors" style={{ border: `1px solid ${active ? "var(--accent)" : "var(--line)"}`, background: active ? "var(--accent-soft)" : "var(--panel-2)", color: active ? "var(--accent-text)" : "var(--ink-dim)" }}>
       {children}
     </button>
   );
