@@ -325,8 +325,8 @@ function HomeExtras({ live, server }: { live: boolean; server?: InsightsServer }
         <div className="mb-2.5 flex items-center justify-between">
           <h3 className="text-md font-bold">Watch statistics <span className="font-normal text-ink-faint">· last 30 days</span></h3>
           <div className="flex gap-1">
-            <Chip active={metric === "plays"} onClick={() => setMetric("plays")}>Plays</Chip>
-            <Chip active={metric === "duration"} onClick={() => setMetric("duration")}>Duration</Chip>
+            <Chip active={metric === "plays"} onClick={() => setMetric("plays")} ariaLabel="Switch to plays metric">Plays</Chip>
+            <Chip active={metric === "duration"} onClick={() => setMetric("duration")} ariaLabel="Switch to duration metric">Duration</Chip>
           </div>
         </div>
         {!hasStats ? (
@@ -605,10 +605,10 @@ function GraphsView({ connected, server }: { connected: boolean; server?: Insigh
     <div className="flex flex-col gap-4">
       {!connected && !nothing && <ImportedNotice />}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <FilterGroup label="Window">{WINDOWS.map((w) => <Chip key={w} active={win === w} onClick={() => setWin(String(w))}>{w}d</Chip>)}</FilterGroup>
+        <FilterGroup label="Window">{WINDOWS.map((w) => <Chip key={w} active={win === w} onClick={() => setWin(String(w))} ariaLabel={`Show last ${w} days`}>{w}d</Chip>)}</FilterGroup>
         <FilterGroup label="Show">
-          <Chip active={!hours} onClick={() => setMetric("plays")}>Plays</Chip>
-          <Chip active={hours} onClick={() => setMetric("duration")}>Hours</Chip>
+          <Chip active={!hours} onClick={() => setMetric("plays")} ariaLabel="Switch to plays metric">Plays</Chip>
+          <Chip active={hours} onClick={() => setMetric("duration")} ariaLabel="Switch to duration metric">Hours</Chip>
         </FilterGroup>
       </div>
 
@@ -666,7 +666,7 @@ function ReliabilityView({ connected, server, jellyfin }: { connected: boolean; 
   useEffect(() => { insightsApi.insightsReliability(win, server).then(setR).catch(() => setR(null)); }, [win, server]);
   if (!r) return <div className="rounded-xl p-10 text-center text-base text-ink-dim" style={{ border: "1px solid var(--line)" }}>Loading reliability…</div>;
 
-  const chips = <div className="flex gap-1">{[7, 30, 90].map((w) => <Chip key={w} active={win === w} onClick={() => setWin(w)}>{w}d</Chip>)}</div>;
+  const chips = <div className="flex gap-1">{[7, 30, 90].map((w) => <Chip key={w} active={win === w} onClick={() => setWin(w)} ariaLabel={`Show last ${w} days`}>{w}d</Chip>)}</div>;
   // Jellyfin reports no buffering: its plays are left out, and the tab says so.
   const jfNote = (jellyfin || (r.jellyfin_plays ?? 0) > 0) && <JellyfinNoBuffering plays={r.jellyfin_plays} />;
   if (server === "jellyfin") {
