@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -407,9 +406,9 @@ func releasesForBookWith(match func(string) (books.Book, bool), b books.Book, re
 	return out
 }
 
-// reSeriesPosition splits a book tracker's series credit into its name and number.
-// MyAnonaMouse renders one as "Coven of Bones #1"; a book in several series comes back
-// comma-joined, and the first is the one that names it.
+// reSeriesPosition splits an indexer's series credit into its name and number, written
+// as "Coven of Bones #1"; a book in several series comes back comma-joined, and the first
+// is the one that names it.
 var reSeriesPosition = regexp.MustCompile(`^(.*?)\s*#\s*([0-9]+(?:\.[0-9]+)?)\s*$`)
 
 // parseBookSeries pulls the series name and position out of an indexer's series credit.
@@ -619,13 +618,9 @@ func (c *Coordinator) BookSeriesFor(ctx context.Context, bookID int64) (BookSeri
 
 // bookQuery builds the indexer query: author + title, with no edition word.
 //
-// It used to append "audiobook" for audio searches, on the reasoning that ebook releases
-// dominate a bare title search. That works on a general tracker, whose release NAMES carry
-// the word. On a dedicated book tracker it is fatal: MyAnonaMouse matches all query words
-// against title/author/narrator/series, none of which contain "audiobook", so every audio
-// search returned zero. The edition now travels as SearchQuery.BookEdition and each
-// searcher applies it the way its own API expects — a category on MAM, a query word on
-// the general trackers.
+// The edition isn't part of the text: it travels as SearchQuery.BookEdition and each
+// searcher applies it the way its own API expects (a query word on a general tracker,
+// whose release NAMES carry "audiobook").
 func bookQuery(b books.Book) string {
 	if b.Author != "" {
 		return b.Author + " " + b.Title
@@ -752,16 +747,16 @@ func (p netPolicy) betterBook(rel indexer.Release, shape, score int, best indexe
 }
 
 // rePartialBook matches the "N of M" / "Part N of M" markers trackers use for a
-// split release (e.g. MyAnonaMouse's "(Part 3 of 6)", "(2of5)").
+// split release (e.g. "(Part 3 of 6)", "(2of5)").
 var rePartialBook = regexp.MustCompile(`(?i)\b(?:part\s*)?\d+\s*of\s*\d+\b`)
 
 // isPartialBook reports whether a release title looks like one part of a split
 // set rather than the complete book.
 func isPartialBook(title string) bool { return rePartialBook.MatchString(title) }
 
-// releaseBookFormat prefers the indexer's structured file type (e.g. MyAnonaMouse
-// exposes it directly) and falls back to parsing the release title for trackers
-// that only put the format in the name.
+// releaseBookFormat prefers the indexer's structured file type, when it sends one, and
+// falls back to parsing the release title for trackers that only put the format in the
+// name.
 func releaseBookFormat(rel indexer.Release) string {
 	if f := strings.ToUpper(rel.Format); f != "" && books.EditionOf(f) != "" {
 		return f
@@ -772,7 +767,7 @@ func releaseBookFormat(rel indexer.Release) string {
 // bookScoreText is the text keyword and reject rules are matched against. It
 // spans the structured fields — not just the title — so a "GraphicAudio"
 // preference matches the narrator field even when the release name doesn't
-// contain it (which is exactly how MyAnonaMouse presents full-cast productions).
+// contain it.
 func bookScoreText(rel indexer.Release) string {
 	return strings.Join([]string{rel.Title, rel.Author, rel.Narrator, rel.Series, rel.Description}, " ")
 }
@@ -1301,8 +1296,7 @@ func (c *Coordinator) RankBookReleases(ctx context.Context, bookID int64) (Relea
 	var all []indexer.Release
 	// Two passes: everything, then audiobooks specifically. The edition travels as a field
 	// rather than a suffix on the text, so each indexer narrows it the way its own API can
-	// — a category on a book tracker, an extra query word on a general one. Appending the
-	// word unconditionally made the second pass return nothing at all on MyAnonaMouse.
+	// — e.g. an extra query word on a general tracker.
 	answered := false
 	var searchErr error
 	for _, edition := range []string{"", books.KindAudiobook} {
@@ -2195,10 +2189,6 @@ func (c *Coordinator) RSSSyncBooks(ctx context.Context) {
 	if err != nil || len(res.Releases) == 0 {
 		return
 	}
-	if c.log.Enabled(ctx, slog.LevelDebug) {
-		c.log.Debug(fmt.Sprintf("rss: %d recent releases (%d from MyAnonaMouse)",
-			len(res.Releases), c.countFromKind(ctx, res.Releases, indexer.KindMAM)))
-	}
 	queue, qerr := c.downloads.Queue(ctx)
 	if qerr != nil {
 		// Same reasoning as SearchBooksMissing: an unreadable queue reads as empty,
@@ -2283,30 +2273,8 @@ func (c *Coordinator) RSSSyncBooks(ctx context.Context) {
 	}
 }
 
-// countFromKind counts the releases that came from indexers of one kind, for the RSS
-// debug line that confirms MyAnonaMouse's feed is being read.
-func (c *Coordinator) countFromKind(ctx context.Context, releases []indexer.Release, kind indexer.Kind) int {
-	idxs, err := c.indexers.List(ctx)
-	if err != nil {
-		return 0
-	}
-	names := map[string]bool{}
-	for _, ix := range idxs {
-		if ix.Kind == kind {
-			names[ix.Name] = true
-		}
-	}
-	n := 0
-	for _, rel := range releases {
-		if names[rel.Indexer] {
-			n++
-		}
-	}
-	return n
-}
-
-// withoutBookUploads drops book uploads (releases carrying an ebook/audiobook file type,
-// which MyAnonaMouse's feed is made of) from a shared RSS feed before a movie or series
+// withoutBookUploads drops book uploads (releases the indexer itself marks with an
+// ebook/audiobook file type) from a shared RSS feed before a movie or series
 // sweep matches against it. A book titled like a film, with no year to tell them apart,
 // must never be grabbed as the film.
 func withoutBookUploads(releases []indexer.Release) []indexer.Release {

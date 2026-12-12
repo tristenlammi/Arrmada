@@ -14,6 +14,8 @@ var (
 	// whole query goes, not just the parameters we know the names of.
 	urlQueryRe = regexp.MustCompile(`(?i)(\b[a-z][a-z0-9+.\-]*://[^\s"'<>?#]*)\?[^\s"'<>]*`)
 	// Secret-looking key=value pairs outside a URL (a form body echoed in an error, say).
+	// mam_id stays on the list although Arrmada no longer has a built-in client that sends
+	// one: a session cookie can still turn up in an error relayed from Prowlarr.
 	secretParamRe = regexp.MustCompile(`(?i)\b(apikey|api_key|api-key|passkey|token|access_token|mam_id|password)=[^&\s"'<>;,]*`)
 	// A URL's user:password@ part (an address saved as http://user:pass@host).
 	urlUserinfoRe = regexp.MustCompile(`(?i)(\b[a-z][a-z0-9+.\-]*://)[^\s"'<>/?#@]*@`)

@@ -32,8 +32,8 @@ func TestPickBestBookKeyword(t *testing.T) {
 }
 
 // TestPickBestBookKeywordInNarrator: a GraphicAudio preference must win even when
-// "GraphicAudio" is only in the structured narrator field (as MyAnonaMouse
-// presents it), not in the release title. The plain-narration M4B has far more
+// "GraphicAudio" is only in the structured narrator field, not in the release
+// title. The plain-narration M4B has far more
 // seeders but must lose to the GraphicAudio one.
 func TestPickBestBookKeywordInNarrator(t *testing.T) {
 	sp := quality.StoredProfile{

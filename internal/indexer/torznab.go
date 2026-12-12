@@ -425,8 +425,7 @@ func parseRetryAfter(v string, now time.Time) time.Duration {
 
 // torznabText applies a book edition the only way a general tracker can express it: as a
 // word in the query, because its release NAMES carry "audiobook" while its categories are
-// whatever the indexer decided to define. (A dedicated book tracker has a real category
-// for the edition and does the opposite — see mamCatsFor.)
+// whatever the indexer decided to define.
 //
 // Ebook is deliberately not appended: "ebook" rarely appears in a release name, so adding
 // it would filter out the very releases it's meant to find.

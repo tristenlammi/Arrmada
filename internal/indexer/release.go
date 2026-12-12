@@ -11,7 +11,7 @@ import (
 // indexer kinds. The acquisition pipeline parses and scores it downstream.
 type Release struct {
 	Title       string    `json:"title"`
-	Description string    `json:"description,omitempty"` // indexer blurb; some carry author/narrator (e.g. MyAnonaMouse)
+	Description string    `json:"description,omitempty"` // indexer blurb; some carry author/narrator
 	DownloadURL string    `json:"download_url"`          // .torrent / .nzb / magnet
 	InfoURL     string    `json:"info_url,omitempty"`    // the release's details page on the tracker
 	InfoHash    string    `json:"info_hash,omitempty"`   // torrent
@@ -23,10 +23,10 @@ type Release struct {
 	Indexer     string    `json:"indexer"`   // which indexer returned it
 	Transport   Transport `json:"transport"` // torrent | usenet
 
-	// Structured book metadata, when the indexer exposes it as real fields (e.g.
-	// MyAnonaMouse's API) rather than only in the title. These let the book
-	// pipeline show narrator/author/series/format reliably instead of scraping
-	// them back out of the release name.
+	// Structured book metadata, when an indexer exposes it as real fields rather than
+	// only in the title. None of the built-in searchers fill these today (the title and
+	// Description are what book matching reads); they stay so a source that does send
+	// them is shown and scored without scraping them back out of the release name.
 	Author   string `json:"author,omitempty"`
 	Narrator string `json:"narrator,omitempty"`
 	Series   string `json:"series,omitempty"`

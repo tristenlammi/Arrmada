@@ -161,7 +161,7 @@ func (n *searchNotes) searched() int {
 
 // issuesFrom merges per-indexer errors and pauses into one sorted list. Every message is
 // redacted again on the way out: a native searcher's error can carry a URL with a
-// passkey or a MAM token in it, and these strings reach the browser.
+// passkey or a session token in it, and these strings reach the browser.
 func issuesFrom(errs, skipped map[string]string) []IndexerIssue {
 	out := make([]IndexerIssue, 0, len(errs)+len(skipped))
 	for name, msg := range errs {

@@ -99,6 +99,21 @@ func (a *api) registerHealthChecks(reg *health.Registry) {
 		// One error when every indexer is failing, and one line for Prowlarr being down
 		// (its trackers failing together, or its hourly sync failing) instead of twelve.
 		reg.Register(health.IndexerOutageCheck(a.indexerStates))
+		// Rows of a built-in integration that was removed (they were switched off and
+		// their secrets wiped when it went): said once per row until it's deleted.
+		reg.Register(health.RetiredIndexersCheck(func(ctx context.Context) ([]health.RetiredIndexer, error) {
+			ix, err := a.deps.Indexers.List(ctx)
+			if err != nil {
+				return nil, err
+			}
+			var out []health.RetiredIndexer
+			for _, i := range ix {
+				if !a.deps.Indexers.Supports(i.Kind) {
+					out = append(out, health.RetiredIndexer{ID: i.ID, Name: i.Name, Note: i.ManagedNote})
+				}
+			}
+			return out, nil
+		}))
 		if a.deps.Settings != nil {
 			reg.Register(health.ProwlarrCheck(a.prowlarrState))
 		}

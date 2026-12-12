@@ -51,8 +51,8 @@ func LooksLikeVideo(name string) bool {
 }
 
 // newznabCategory reports whether a category number is one of Newznab's standard ones
-// (1000-8999). Trackers also send their own numbers (TorrentLeech's, MyAnonaMouse's, a
-// Jackett tracker's 100000+), which say nothing comparable.
+// (1000-8999). Trackers also send their own numbers (TorrentLeech's, a Jackett
+// tracker's 100000+), which say nothing comparable.
 func newznabCategory(cat int) bool { return cat >= 1000 && cat < 9000 }
 
 // musicCategory reports whether a Newznab category is audio a music album can be listed

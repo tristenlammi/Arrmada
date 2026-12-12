@@ -294,7 +294,7 @@ func TestRejectedBookReviewBlocksTheIndexerTitle(t *testing.T) {
 	fileName := "The Wool Trilogy by Hugh Howey.epub"
 	hash := hashFor(release)
 	if _, err := h.c.db.Exec(`INSERT INTO grabs (movie_id, title, indexer, stall_minutes, media_type, info_hash, seed_enabled, seed_ratio, seed_hours, status)
-		VALUES (?, ?, 'MyAnonaMouse', 60, 'book', ?, 1, 1.0, 0, 'held')`, bookID, release, hash); err != nil {
+		VALUES (?, ?, 'Books', 60, 'book', ?, 1, 1.0, 0, 'held')`, bookID, release, hash); err != nil {
 		t.Fatal(err)
 	}
 	h.c.addReview(h.ctx, Review{

@@ -13,8 +13,8 @@ import (
 // Release tokens stand in for download links in everything the browser sees.
 //
 // A release's download link is the indexer's enclosure: for a Prowlarr- or
-// Jackett-synced indexer it carries the indexer's apikey, and a MyAnonaMouse link
-// carries the owner's personal download token. Shown to the browser, those land in
+// Jackett-synced indexer it carries the indexer's apikey, and a private tracker's link
+// can carry the owner's personal download token. Shown to the browser, those land in
 // devtools, HAR files and extensions; accepted back from the browser, they let any
 // manager account make the server fetch whatever URL it likes. So an interactive search
 // hands out a random token per release instead, the link stays here, and a grab names

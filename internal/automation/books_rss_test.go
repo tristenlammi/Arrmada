@@ -178,11 +178,11 @@ func TestBooksDownloadingMatchesEachItemOnce(t *testing.T) {
 	}
 }
 
-// BOOK-07: MyAnonaMouse's uploads now share the RSS feed, so the movie and series sweeps
+// BOOK-07: book uploads can share the RSS feed, so the movie and series sweeps
 // drop book uploads before matching — a book titled like a film is never grabbed as it.
 func TestWithoutBookUploads(t *testing.T) {
 	feed := []indexer.Release{
-		{Title: "Dune [M4B]", Format: "M4B", Indexer: "MyAnonaMouse"},
+		{Title: "Dune [M4B]", Format: "M4B", Indexer: "Books"},
 		{Title: "Dune.2021.2160p.WEB-DL.DDP5.1.HEVC-GRP", Indexer: "Fake"},
 	}
 	got := withoutBookUploads(feed)

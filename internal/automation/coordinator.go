@@ -831,7 +831,7 @@ type RankedRelease struct {
 	Edition  string `json:"edition,omitempty"`  // ebook | audiobook
 	Format   string `json:"format,omitempty"`   // EPUB, M4B, MP3…
 	Narrator string `json:"narrator,omitempty"` // audiobook narrator, when detected
-	Author   string `json:"author,omitempty"`   // structured author (e.g. from MyAnonaMouse)
+	Author   string `json:"author,omitempty"`   // structured author, when the indexer sends one
 	Series   string `json:"series,omitempty"`   // structured series + number
 	Language string `json:"language,omitempty"` // language code/name when known
 	// VersionID/Version name the extra audiobook version this release belongs to (its

@@ -18,7 +18,6 @@ const (
 	KindNewznab      Kind = "newznab"      // standard usenet protocol
 	KindTorrentLeech Kind = "torrentleech" // native TorrentLeech integration
 	KindX1337        Kind = "1337x"        // native 1337x (public) integration
-	KindMAM          Kind = "myanonamouse" // native MyAnonaMouse integration (books)
 )
 
 // DefaultSeedHours is the seed goal given to a new indexer that specifies neither a
@@ -146,12 +145,9 @@ type SearchQuery struct {
 
 	// BookEdition narrows a book search to "ebook" or "audiobook". Empty means either.
 	//
-	// It exists because the two kinds of book tracker want opposite things. A general
-	// tracker has no notion of an edition, so the only way to bias toward audio is to put
-	// the word "audiobook" in the query and hope it appears in the release name. A book
-	// tracker like MyAnonaMouse categorises the edition properly — and matches ALL query
-	// words, so that same appended word matches nothing and returns an empty result set.
-	// Each searcher now applies the edition the way its own API expects.
+	// A general tracker has no notion of an edition, so the only way to bias toward audio
+	// is to put the word "audiobook" in the query and hope it appears in the release name.
+	// Each searcher applies the edition the way its own API expects (see torznabText).
 	BookEdition string
 
 	// IMDBID ("tt0111161"), TMDBID and TVDBID name the title being searched for. A

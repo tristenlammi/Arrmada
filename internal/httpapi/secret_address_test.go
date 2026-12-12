@@ -112,11 +112,11 @@ func TestIndexerSavedKeyStaysWithItsAddress(t *testing.T) {
 	}
 }
 
-// N1 (review): hopping through a site-bound kind (TorrentLeech, MyAnonaMouse) can't move
-// the saved key either: a kind change with the key left blank is refused, the site-bound
-// kinds keep no address, and the key never reaches the new server.
+// N1 (review): hopping through a site-bound kind (TorrentLeech) can't move the saved key
+// either: a kind change with the key left blank is refused, the site-bound kind keeps no
+// address, and the key never reaches the new server.
 func TestIndexerSavedKeyCantHopThroughAnotherKind(t *testing.T) {
-	for _, hop := range []indexer.Kind{indexer.KindTorrentLeech, indexer.KindMAM} {
+	for _, hop := range []indexer.Kind{indexer.KindTorrentLeech} {
 		t.Run(string(hop), func(t *testing.T) {
 			a, svc := indexerAPI(t)
 			ctx := context.Background()

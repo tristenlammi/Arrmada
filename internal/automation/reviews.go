@@ -635,8 +635,8 @@ func (c *Coordinator) RejectReview(ctx context.Context, id int64) error {
 	// blocklist now does that job) and keeps it out of seed cleanup.
 	moved := c.setGrabStatusByHash(ctx, r.Hash, r.Name, r.MediaType, grabStatusFailed)
 	// The review is named after the download as the client shows it, which is often not
-	// the title the indexer listed it under: MyAnonaMouse's "Hugh Howey - The Wool Trilogy:
-	// Wool, Shift, Dust [EPUB]" lands as "The Wool Trilogy by Hugh Howey.epub". Searches
+	// the title the indexer listed it under: "Hugh Howey - The Wool Trilogy: Wool, Shift,
+	// Dust [EPUB]" can land as "The Wool Trilogy by Hugh Howey.epub". Searches
 	// check the blocklist against indexer titles, so blocking only the client's name let
 	// "Reject & find another" grab the very release just rejected. Block the grab's own
 	// title as well.

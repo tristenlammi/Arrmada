@@ -35,8 +35,8 @@ func redactKey(key string) bool {
 const redacted = "«redacted»"
 
 // scrubQuery blanks the value of a secret-looking query parameter inside a URL that
-// appears in a log message. Torznab and MAM both carry the key in the query string,
-// so a traced request URL would otherwise print it in full.
+// appears in a log message. Torznab and some native trackers carry the key in the
+// query string, so a traced request URL would otherwise print it in full.
 func scrubQuery(s string) string {
 	if !strings.ContainsRune(s, '?') || !strings.ContainsRune(s, '=') {
 		return s

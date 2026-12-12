@@ -105,6 +105,44 @@ func indexerStatusCheck(states func(ctx context.Context) (int, []TroubledIndexer
 	}
 }
 
+// RetiredIndexer is an indexer row whose kind Arrmada no longer has a built-in
+// integration for. Note is the line left on the row when it was retired (what to do
+// instead); it may be empty.
+type RetiredIndexer struct {
+	ID   int64
+	Name string
+	Note string
+}
+
+// RetiredIndexersCheck names each indexer row of a kind Arrmada can no longer use, with
+// the note left on it, and links to its card so it can be deleted. The finding lasts until
+// the row is gone. list returns those rows; an error says nothing.
+func RetiredIndexersCheck(list func(ctx context.Context) ([]RetiredIndexer, error)) Check {
+	return Check{
+		Key: "indexers.retired", Name: "Removed indexer integrations", Category: CategoryIndexers,
+		Interval: 10 * time.Minute,
+		Run: func(ctx context.Context) []Finding {
+			rows, err := list(ctx)
+			if err != nil {
+				return nil
+			}
+			out := make([]Finding, 0, len(rows))
+			for _, r := range rows {
+				msg := r.Note
+				if msg == "" {
+					msg = "Arrmada no longer has a built-in integration for this indexer, so it is never searched. Delete it, or add the site through Prowlarr instead."
+				}
+				out = append(out, Finding{
+					Key: fmt.Sprintf("indexers.retired.%d", r.ID), Level: LevelWarning,
+					Message: r.Name + ": " + msg,
+					Fix:     ConnectionFix(fmt.Sprintf("indexer-%d", r.ID), "Review "+r.Name),
+				})
+			}
+			return out
+		},
+	}
+}
+
 // indexerNames lists the first few names: "TorrentLeech, 1337x, EZTV and 2 more".
 func indexerNames(ts []TroubledIndexer) string {
 	const show = 3

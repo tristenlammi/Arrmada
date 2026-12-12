@@ -94,6 +94,14 @@ func (s *Service) usenetUnusable(idx Indexer) bool {
 // indexer without a usenet client. The health panel counts these.
 func (s *Service) Searched(idx Indexer) bool { return idx.Enabled && !s.usenetUnusable(idx) }
 
+// Supports reports whether Arrmada has a searcher for kind. A row of a kind it no longer
+// has one for (a retired built-in integration) can't be searched, tested or grabbed
+// through; the health panel tells the admin about it.
+func (s *Service) Supports(kind Kind) bool {
+	_, err := s.registry.For(kind)
+	return err == nil
+}
+
 // skipUsenet reports whether idx is a usenet indexer that can't be used, logging that
 // once per indexer.
 func (s *Service) skipUsenet(idx Indexer) bool {
@@ -152,14 +160,6 @@ func copyErrors(m map[string]string) map[string]string {
 func NewService(db *sql.DB, log *slog.Logger, fs *flaresolverr.Client) *Service {
 	s := &Service{repo: NewRepo(db), registry: NewRegistry(fs), log: log}
 	s.registry.SetLogger(log) // per-page request tracing
-	// Persist a rotated MyAnonaMouse session so it doesn't silently expire.
-	s.registry.SetSessionPersister(func(id int64, session string) {
-		if err := s.repo.SetSession(context.Background(), id, session); err != nil {
-			s.log.Warn("indexer: could not persist rotated mam_id", "id", id, "err", err)
-		} else {
-			s.log.Info("indexer: refreshed MyAnonaMouse session", "id", id)
-		}
-	})
 	// A TorrentLeech login keeps going after the search that started it gives up; when it
 	// ends with nobody waiting, its outcome is recorded here so the row shows it. It
 	// doesn't move the backoff: the searcher paces its own logins.
@@ -722,7 +722,7 @@ func (s *Service) fetchRecent(ctx context.Context, limit int) (SearchResult, err
 	wg.Wait()
 
 	// One line per pull naming what each feed returned, so the owner can see every
-	// indexer — TorrentLeech and MyAnonaMouse included — is actually being polled.
+	// indexer — TorrentLeech and 1337x included — is actually being polled.
 	if len(counts) > 0 {
 		sort.Strings(counts)
 		s.log.Info("indexer feeds read", "items", strings.Join(counts, ", "), "failed", failed, "paused", skipped)

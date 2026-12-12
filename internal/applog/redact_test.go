@@ -28,12 +28,12 @@ func TestHandlerRedactsSecretAttrs(t *testing.T) {
 	}
 }
 
-// Torznab and MAM carry the key in the query string, so a traced request URL leaks it
+// Torznab and some trackers carry the key in the query string, so a traced request URL leaks it
 // even when no attribute is named "api_key".
 func TestScrubQueryHidesKeysInURLs(t *testing.T) {
 	cases := map[string]string{
 		"searching https://idx/api?t=search&apikey=abc123&q=dune": "abc123",
-		"GET https://mam/tor/js/loadSearch.php?token=zzz":         "zzz",
+		"GET https://tracker/search.php?token=zzz":                "zzz",
 	}
 	for in, secret := range cases {
 		got := scrubQuery(in)
