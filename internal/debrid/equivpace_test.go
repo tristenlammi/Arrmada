@@ -134,7 +134,7 @@ func TestEquivalentRecoveryDBError(t *testing.T) {
 			if err := debridpath.PlaceLink(e.newPath, tmp, target); err != nil {
 				t.Fatal(err)
 			}
-			if err := e.s.recordEquivRows(ctx, req.Rows, e.lib, e.newPath, fileRow, want.Size(), vals); err != nil {
+			if err := e.s.recordEquivRows(ctx, req.Rows, e.lib, e.newPath, fileRow, want.Size(), vals, CacheEquivalent); err != nil {
 				t.Fatal(err)
 			}
 			e.s.markPending(fileRow, false)

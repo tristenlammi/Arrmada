@@ -449,7 +449,7 @@ func (s *Service) Offload(ctx context.Context, req OffloadRequest) (res OffloadR
 		if np := filepath.Clean(eq.NewPath); np != lib {
 			return s.offloadMoved(ctx, req, lib, np, target)
 		}
-		wantState = CacheEquivalent
+		wantState = eq.state()
 	}
 
 	unlock := debridpath.Lock(lib)
@@ -584,7 +584,7 @@ func (s *Service) Offload(ctx context.Context, req OffloadRequest) (res OffloadR
 	}()
 	step("swapped")
 	if eq != nil {
-		err = s.recordEquivRows(ctx, req.Rows, lib, lib, fileRow, want.Size(), vals)
+		err = s.recordEquivRows(ctx, req.Rows, lib, lib, fileRow, want.Size(), vals, eq.state())
 	} else {
 		err = s.recordRows(ctx, req.Rows, lib, fileRow, want.Size())
 	}
@@ -616,7 +616,8 @@ var ErrSharedFile = errors.New("another episode or track uses the same file and 
 
 // rowsLocalAt checks that rows are every row recording a file at lib (a double episode's
 // both episodes), each local, of cache state state (exact, or equivalent for another
-// release) and recorded at size bytes. Paths are compared as stored, as recordRows does.
+// release; "" for a manual pick: any) and recorded at size bytes. Paths are compared as
+// stored, as recordRows does.
 func (s *Service) rowsLocalAt(ctx context.Context, rows []RowRef, lib string, size int64, state string) error {
 	asked := map[RowRef]bool{}
 	for _, r := range rows {
@@ -648,6 +649,8 @@ func (s *Service) rowsLocalAt(ctx context.Context, rows []RowRef, lib string, si
 			case source != "local" || has != 1 || recorded != size:
 				q.Close()
 				return fmt.Errorf("%s: %w", filepath.Base(lib), ErrNotLocal)
+			case state == "":
+				// A manual pick: the admin chose the release, whatever the indicator says.
 			case cs != state && state == CacheExact:
 				q.Close()
 				return fmt.Errorf("%s: %w", filepath.Base(lib), ErrNotExact)
