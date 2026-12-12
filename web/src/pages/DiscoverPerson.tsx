@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { api, type ApiError, type PersonDetail } from "../lib/api";
+import { FILMOGRAPHY_FIRST, sortByDate } from "../lib/filmography";
 import { useTitle } from "../lib/title";
 import { Button, IconButton, Sheet } from "../ui";
 import { CardSkeleton, GRID, MediaCard, useCloseOverlay, type RowCtx } from "../features/discover/shared";
@@ -16,12 +17,13 @@ export function PersonSheet({ id, ctx }: { id: number; ctx: RowCtx }) {
   const [p, setP] = useState<PersonDetail | null>(null);
   const [error, setError] = useState<{ status: number; message: string } | null>(null);
   const [bioOpen, setBioOpen] = useState(false);
+  const [showAll, setShowAll] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   useTitle(p?.name);
 
   useEffect(() => {
     let alive = true;
-    setP(null); setError(null); setBioOpen(false);
+    setP(null); setError(null); setBioOpen(false); setShowAll(false);
     scrollRef.current?.scrollTo({ top: 0 });
     api.discoverPerson(id)
       .then((r) => { if (alive) setP(r); })
@@ -42,9 +44,12 @@ export function PersonSheet({ id, ctx }: { id: number; ctx: RowCtx }) {
   }
 
   const credits = p?.credits ?? [];
-  // Known for: their most popular work (the server's order). The filmography: newest first.
-  const knownFor = credits.slice(0, 8);
-  const byYear = [...credits].sort((a, b) => (b.year || 0) - (a.year || 0));
+  // Known for: their most popular work with a poster (the server's order). The
+  // filmography: every credit, newest first, undated last; a long one shows a first
+  // screenful and the rest behind "Show all" (#142).
+  const knownFor = credits.filter((c) => c.poster_url).slice(0, 8);
+  const byDate = sortByDate(credits);
+  const shown = showAll ? byDate : byDate.slice(0, FILMOGRAPHY_FIRST);
   const born = [p?.birthday, p?.place_of_birth].filter(Boolean).join(" · ");
   return (
     <Sheet onClose={close} closeOnBack={false} ariaLabel={p?.name || "Person"} handle={false} scrim={0.68} panelClassName={sheetPanel}>
@@ -81,8 +86,13 @@ export function PersonSheet({ id, ctx }: { id: number; ctx: RowCtx }) {
             </div>
             <h3 className="m-0 mb-2.5 mt-6 text-sm font-bold uppercase tracking-wide text-ink-faint">Filmography · {credits.length}</h3>
             <div className="grid gap-x-3 gap-y-5" style={GRID}>
-              {byYear.map((c) => <MediaCard key={`${c.media_type}:${c.tmdb_id}`} c={c} ctx={ctx} full />)}
+              {shown.map((c) => <MediaCard key={`${c.media_type}:${c.tmdb_id}`} c={c} ctx={ctx} full />)}
             </div>
+            {shown.length < byDate.length && (
+              <div className="mt-5 flex justify-center">
+                <Button onClick={() => setShowAll(true)}>Show all {byDate.length}</Button>
+              </div>
+            )}
           </>
         )}
       </div>

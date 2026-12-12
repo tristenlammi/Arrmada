@@ -454,10 +454,18 @@ func (i tmdbDiscoverItem) toItem(defaultMedia string, minVotes int, dropNoise bo
 	if dropNoise && hasNoiseGenre(i.GenreIDs) {
 		return DiscoverItem{}, false
 	}
-	if i.Adult {
+	if i.VoteCount < minVotes {
 		return DiscoverItem{}, false
 	}
-	if i.VoteCount < minVotes {
+	return i.card(defaultMedia, true)
+}
+
+// card is toItem's mapping without the browse filters (vote floor, noise genres): the
+// adult flag and the adult title filter still always apply, an untitled row or a person is
+// dropped, and a posterless row is dropped only when needPoster is set. A person's
+// filmography lists posterless credits (the card draws a placeholder); browse rows don't.
+func (i tmdbDiscoverItem) card(defaultMedia string, needPoster bool) (DiscoverItem, bool) {
+	if i.Adult {
 		return DiscoverItem{}, false
 	}
 	mt := i.MediaType
@@ -474,7 +482,7 @@ func (i tmdbDiscoverItem) toItem(defaultMedia string, minVotes int, dropNoise bo
 	default:
 		return DiscoverItem{}, false // person, or unknown
 	}
-	if title == "" || i.PosterPath == "" {
+	if title == "" || (needPoster && i.PosterPath == "") {
 		return DiscoverItem{}, false // skip posterless/untitled — they read as broken cards
 	}
 	if adultfilter.Matches(title) {
@@ -483,7 +491,9 @@ func (i tmdbDiscoverItem) toItem(defaultMedia string, minVotes int, dropNoise bo
 	di := DiscoverItem{
 		MediaType: normalized, TMDBID: i.ID, Title: title, Year: yearOf(date),
 		Overview: i.Overview, VoteAverage: i.VoteAverage, ReleaseDate: date,
-		PosterURL: tmdbImageBase + i.PosterPath,
+	}
+	if i.PosterPath != "" {
+		di.PosterURL = tmdbImageBase + i.PosterPath
 	}
 	if i.BackdropPath != "" {
 		di.BackdropURL = tmdbBackdropBase + i.BackdropPath

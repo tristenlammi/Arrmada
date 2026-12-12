@@ -1,5 +1,5 @@
 import { test, expect } from "./mockApi";
-import { cards, collection, person, readyRequests, requestableCard } from "./fixtures/discover";
+import { busyPerson, cards, collection, person, readyRequests, requestableCard } from "./fixtures/discover";
 
 // Phase 8's deeper Discover on a desktop: the payoff rows, 'See all' grids, paged search,
 // person pages and collection pages, with Back retracing each step.
@@ -113,6 +113,23 @@ test.describe("people on a desktop", () => {
     await page.getByRole("button", { name: new RegExp(person.name) }).click();
     await expect(page).toHaveURL(new RegExp(`/discover/person/${person.id}$`));
     await expect(page.getByRole("dialog", { name: person.name })).toBeVisible();
+  });
+
+  // #142: every credit is listed, a long list shows a first screenful, newest first.
+  test("a long filmography lists every credit behind Show all", async ({ page, api }) => {
+    await page.goto(`/discover/person/${busyPerson.id}`);
+    await api.quiet();
+    const sheet = page.getByRole("dialog", { name: busyPerson.name });
+    await expect(sheet.getByRole("heading", { name: "Filmography · 75" })).toBeVisible();
+    // The newest is a posterless short: in the filmography, not among "Known for".
+    await expect(sheet.getByRole("button", { name: "View details for Byfilm 75" })).toHaveCount(1);
+    const grid = sheet.getByRole("heading", { name: /Filmography/ }).locator("xpath=following-sibling::div[1]");
+    await expect(grid.getByRole("button", { name: /^View details for Byfilm/ })).toHaveCount(60);
+    await expect(grid.getByRole("button", { name: "View details for Byfilm 1", exact: true })).toHaveCount(0);
+    await sheet.getByRole("button", { name: "Show all 75" }).click();
+    await expect(grid.getByRole("button", { name: /^View details for Byfilm/ })).toHaveCount(75);
+    await expect(grid.getByRole("button", { name: "View details for Byfilm 1", exact: true })).toHaveCount(1);
+    await expect(sheet.getByRole("button", { name: "Show all 75" })).toHaveCount(0);
   });
 });
 

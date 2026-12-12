@@ -184,7 +184,20 @@ export const person: PersonDetail = {
   known_for_department: "Acting",
   credits: cards.slice(0, 7),
 };
-export const searchPerson: PersonResult = { id: person.id, name: person.name, profile_url: person.profile_url, known_for_department: "Acting", known_for: [cards[0].title] };
+// busyPerson is a regional actor with a long list of small credits (#142): 75 of them,
+// barely voted, the newest a posterless short, so the page shows 60 and "Show all 75".
+export const busyPerson: PersonDetail = {
+  id: 5003,
+  name: "Axel Fixture",
+  known_for_department: "Acting",
+  credits: Array.from({ length: 75 }, (_, i) => card(200 + i, `Byfilm ${i + 1}`, {
+    year: 1990 + Math.floor(i / 3),
+    release_date: `${1990 + Math.floor(i / 3)}-06-0${1 + (i % 3)}`,
+    vote_average: 0,
+    ...(i === 74 ? { poster_url: undefined, backdrop_url: undefined } : {}),
+  })),
+};
+export const searchPerson: PersonResult ={ id: person.id, name: person.name, profile_url: person.profile_url, known_for_department: "Acting", known_for: [cards[0].title] };
 
 // collection is GET /api/v1/discover/collection/{id} (REQ-21): one owned film, two to get.
 export const collection: CollectionDetail = {
