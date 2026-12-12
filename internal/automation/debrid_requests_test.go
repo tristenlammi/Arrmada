@@ -471,9 +471,6 @@ func TestDebridMovieFailuresFallBack(t *testing.T) {
 			r.tb.noFiles = true
 		},
 		"over the plan's limit": func(r *tbRig) { r.tb.account.MaxDownloadBytes = 200 << 30; r.tb.account.Plan = 3 },
-		"cooling down": func(r *tbRig) {
-			r.tb.account.CooldownUntil = time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
-		},
 		"no video in it": func(r *tbRig) {
 			r.tb.cache(heatUHD, tbFile(heatUHD+".nfo", 900))
 		},

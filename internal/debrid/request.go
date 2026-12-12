@@ -222,9 +222,15 @@ func (s *Service) tripOutage(parent context.Context, err error) {
 	}
 }
 
-// coolingDown reports whether the account says it may not add yet. An unreadable time is
-// no cooldown (the add itself would then fail, and the caller downloads as before).
+// coolingDown reports whether the account says it may not add yet. TorBox's cooldown is a
+// free-plan limit ("upgrade your plan to get unlimited torrents"): user/me still fills in
+// cooldown_until on a paid account, so a paid account is never cooling down. An unreadable
+// time is no cooldown either. Should TorBox refuse an add anyway (COOLDOWN_LIMIT), the add
+// fails and the caller downloads as before.
 func (s *Service) coolingDown(a Account) bool {
+	if a.Paid {
+		return false
+	}
 	raw := strings.TrimSpace(a.CooldownUntil)
 	if raw == "" {
 		return false

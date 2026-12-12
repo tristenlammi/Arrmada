@@ -135,9 +135,17 @@ func TestPickCachedPolicies(t *testing.T) {
 		t.Fatalf("a listing over the limit was offered: %+v", got)
 	}
 
+	// TorBox fills in cooldown_until on paid accounts too, but the cooldown only binds the
+	// free plan: a paid account with one in the future still picks.
 	p.account.CooldownUntil = s.now().Add(time.Hour).UTC().Format(time.RFC3339)
-	if _, err := s.PickCached(ctx, PolicyPrefer, rels); !errors.Is(err, ErrNotAvailable) {
-		t.Fatalf("cooling down: %v", err)
+	if got, err := s.PickCached(ctx, PolicyPrefer, rels); err != nil || len(got) == 0 {
+		t.Fatalf("a paid account with a cooldown date: %+v %v", got, err)
+	}
+	if !p.account.Paid || s.CoolingDown(p.account) {
+		t.Fatal("a paid account reads as cooling down")
+	}
+	if s.CoolingDown(Account{CooldownUntil: s.now().Add(time.Hour).UTC().Format(time.RFC3339)}) != true {
+		t.Fatal("a free account's cooldown in the future isn't one")
 	}
 	p.account.CooldownUntil = s.now().Add(-time.Hour).UTC().Format(time.RFC3339)
 	if _, err := s.PickCached(ctx, PolicyPrefer, rels); err != nil {
