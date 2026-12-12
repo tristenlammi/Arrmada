@@ -5,6 +5,7 @@ import { personas, type Persona } from "./fixtures/users";
 import { mockDebridOn } from "./fixtures/debrid";
 import { mockUsenet, SAB_ID } from "./fixtures/usenet";
 import { STAFF_PAGES, REQUESTER_PAGES, PAGE_EXTRA } from "./fixtures/pages";
+import { busy as runningBusy } from "./fixtures/runningJobs";
 
 // The colour-contrast guard: every staff page and Settings section, the requester's own
 // pages and a few dialogs, in both themes, checked with axe's color-contrast rule (WCAG
@@ -45,6 +46,22 @@ const shots: Shot[] = [
     open: async (page) => {
       if ((page.viewportSize()?.width ?? 1440) < 1024) await page.getByRole("button", { name: /^Open menu/ }).click();
       await expect(page.getByTestId("version-badge").getByRole("link")).toBeVisible();
+    },
+  },
+  // The sidebar's running-jobs list, opened: running rows with their bars, one waiting,
+  // a scheduled task (in the phone's drawer at 375 px).
+  {
+    persona: "admin",
+    path: "/movies",
+    label: "running jobs",
+    setup: async (page) => {
+      await page.route((u) => u.pathname === "/api/v1/jobs" && u.searchParams.get("status") === "queued,running",
+        (route) => route.fulfill({ contentType: "application/json", body: JSON.stringify(runningBusy) }));
+    },
+    open: async (page) => {
+      if ((page.viewportSize()?.width ?? 1440) < 1024) await page.getByRole("button", { name: /^Open menu/ }).click();
+      await page.getByTestId("running-jobs").getByRole("button", { name: /^Background jobs:/ }).click();
+      await expect(page.getByTestId("running-jobs").getByRole("listitem")).toHaveCount(4);
     },
   },
   // Dialogs, sheets and menus: what opens on top of a page is drawn on other surfaces.

@@ -10,6 +10,7 @@ import { NotificationBell } from "./NotificationBell";
 import { nextTheme, THEME_LABEL, useTheme, type ThemePref } from "../lib/theme";
 import { Scrim } from "../ui/Scrim";
 import { VersionBadge } from "./VersionBadge";
+import { RunningJobs } from "./RunningJobs";
 import { SearchBar } from "./PaletteHost";
 import { signOut as endSession } from "../lib/session";
 
@@ -179,6 +180,10 @@ export function Sidebar({ open, onClose, bell = false, returnFocus }: { open: bo
             </div>
           ))}
         </nav>
+
+        {/* What's running in the background right now (staff), just above you: a TorBox
+            pick file by file, a Delete (Locally), a scan… Nothing while nothing runs. */}
+        <RunningJobs onNavigate={onClose} />
 
         {/* The foot, pinned under the nav: you, the theme and sign out, and under them which
             build this is (with a dot when the update check found a newer one). */}
