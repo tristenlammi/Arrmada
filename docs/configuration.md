@@ -433,8 +433,7 @@ A Prowlarr sync never changes an indexer's search categories: they're yours, lik
 seed rules. Categories set through the API in the older `categories` field (one list for every
 kind of search) still work: a kind left on Automatic uses that list. Updating to this version
 turns an existing list into the same Choose list for each kind, so every search asks what it
-asked before. TorrentLeech, MyAnonaMouse and 1337x search their own categories and have no
-picker.
+asked before. TorrentLeech and 1337x search their own categories and have no picker.
 
 ## Usenet (SABnzbd)
 
