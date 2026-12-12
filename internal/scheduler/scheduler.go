@@ -80,6 +80,7 @@ type Scheduler struct {
 	store     Store
 	persisted map[string]Persisted // loaded at Start, applied to late registrations too
 	onFinish  []func(TaskStatus, bool)
+	onStart   []func(TaskStatus, bool)
 	jobs      JobSubmitter
 
 	wg  sync.WaitGroup
@@ -125,6 +126,16 @@ func (s *Scheduler) SetJobs(sub JobSubmitter) {
 func (s *Scheduler) OnFinish(fn func(st TaskStatus, notable bool)) {
 	s.mu.Lock()
 	s.onFinish = append(s.onFinish, fn)
+	s.mu.Unlock()
+}
+
+// OnStart registers a hook called as every run of a visible task begins, with notable as
+// OnFinish has it for the run's own reason (a minute or more apart, or a Run now) — the
+// sidebar's running-jobs list shows the tasks running now without polling for them.
+// Hooks run on the task's goroutine and must not block.
+func (s *Scheduler) OnStart(fn func(st TaskStatus, notable bool)) {
+	s.mu.Lock()
+	s.onStart = append(s.onStart, fn)
 	s.mu.Unlock()
 }
 
@@ -390,6 +401,16 @@ func (s *Scheduler) execClaimed(ctx context.Context, t *task, trigger string) er
 	t.mu.Lock()
 	t.st.LastStart = start
 	t.mu.Unlock()
+	if !t.hidden {
+		st := t.status()
+		notable := t.every >= time.Minute || trigger != TriggerSchedule
+		s.mu.Lock()
+		hooks := append([](func(TaskStatus, bool)){}, s.onStart...)
+		s.mu.Unlock()
+		for _, h := range hooks {
+			h(st, notable)
+		}
+	}
 
 	runCtx := context.WithValue(ctx, triggerKey{}, trigger)
 	err := safego.Call(s.log, "scheduled task "+t.name, func() error { return t.fn(runCtx) })

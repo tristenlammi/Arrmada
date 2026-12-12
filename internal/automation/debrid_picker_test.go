@@ -424,9 +424,15 @@ func TestPickOverLocalFiles(t *testing.T) {
 		}
 		return wideProbe(ctx, p)
 	}
-	sum, err := r.c.PickFromTorBox(r.ctx, seriesRel(s.ID, 1, lightsPack), rows)
+	// The job hears it file by file: the fill (E06, linked first), then each swap.
+	var heard []string
+	ctx := WithFileProgress(r.ctx, func(done, total int) { heard = append(heard, fmt.Sprintf("%d/%d", done, total)) })
+	sum, err := r.c.PickFromTorBox(ctx, seriesRel(s.ID, 1, lightsPack), rows)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if want := "0/5 1/5 1/5 2/5 3/5 4/5 5/5"; strings.Join(heard, " ") != want {
+		t.Errorf("progress heard %v, want %s", heard, want)
 	}
 	r.d.WaitCleanup()
 	if sum.Replaced != 1 || sum.Linked != 1 || sum.Stayed != 3 || sum.FreedBytes != contents[1].size {

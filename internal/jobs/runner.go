@@ -129,8 +129,10 @@ type Job struct {
 }
 
 // Filter narrows List. Empty fields match anything; Limit defaults to 50, at most 500.
+// Statuses, when set, matches any of them (Status, when also set, is one more).
 type Filter struct {
 	Kind, Target, Status string
+	Statuses             []string
 	Limit                int
 }
 
@@ -561,7 +563,7 @@ func (r *Runner) publish(e *entry, status string, pct float64, msg, errText stri
 		return
 	}
 	r.bus.Publish(TopicUpdated, map[string]any{
-		"id": e.id, "kind": e.spec.Kind, "target": e.spec.Target, "status": status,
+		"id": e.id, "kind": e.spec.Kind, "label": KindLabel(e.spec.Kind), "target": e.spec.Target, "status": status,
 		"progress": pct, "message": msg, "error": errText,
 	})
 }
@@ -572,8 +574,9 @@ func writeCtx(ctx context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 }
 
-// Progress is how a job reports how far it has got. The zero of a nil *Progress is safe to
-// call, so work can be shared between jobs and plain calls.
+// Progress is how a job reports how far it has got. A nil *Progress is safe to call, so
+// work can be shared between jobs and plain calls; a zero Progress only remembers the
+// last report (Snapshot).
 type Progress struct {
 	r *Runner
 	e *entry
@@ -598,6 +601,10 @@ func (p *Progress) Set(pct float64, msg string) {
 	}
 	p.mu.Lock()
 	p.pct, p.msg = pct, msg
+	if p.r == nil || p.e == nil { // a bare Progress (a test's): it only remembers
+		p.mu.Unlock()
+		return
+	}
 	now := p.r.now()
 	due := now.Sub(p.written) >= p.r.progressEvery
 	if due {
@@ -633,6 +640,9 @@ func (p *Progress) JobID() int64 {
 	}
 	return p.e.id
 }
+
+// Snapshot is the last progress and message reported.
+func (p *Progress) Snapshot() (float64, string) { return p.snapshot() }
 
 func (p *Progress) snapshot() (float64, string) {
 	if p == nil {

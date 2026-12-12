@@ -999,10 +999,6 @@ func (c *Coordinator) PickFromTorBox(ctx context.Context, rel PickerRelease, row
 			fills = append(fills, f)
 		}
 	}
-	if len(fills) > 0 {
-		c.pickFill(ctx, pt, irel, pick, fills, &sum)
-	}
-
 	// 2. Swap: local files, each through Delete (Locally) onto the release.
 	var swaps []PickSwap
 	for _, s := range plan.Swap {
@@ -1010,8 +1006,16 @@ func (c *Coordinator) PickFromTorBox(ctx context.Context, rel PickerRelease, row
 			swaps = append(swaps, s)
 		}
 	}
+	// Progress counts files: the fills (linked together, in one go) and then each swap.
+	total := len(fills) + len(swaps)
+	reportFiles(ctx, 0, total)
+	if len(fills) > 0 {
+		c.pickFill(ctx, pt, irel, pick, fills, &sum)
+		reportFiles(ctx, len(fills), total)
+	}
+
 	if len(swaps) > 0 {
-		c.pickSwaps(ctx, pt, rel.Ref.Title, hash, swaps, &sum)
+		c.pickSwaps(ctx, pt, rel.Ref.Title, hash, swaps, &sum, func(done int) { reportFiles(ctx, len(fills)+done, total) })
 	}
 	for _, s := range plan.Stay {
 		sum.add(PickResult{Label: s.Label, Action: "replaced", Reason: s.Reason})
@@ -1098,8 +1102,9 @@ func (c *Coordinator) rowsServed(ctx context.Context, rows []debrid.RowRef) bool
 }
 
 // pickSwaps runs each local file through Delete (Locally) onto the release, file by file,
-// each isolated (a failure or a panic stays with that file, which stays local).
-func (c *Coordinator) pickSwaps(ctx context.Context, pt pickTitle, title, hash string, swaps []PickSwap, sum *PickSummary) {
+// each isolated (a failure or a panic stays with that file, which stays local). at hears
+// how many of the swaps are finished as each one starts, and once more at the end.
+func (c *Coordinator) pickSwaps(ctx context.Context, pt pickTitle, title, hash string, swaps []PickSwap, sum *PickSummary, at func(done int)) {
 	acq, err := c.debrid.Acquire(ctx, hash)
 	if err != nil {
 		for _, s := range swaps {
@@ -1119,7 +1124,9 @@ func (c *Coordinator) pickSwaps(ctx context.Context, pt pickTitle, title, hash s
 		}
 		c.debrid.Discard(acq) // a no-op once a file uses it, or when Arrmada didn't add it
 	}()
-	for _, s := range swaps {
+	defer at(len(swaps))
+	for i, s := range swaps {
+		at(i)
 		r := PickResult{Label: s.Label, Action: "replaced"}
 		u := offloadUnit{rows: s.Rows, result: LocalDeleteResult{Label: s.Label}}
 		if pt.movie != nil {

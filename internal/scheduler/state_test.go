@@ -335,6 +335,45 @@ func TestOnFinishNotable(t *testing.T) {
 	}
 }
 
+// OnStart hears a visible task's run as it begins, already marked running with its start
+// time; notable for a task a minute or more apart and for a Run now, never for a hidden one.
+func TestOnStartNotable(t *testing.T) {
+	s := New(quietLogger())
+	type start struct {
+		name    string
+		running bool
+		started bool
+		notable bool
+	}
+	var mu sync.Mutex
+	var got []start
+	s.OnStart(func(st TaskStatus, notable bool) {
+		mu.Lock()
+		got = append(got, start{st.Name, st.Running, st.LastStart != nil, notable})
+		mu.Unlock()
+	})
+	s.Register("fast", 30*time.Second, false, func(context.Context) error { return nil })
+	s.Register("hourly", time.Hour, false, func(context.Context) error { return nil })
+	s.Register("hb", 30*time.Second, false, func(context.Context) error { return nil }, Hidden())
+	started(t, s)
+	ctx := context.Background()
+	s.exec(ctx, s.find("fast"), TriggerSchedule)
+	s.exec(ctx, s.find("hourly"), TriggerSchedule)
+	s.exec(ctx, s.find("hb"), TriggerSchedule)
+	runOnce(t, s, "fast")
+	mu.Lock()
+	defer mu.Unlock()
+	want := []start{{"fast", true, true, false}, {"hourly", true, true, true}, {"fast", true, true, true}}
+	if len(got) != len(want) {
+		t.Fatalf("starts = %+v, want %+v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("starts = %+v, want %+v", got, want)
+		}
+	}
+}
+
 // fakeJobs runs each submitted run on a goroutine, single-flight by task name.
 type fakeJobs struct {
 	mu     sync.Mutex

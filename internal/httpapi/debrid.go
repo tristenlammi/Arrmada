@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"time"
@@ -545,9 +546,63 @@ func (a *api) markTorBoxRequests(ctx context.Context, list []requests.Request, s
 	}
 }
 
-// debridDeleteLocalTimeout bounds one Delete (Locally) run: each file waits on TorBox and
-// the mount for a few minutes at most, and a show runs file by file.
-const debridDeleteLocalTimeout = 4 * time.Hour
+// Delete (Locally) and a TorBox pick run file by file, and each file waits on TorBox and
+// the mount for a few minutes at most, so their job's time limit grows with the work:
+// at least debridDeleteLocalTimeout (a film, a season), else debridPerFileAllowance per
+// file (a complete series of 327 episodes: 327 × 3 min ≈ 16 h), at most
+// debridFileRunMaxTimeout, which keeps a stuck run from holding the title for days.
+//
+// A run that reaches its limit stops the safe way, as a cancel does: the files it finished
+// stay served from TorBox; the file in flight either stops before its swap (and stays
+// local, untouched) or, once swapped, finishes on its own (debrid.Offload ignores the
+// cancel from the swap on, and its journal puts the local file back if the app dies
+// meanwhile); every file not reached stays local (TestDeleteLocallyStopsSafelyAtItsLimit).
+const (
+	debridDeleteLocalTimeout = 4 * time.Hour
+	debridPerFileAllowance   = 3 * time.Minute
+	debridFileRunMaxTimeout  = 48 * time.Hour
+)
+
+// debridFileRunTimeout is the time limit for a file-by-file run over files files.
+func debridFileRunTimeout(files int) time.Duration {
+	return min(max(debridDeleteLocalTimeout, time.Duration(max(files, 0))*debridPerFileAllowance), debridFileRunMaxTimeout)
+}
+
+// debridSeriesFiles counts the episode files a show's Delete (Locally) would go through:
+// one episode (season and episode), a season (episode 0) or every season (season -1). A
+// double episode is one file. 0 when the show can't be read (the floor applies).
+func (a *api) debridSeriesFiles(ctx context.Context, id int64, season, episode int) int {
+	if a.deps.Series == nil {
+		return 0
+	}
+	s, err := a.deps.Series.Get(ctx, id)
+	if err != nil {
+		return 0
+	}
+	paths := map[string]bool{}
+	for _, sn := range s.Seasons {
+		if season >= 0 && sn.SeasonNumber != season {
+			continue
+		}
+		for _, e := range sn.Episodes {
+			if e.HasFile && e.FilePath != "" && (episode == 0 || e.EpisodeNumber == episode) {
+				paths[e.FilePath] = true
+			}
+		}
+	}
+	return len(paths)
+}
+
+// fileProgress shows a file-by-file run on its job: the bar, and "File 41 of 327".
+func fileProgress(p *jobs.Progress) automation.FileProgress {
+	return func(done, total int) {
+		if done >= total {
+			p.Set(1, "Finishing up")
+			return
+		}
+		p.Set(float64(done)/float64(total), fmt.Sprintf("File %d of %d", done+1, total))
+	}
+}
 
 // debridOffloadOK answers 409 unless Delete (Locally) may run now (the switch On, not
 // Paused), and reports whether it may.
@@ -574,9 +629,9 @@ func (a *api) handleDebridDeleteLocalMovie(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	jid, existing, ok := a.submitOr503(w, r, jobs.Spec{
-		Kind: "debrid.delete_local", Target: jobTarget("movie", id), Trigger: triggerFor(r), Timeout: debridDeleteLocalTimeout,
-		Fn: func(ctx context.Context, _ *jobs.Progress) (any, error) {
-			return a.deps.Automation.DeleteMovieLocally(ctx, id, body.VersionIDs)
+		Kind: "debrid.delete_local", Target: jobTarget("movie", id), Trigger: triggerFor(r), Timeout: debridFileRunTimeout(len(body.VersionIDs)),
+		Fn: func(ctx context.Context, p *jobs.Progress) (any, error) {
+			return a.deps.Automation.DeleteMovieLocally(automation.WithFileProgress(ctx, fileProgress(p)), id, body.VersionIDs)
 		},
 	})
 	if ok {
@@ -607,9 +662,10 @@ func (a *api) handleDebridDeleteLocalSeries(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	jid, existing, ok := a.submitOr503(w, r, jobs.Spec{
-		Kind: "debrid.delete_local", Target: jobTarget("series", id), Trigger: triggerFor(r), Timeout: debridDeleteLocalTimeout,
-		Fn: func(ctx context.Context, _ *jobs.Progress) (any, error) {
-			return a.deps.Automation.DeleteSeriesLocally(ctx, id, season, body.Episode)
+		Kind: "debrid.delete_local", Target: jobTarget("series", id), Trigger: triggerFor(r),
+		Timeout: debridFileRunTimeout(a.debridSeriesFiles(r.Context(), id, season, body.Episode)),
+		Fn: func(ctx context.Context, p *jobs.Progress) (any, error) {
+			return a.deps.Automation.DeleteSeriesLocally(automation.WithFileProgress(ctx, fileProgress(p)), id, season, body.Episode)
 		},
 	})
 	if ok {
@@ -646,18 +702,49 @@ func (a *api) handleDebridDeleteLocalBulk(w http.ResponseWriter, r *http.Request
 	jid, existing, ok := a.submitOr503(w, r, jobs.Spec{
 		Kind: "debrid.delete_local_bulk", Target: body.Media + ":selection", Trigger: triggerFor(r), Timeout: debridBulkDeleteTimeout,
 		Fn: func(ctx context.Context, p *jobs.Progress) (any, error) {
-			return a.deps.Automation.DeleteLocallyBulk(ctx, body.Media, body.IDs, func(done, total int, title string) {
-				msg := "Finishing"
-				if title != "" {
-					msg = title
-				}
-				p.Set(float64(done)/float64(max(total, 1)), msg)
-			})
+			bp := &bulkProgress{p: p}
+			return a.deps.Automation.DeleteLocallyBulk(automation.WithFileProgress(ctx, bp.file), body.Media, body.IDs, bp.title)
 		},
 	})
 	if ok {
 		a.accepted(w, jid, existing, nil)
 	}
+}
+
+// bulkProgress shows a bulk Delete (Locally) on its job, title by title and, within a
+// title, file by file: "Lights · title 3 of 10 · file 41 of 327". Both callbacks come
+// from the job's own goroutine, one at a time.
+type bulkProgress struct {
+	p                *jobs.Progress
+	done, total      int
+	name             string
+	fileDone, fileOf int
+}
+
+func (b *bulkProgress) title(done, total int, name string) {
+	b.done, b.total, b.name, b.fileDone, b.fileOf = done, max(total, 1), name, 0, 0
+	b.show()
+}
+
+func (b *bulkProgress) file(done, total int) {
+	b.fileDone, b.fileOf = done, total
+	b.show()
+}
+
+func (b *bulkProgress) show() {
+	if b.done >= b.total || b.name == "" {
+		b.p.Set(float64(b.done)/float64(b.total), "Finishing up")
+		return
+	}
+	pct := float64(b.done) / float64(b.total)
+	msg := fmt.Sprintf("%s · title %d of %d", b.name, b.done+1, b.total)
+	if b.fileOf > 0 {
+		pct += float64(b.fileDone) / float64(b.fileOf) / float64(b.total)
+		if b.fileDone < b.fileOf {
+			msg += fmt.Sprintf(" · file %d of %d", b.fileDone+1, b.fileOf)
+		}
+	}
+	b.p.Set(pct, msg)
 }
 
 // handleDebridBringBackMovie marks a film's tracks served from TorBox to come back to
