@@ -337,12 +337,12 @@ func TestEveryJobKindHasALabel(t *testing.T) {
 	if len(seen) < 40 {
 		t.Fatalf("found only %d job kinds in the source: is the pattern still right?", len(seen))
 	}
-	for _, k := range []string{reviewImportKind, downloadImportKind} {
+	for _, k := range []string{reviewImportKind, downloadImportKind, scheduler.JobKind} {
 		seen[k] = "httpapi/handimport.go"
 	}
 	for k, p := range seen {
-		if _, ok := jobKindLabels[k]; !ok {
-			t.Errorf("job kind %q (%s) has no words in jobKindLabels", k, p)
+		if !jobs.Labelled(k) {
+			t.Errorf("job kind %q (%s) has no words in jobs.kindLabels (internal/jobs/labels.go)", k, p)
 		}
 	}
 }

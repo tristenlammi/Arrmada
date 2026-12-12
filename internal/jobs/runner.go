@@ -563,7 +563,7 @@ func (r *Runner) publish(e *entry, status string, pct float64, msg, errText stri
 		return
 	}
 	r.bus.Publish(TopicUpdated, map[string]any{
-		"id": e.id, "kind": e.spec.Kind, "target": e.spec.Target, "status": status,
+		"id": e.id, "kind": e.spec.Kind, "label": KindLabel(e.spec.Kind), "target": e.spec.Target, "status": status,
 		"progress": pct, "message": msg, "error": errText,
 	})
 }
