@@ -13,6 +13,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -20,12 +21,15 @@ import (
 	"github.com/tristenlammi/arrmada/internal/toolrun"
 )
 
-// Available reports whether ffmpeg and ffprobe are on PATH.
+// Available reports whether ffmpeg and ffprobe are on PATH. A path lookup, not a run: it's
+// asked on every merge request, and starting both tools each time (with no time limit) cost
+// two processes and could hang the request.
 func Available() bool {
-	if err := toolrun.Command(context.Background(), toolrun.Normal, "ffmpeg", "-version").Run(); err != nil {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		return false
 	}
-	return toolrun.Command(context.Background(), toolrun.Normal, "ffprobe", "-version").Run() == nil
+	_, err := exec.LookPath("ffprobe")
+	return err == nil
 }
 
 // audioInfo is what a source file tells us about itself.
