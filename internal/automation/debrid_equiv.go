@@ -209,7 +209,21 @@ var errPackNumbering = errors.New("the season pack is numbered unlike the show")
 // another order's (DVD against aired). Files whose names state no episode are left out.
 // Anime is refused (ErrEquivAnime).
 func (c *Coordinator) packEpisodes(ctx context.Context, s series.Series, files []debrid.File) (map[[2]int]debrid.File, error) {
-	if s.IsAnime() {
+	return c.mapPackEpisodes(ctx, s, files, false)
+}
+
+// errAnimeAmbiguous is an anime pack the manual picker can't map for certain.
+var errAnimeAmbiguous = errors.New("for anime, a pack is only used when every file names its season and episode (S01E02) and each season it holds has exactly the show's episodes")
+
+// mapPackEpisodes is packEpisodes; manual (TorBox's manual picker, an admin's pick) maps an
+// anime show's pack too, but only when it maps unambiguously: every video file states its
+// season and episode (none numbered absolutely or not at all), and each season the pack
+// holds has exactly as many files as the show has episodes of that season (aired, or with
+// a file). Anything else is refused (errAnimeAmbiguous): another order's seasons would map
+// to episodes the show has, and anime episodes can't be told apart by length.
+func (c *Coordinator) mapPackEpisodes(ctx context.Context, s series.Series, files []debrid.File, manual bool) (map[[2]int]debrid.File, error) {
+	anime := s.IsAnime()
+	if anime && !manual {
 		return nil, ErrEquivAnime
 	}
 	out := map[[2]int]debrid.File{}
@@ -219,6 +233,9 @@ func (c *Coordinator) packEpisodes(ctx context.Context, s series.Series, files [
 		}
 		pr := parser.Parse(filepath.Base(filepath.FromSlash(f.Name)))
 		if !pr.SeasonExplicit || len(pr.Episodes) == 0 || len(pr.AbsoluteEpisodes) > 0 {
+			if anime {
+				return nil, fmt.Errorf("%w (%s doesn't)", errAnimeAmbiguous, filepath.Base(filepath.FromSlash(f.Name)))
+			}
 			continue
 		}
 		for _, ep := range pr.Episodes {
@@ -232,7 +249,43 @@ func (c *Coordinator) packEpisodes(ctx context.Context, s series.Series, files [
 			out[k] = f
 		}
 	}
+	if anime {
+		per := map[int]int{}
+		for k := range out {
+			per[k[0]]++
+		}
+		for sn, n := range per {
+			if want := countedEpisodes(s, sn); n != want {
+				return nil, fmt.Errorf("%w (it has %d files for season %d, the show %d episodes)", errAnimeAmbiguous, n, sn, want)
+			}
+		}
+	}
 	return out, nil
+}
+
+// countedEpisodes is how many of season sn's episodes have aired or have a file.
+func countedEpisodes(s series.Series, sn int) int {
+	n := 0
+	for _, season := range s.Seasons {
+		if season.SeasonNumber != sn {
+			continue
+		}
+		for _, e := range season.Episodes {
+			if episodeCounted(e) {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// episodeCounted reports an episode that has a file or has aired (by its air date).
+func episodeCounted(e series.Episode) bool {
+	if e.HasFile {
+		return true
+	}
+	d, err := time.Parse("2006-01-02", strings.TrimSpace(e.AirDate))
+	return err == nil && !d.After(time.Now())
 }
 
 // episodeSource is the release an episode linked from a pack file is recorded under, as a
@@ -652,6 +705,12 @@ func (c *Coordinator) offloadEquivalentFile(ctx context.Context, u offloadUnit) 
 
 // equivTitleOf reads the film track or episodes behind a unit.
 func (c *Coordinator) equivTitleOf(ctx context.Context, u offloadUnit) (equivTitle, error) {
+	return c.equivTitleOfFor(ctx, u, false)
+}
+
+// equivTitleOfFor is equivTitleOf; manual (TorBox's manual picker) doesn't refuse an anime
+// show here: its pack is mapped strictly, or refused, by mapPackEpisodes.
+func (c *Coordinator) equivTitleOfFor(ctx context.Context, u offloadUnit, manual bool) (equivTitle, error) {
 	var t equivTitle
 	switch u.rows[0].Kind {
 	case debrid.RowMovie, debrid.RowVersion:
@@ -686,7 +745,7 @@ func (c *Coordinator) equivTitleOf(ctx context.Context, u offloadUnit) (equivTit
 		if err != nil {
 			return t, err
 		}
-		if s.IsAnime() {
+		if s.IsAnime() && !manual {
 			return t, ErrEquivAnime
 		}
 		t.show = &s
@@ -719,6 +778,12 @@ func (c *Coordinator) equivTitleOf(ctx context.Context, u offloadUnit) (equivTit
 // would use. For a film: the recorded file (else the torrent's film). For episodes: every
 // episode at the path must map to one and the same file of the pack.
 func (c *Coordinator) equivTarget(ctx context.Context, t equivTitle, rec debrid.EquivalentRecord, files []debrid.File) (file debrid.File, newPath, source string, err error) {
+	return c.equivTargetFor(ctx, t, rec, files, false)
+}
+
+// equivTargetFor is equivTarget; manual maps a pack as the manual picker does
+// (mapPackEpisodes).
+func (c *Coordinator) equivTargetFor(ctx context.Context, t equivTitle, rec debrid.EquivalentRecord, files []debrid.File, manual bool) (file debrid.File, newPath, source string, err error) {
 	if t.movie != nil {
 		f, ok := debrid.File{}, false
 		if rec.FileName != "" {
@@ -737,7 +802,7 @@ func (c *Coordinator) equivTarget(ctx context.Context, t equivTitle, rec debrid.
 		return f, target, rec.Title, nil
 	}
 	s := *t.show
-	mapped, err := c.packEpisodes(ctx, s, files)
+	mapped, err := c.mapPackEpisodes(ctx, s, files, manual)
 	if err != nil {
 		return file, "", "", fmt.Errorf("%w: %v", ErrEquivNoFile, err)
 	}
@@ -809,6 +874,12 @@ func (c *Coordinator) equivCheck(ctx context.Context, t equivTitle, u offloadUni
 	if why := c.quality.SwapAudioFits(ctx, t.profile, t.origLang, a.AudioLangs, b.AudioLangs); why != "" {
 		return nil, fmt.Errorf("%w: %s", ErrEquivWorse, why)
 	}
+	return c.equivRecordCols(t, u, file, source, newPath, link), nil
+}
+
+// equivRecordCols is each row's new record after a swap onto another release: what an
+// import of it writes.
+func (c *Coordinator) equivRecordCols(t equivTitle, u offloadUnit, file debrid.File, source, newPath, link string) []debrid.RowValues {
 	var out []debrid.RowValues
 	for _, r := range u.rows {
 		cols := map[string]any{
@@ -831,14 +902,18 @@ func (c *Coordinator) equivCheck(ctx context.Context, t equivTitle, u offloadUni
 		}
 		out = append(out, debrid.RowValues{Row: r, Cols: cols})
 	}
-	return out, nil
+	return out
 }
 
 // afterEquivSwap is the bookkeeping of a finished swap, as an import of the release does
 // it: the imports row (so the exact check finds the torrent), the history line, and the
 // outbox row that tells Plex and Jellyfin (and Subtitles) about the file.
 func (c *Coordinator) afterEquivSwap(ctx context.Context, t equivTitle, u offloadUnit, rec debrid.EquivalentRecord, it debrid.Item, f debrid.File, newPath string) {
-	line := fmt.Sprintf("%s, release %s)", strings.TrimSuffix(DeletedLocally, ")"), rec.Title)
+	c.afterSwapRecord(ctx, t, u, rec, it, f, newPath, fmt.Sprintf("%s, release %s)", strings.TrimSuffix(DeletedLocally, ")"), rec.Title))
+}
+
+// afterSwapRecord is afterEquivSwap with its history line.
+func (c *Coordinator) afterSwapRecord(ctx context.Context, t equivTitle, u offloadUnit, rec debrid.EquivalentRecord, it debrid.Item, f debrid.File, newPath, line string) {
 	tail := ""
 	if newPath != u.path && len(library.PairedSidecars(u.path)) > 0 {
 		// Subtitles are never moved or deleted here; with the new name they no longer pair.
