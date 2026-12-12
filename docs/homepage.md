@@ -10,6 +10,9 @@ downloading, requests waiting, what needs you, disk space and whether an update 
 It shows **counts only** — never a title, a person's name, a folder or anything about what
 anyone watches or listens to.
 
+Using [Homarr](https://homarr.dev) instead? The same key and numbers work there:
+see [Arrmada on a Homarr dashboard](homarr.md).
+
 ## Set it up
 
 ### 1. Make a widget key in Arrmada
