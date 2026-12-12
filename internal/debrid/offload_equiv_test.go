@@ -371,7 +371,7 @@ func TestEquivalentMovedCrashRecovery(t *testing.T) {
 						t.Fatal(err)
 					}
 				case "recorded":
-					if err := e.s.recordEquivRows(ctx, req.Rows, e.lib, e.newPath, fileRow, want.Size(), vals); err != nil {
+					if err := e.s.recordEquivRows(ctx, req.Rows, e.lib, e.newPath, fileRow, want.Size(), vals, CacheEquivalent); err != nil {
 						t.Fatal(err)
 					}
 				case "aside":
@@ -421,7 +421,7 @@ func TestEquivalentMovedRecoveryWithAnIntruder(t *testing.T) {
 	if err := debridpath.PlaceLink(e.newPath, tmp, target); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.s.recordEquivRows(ctx, req.Rows, e.lib, e.newPath, fileRow, want.Size(), vals); err != nil {
+	if err := e.s.recordEquivRows(ctx, req.Rows, e.lib, e.newPath, fileRow, want.Size(), vals, CacheEquivalent); err != nil {
 		t.Fatal(err)
 	}
 	if err := debridpath.SetAside(e.lib, entry.OldAside, want); err != nil {

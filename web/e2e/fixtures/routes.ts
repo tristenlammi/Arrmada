@@ -12,6 +12,7 @@ import * as debridRequests from "./debridRequests";
 import * as debridOffload from "./debridOffload";
 import * as debridKeeper from "./debridKeeper";
 import * as debridEquivalents from "./debridEquivalents";
+import * as torboxPicker from "./torboxPicker";
 import { NOW } from "./clock";
 
 export interface MockRoute {
@@ -326,5 +327,6 @@ export function routes(p: PersonaInfo): MockRoute[] {
     ...debridOffload.routes(),
     ...debridKeeper.routes(),
     ...debridEquivalents.routes(),
+    ...torboxPicker.routes(),
   ];
 }

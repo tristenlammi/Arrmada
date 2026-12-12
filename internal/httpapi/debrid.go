@@ -63,6 +63,8 @@ func (a *api) registerDebridRoutes(mux *router) {
 	mux.HandleFunc("POST /api/v1/debrid/delete-local", a.requireRole(auth.RoleAdmin, a.debridRoute(a.handleDebridDeleteLocalBulk)))
 	mux.HandleFunc("POST /api/v1/debrid/movies/{id}/bring-back", a.requireRole(auth.RoleAdmin, a.debridRoute(a.handleDebridBringBackMovie)))
 	mux.HandleFunc("POST /api/v1/debrid/series/{id}/bring-back", a.requireRole(auth.RoleAdmin, a.debridRoute(a.handleDebridBringBackSeries)))
+	// The TorBox section of Choose release: a manual pick of a cached release (admin).
+	a.registerDebridPickerRoutes(mux)
 	// Dismiss a TorBox removal that failed, from the card (admin).
 	mux.HandleFunc("DELETE /api/v1/debrid/cleanup/{torrent}", a.requireRole(auth.RoleAdmin, a.debridRoute(a.handleDebridDismissCleanup)))
 	// Turning off with films or episodes served from TorBox (Phase 5): bring them back

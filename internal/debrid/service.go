@@ -69,6 +69,9 @@ type Service struct {
 	// Items whose removal is running, so a sweep doesn't queue one twice.
 	inflightMu sync.Mutex
 	inflight   map[int64]bool
+	// held is the TorBox items (by torrent id) a running manual pick is using: one with no
+	// files left isn't queued for removal meanwhile (HoldItem).
+	held map[string]int
 
 	// CallTimeout bounds each TorBox call a removal makes (0 = 60 s; tests shorten it).
 	CallTimeout time.Duration

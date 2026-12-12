@@ -166,6 +166,20 @@ func (s *Service) CachedAmong(ctx context.Context, hashes []string) (map[string]
 	return s.Provider.CheckCached(ctx, clean)
 }
 
+// AccountNow is the account as TorBox answers now (On or Paused, bounded like a pick): the
+// manual picker reads the plan's per-download limit and whether it may add.
+func (s *Service) AccountNow(ctx context.Context) (Account, error) {
+	if !s.Active(ctx) || s.Provider == nil {
+		return Account{}, ErrOff
+	}
+	ctx, cancel := context.WithTimeout(ctx, pickTimeout)
+	defer cancel()
+	return s.Provider.Account(ctx)
+}
+
+// CoolingDown reports whether the account says it may not add yet.
+func (s *Service) CoolingDown(a Account) bool { return s.coolingDown(a) }
+
 // outagePause is how long the request path leaves TorBox alone after a failed call.
 const outagePause = 5 * time.Minute
 

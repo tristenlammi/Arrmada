@@ -190,6 +190,7 @@ export function HeroActions({ series, onChange, flash, extraItems = [] }: { seri
           subtitle="Whole-series search. Pick any pack or episode to grab."
           fetchReleases={() => api.seriesReleases(series.id)}
           onGrab={async (rel) => { await api.grabSeries(series.id, { token: rel.token ?? "" }); onChange(); }}
+          torbox={{ kind: "series", id: series.id, onPicked: onChange }}
           onClose={close}
         />
       )}

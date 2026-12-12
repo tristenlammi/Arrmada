@@ -436,6 +436,7 @@ function VersionCard({ movie, version, onChange, onCleared, flash, profileName }
           fetchReleases={() => api.movieReleases(movieId, version.id)}
           onGrab={async (rel) => { await api.grab({ token: rel.token ?? "", movie_id: movieId, version_id: version.id }); onChange(); }}
           onBlock={async (rel) => { await api.blockRelease(movieId, { token: rel.token ?? "", search_again: true }); flash(`Blocklisted "${rel.summary}" — searching for an alternate.`); onChange(); }}
+          torbox={{ kind: "movie", id: movieId, onPicked: onChange }}
           onClose={() => setPanel(null)}
         />
       )}
@@ -1340,6 +1341,7 @@ function Toolbar({ movie, onChange, flash }: { movie: Movie; onChange: () => voi
           fetchReleases={() => api.movieReleases(movie.id)}
           onGrab={async (rel) => { await api.grab({ token: rel.token ?? "", movie_id: movie.id }); onChange(); }}
           onBlock={async (rel) => { await api.blockRelease(movie.id, { token: rel.token ?? "", search_again: true }); flash(`Blocklisted "${rel.summary}" — searching for an alternate.`); onChange(); }}
+          torbox={{ kind: "movie", id: movie.id, onPicked: onChange }}
           onClose={() => setShowSearch(false)}
         />
       )}

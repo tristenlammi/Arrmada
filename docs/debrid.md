@@ -316,6 +316,68 @@ file must be monitored, and a show's searching on). It keeps playing from TorBox
 download is imported; then the local file replaces the link, whatever its quality. It works
 while TorBox is Paused too.
 
+## Choosing a TorBox release yourself
+
+For admins. A film's **Interactive search** (and each version's **Search**), a season's
+**Choose release…** and a show's **Choose release…** have a **TorBox** section above the
+usual list while TorBox is **On**. While it's Paused the section shows, read only; while
+it's Off, or for anyone but an admin, there's no section and nothing asks TorBox.
+
+The section lists the releases of that very search that TorBox has cached right now (one
+cache check for all of them). For a season: season packs, and complete-series or
+multi-season packs that hold the season. For the whole show: complete-series and
+multi-season packs. A release whose hash Arrmada didn't read (its indexer gives only a
+.torrent link, and the search's three .torrent fetches went on others) is listed under
+"couldn't be checked"; **Check** fetches that one's .torrent and asks TorBox. Each row
+says:
+
+- the quality, the size and the pack (season pack, "S01–S15 complete");
+- the coverage of your episodes, from the file list TorBox gives, matched only by the
+  season and episode each file's name states (S01E02): "23/23 episodes", "S01–S15:
+  327/327". When TorBox lists no files: "coverage unknown" (each file is matched once it's
+  added; anything it doesn't hold stays as it is);
+- how many episodes (or the film) with no file it would fill, how many local files it would
+  replace, and how it compares with them under your quality profile: better, as good,
+  lower, or lower than some;
+- warnings, in amber: lower quality, audio languages your file has that the release's name
+  doesn't, a different cut (Extended, Director's Cut…). These are only warnings: you
+  chose the release.
+
+**Use this…** opens a confirmation that lists exactly what happens: each local file and the
+TorBox file it maps to, with sizes, the comparison and anything lost; the films or
+episodes with no file it links; what stays as it is and why (already served from TorBox,
+the pack has no file for it, a double episode the pack splits…); and the space freed. It
+says when the title is set to **Keep local** (picking still works: it's your choice, and
+Keep local stays set for new downloads). **Take from TorBox** runs it as a job, file by
+file, and the section then lists what happened to each file:
+
+- **Films and episodes with no file** are linked from TorBox exactly like a new download
+  TorBox had cached, and say **From TorBox** in History.
+- **Local files** go through **Delete (Locally)** onto the release. Each one first needs:
+  - the recycle bin on (the local file goes there, so it can be put back);
+  - its episode matched by the season and episode the TorBox file's own name states;
+  - TorBox's copy to show up in `/mnt/debrid/arrmada` (the rclone mount must be running)
+    and ffprobe to read it, with a video stream;
+  - its running time within **2 minutes** of your file's (per film or episode; the search
+    for other releases is stricter, within seconds). A different episode or a different
+    cut is further off than that;
+  - for anime: a pack whose every file names its season and episode, with each season it
+    holds matching your episodes exactly. Anything less certain is refused, and nothing is
+    touched.
+
+  The profile's "at least as good" rule doesn't apply here, and a different cut or lost
+  audio language is a warning, not a refusal. A file that fails a check stays on disk,
+  untouched, and the summary says why. If Arrmada stops part way, the file being swapped
+  is put back by itself, as for any Delete (Locally).
+
+The release is added to your TorBox account as Arrmada's (unless it's already there as
+yours: then it stays yours and is never removed by Arrmada), and from then on it's like any
+other file served from TorBox: the keeper adds it back if TorBox drops it, **Bring back
+locally** works, and turning TorBox off brings it back or drops it. A complete-series pack
+used by several seasons is one item in your account; it's removed only when no episode
+uses it any more. Only the files you confirmed are touched: nothing automatic (the search
+for other releases, new downloads, Delete (Locally)) changes.
+
 ## Keeping TorBox's items
 
 TorBox removes an item from your account when nobody has read from it for 30 days, and

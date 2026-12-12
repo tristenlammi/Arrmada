@@ -240,6 +240,9 @@ type pickState struct {
 	season   *seasonStep            // show: the file being linked
 	recorded bool                   // a film's record, or at least one episode's, landed
 	took     indexer.Release
+	// only, for a manual pick (Choose release → TorBox), is the episodes the admin confirmed
+	// filling (season, episode); nil for a grab: any episode the plan wants.
+	only map[[2]int]bool
 }
 
 // seasonStep is one season file's links in progress.
@@ -652,6 +655,13 @@ type seasonFile struct {
 // local file (that upgrade downloads locally), the files disagree on their episodes, or
 // the release split episodes into parts.
 func (c *Coordinator) planSeason(ctx context.Context, s series.Series, releaseName string, files []debrid.File) ([]seasonFile, error) {
+	return c.planSeasonOnly(ctx, s, releaseName, files, nil)
+}
+
+// planSeasonOnly is planSeason for the episodes in only (nil: any). A manual pick passes the
+// episodes with no file it was confirmed for: the rest of the pack's episodes are left out
+// (an episode with a local file goes through the picker's swap instead, never here).
+func (c *Coordinator) planSeasonOnly(ctx context.Context, s series.Series, releaseName string, files []debrid.File, only map[[2]int]bool) ([]seasonFile, error) {
 	release := parser.Parse(releaseName)
 	var resolved []resolvedVideo
 	var plan []seasonFile
@@ -685,6 +695,9 @@ func (c *Coordinator) planSeason(ctx context.Context, s series.Series, releaseNa
 			sf.source = releaseName
 		}
 		for _, r := range known {
+			if only != nil && !only[[2]int{r.Season, r.Episode}] {
+				continue
+			}
 			want, escape := c.episodeGate(ctx, s, r.Season, r.Episode, rel, sf.source, f.Size, len(known))
 			if !want {
 				continue
@@ -752,7 +765,7 @@ func (c *Coordinator) importDebridSeason(ctx context.Context, st *pickState, s s
 	var plan []seasonFile
 	if len(p.Cached.Files) > 0 {
 		var err error
-		if plan, err = c.planSeason(ctx, s, rel.Title, cachedFiles(p.Cached)); err != nil {
+		if plan, err = c.planSeasonOnly(ctx, s, rel.Title, cachedFiles(p.Cached), st.only); err != nil {
 			return 0, err
 		}
 	}
@@ -766,7 +779,7 @@ func (c *Coordinator) importDebridSeason(ctx context.Context, st *pickState, s s
 	}
 	st.setAcq(acq)
 	if plan == nil {
-		if plan, err = c.planSeason(ctx, s, rel.Title, acq.Item.Files); err != nil {
+		if plan, err = c.planSeasonOnly(ctx, s, rel.Title, acq.Item.Files, st.only); err != nil {
 			c.debrid.Discard(acq)
 			return 0, err
 		}

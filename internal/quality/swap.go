@@ -120,3 +120,41 @@ func (s *Service) SwapAudioFits(ctx context.Context, ref, origLang string, local
 	}
 	return ""
 }
+
+// Swap verdicts: how a release compares with the local file under the profile, for TorBox's
+// manual picker (Choose release → TorBox). Information only: the admin decides.
+const (
+	SwapBetter  = "better"
+	SwapSame    = "same"
+	SwapLower   = "lower"
+	SwapUnknown = "unknown"
+)
+
+// SwapCompare says whether candRelease is better than, as good as or lower than the current
+// file under the profile ref, with why when it's lower (SwapAcceptable's reason). Unknown
+// when the local file's quality can't be read. Nothing is refused here: the manual picker
+// shows a lower release in amber and lets the admin take it.
+func (s *Service) SwapCompare(ctx context.Context, ref, candRelease string, candSizeGB float64, runtimeMin int, current CurrentFile) (verdict, why string) {
+	if strings.TrimSpace(candRelease) == "" {
+		return SwapUnknown, "the release has no name to judge"
+	}
+	if strings.TrimSpace(current.Release) == "" && current.Facts == nil {
+		return SwapUnknown, "the local file's quality isn't known"
+	}
+	p, e := s.Resolve(ctx, ref)
+	bar := current.upgradeBar(p, e)
+	if bar.resRank == 0 {
+		return SwapUnknown, "the local file's resolution isn't known"
+	}
+	if ok, why := s.SwapAcceptable(ctx, ref, candRelease, candSizeGB, runtimeMin, current); !ok {
+		return SwapLower, why
+	}
+	cand := current.arriving(candRelease, candSizeGB).WithLanguage(current.OrigLanguage)
+	if runtimeMin > 0 {
+		cand = cand.WithRuntime(runtimeMin)
+	}
+	if _, ok := bar.gain(TriggerAny, e.Evaluate(p, cand)); ok {
+		return SwapBetter, ""
+	}
+	return SwapSame, ""
+}

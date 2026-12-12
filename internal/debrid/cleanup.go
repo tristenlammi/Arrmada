@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tristenlammi/arrmada/internal/safego"
@@ -196,8 +197,52 @@ func (s *Service) dropUnusedFileLocked(ctx context.Context, id int64) error {
 	return s.markForDeleteLocked(ctx, itemID)
 }
 
-// markForDeleteLocked marks an item with no files 'deleting' and queues its removal.
+// HoldItem keeps the TorBox item remote (a torrent id) from being queued for removal while
+// it has no files, until release: a manual pick uses one item for a whole season, file by
+// file, and a file that stays local mustn't send the item away before the next one is
+// tried. After release the item goes the usual way (Discard, the sweep's pruning).
+func (s *Service) HoldItem(remote string) (release func()) {
+	s.inflightMu.Lock()
+	defer s.inflightMu.Unlock()
+	if s.held == nil {
+		s.held = map[string]int{}
+	}
+	s.held[remote]++
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			s.inflightMu.Lock()
+			defer s.inflightMu.Unlock()
+			if s.held[remote]--; s.held[remote] <= 0 {
+				delete(s.held, remote)
+			}
+		})
+	}
+}
+
+// itemHeld reports whether item row itemID is held (HoldItem).
+func (s *Service) itemHeld(ctx context.Context, itemID int64) bool {
+	s.inflightMu.Lock()
+	n := len(s.held)
+	s.inflightMu.Unlock()
+	if n == 0 {
+		return false
+	}
+	var remote string
+	if err := s.DB.QueryRowContext(ctx, `SELECT remote_id FROM debrid_items WHERE id = ?`, itemID).Scan(&remote); err != nil {
+		return false
+	}
+	s.inflightMu.Lock()
+	defer s.inflightMu.Unlock()
+	return remote != "" && s.held[remote] > 0
+}
+
+// markForDeleteLocked marks an item with no files 'deleting' and queues its removal. A
+// held item (HoldItem) is left for its holder.
 func (s *Service) markForDeleteLocked(ctx context.Context, itemID int64) error {
+	if s.itemHeld(ctx, itemID) {
+		return nil
+	}
 	res, err := s.DB.ExecContext(ctx, `UPDATE debrid_items SET status = ? WHERE id = ? AND status NOT IN (?, ?)
 		AND NOT EXISTS (SELECT 1 FROM debrid_files WHERE item_id = ?)`, itemDeleting, itemID, itemDeleted, itemForgotten, itemID)
 	if err != nil {

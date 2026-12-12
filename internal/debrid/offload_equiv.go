@@ -49,6 +49,40 @@ type EquivalentSwap struct {
 	// Check probes the local file and the link (at a temp name) and answers each row's new
 	// record. Any error leaves the local file as it was.
 	Check func(ctx context.Context, local, link string) ([]RowValues, error)
+	// Manual is an admin's pick in Choose release (TorBox's manual picker): the rows may read
+	// any cache state (the release was chosen, not found by the search), and Check runs the
+	// picker's gates. Everything else is as for an equivalent: the locks, the journal, the
+	// recovery, the normal delete.
+	Manual bool
+}
+
+// state is the cache state the rows must read: equivalent, or any for a manual pick ("").
+func (e *EquivalentSwap) state() string {
+	if e.Manual {
+		return ""
+	}
+	return CacheEquivalent
+}
+
+// ManualRuntimeTolerance is how far TorBox's copy's running time may be from the local
+// file's for a manual pick (Choose release → TorBox), per film or episode. Looser than the
+// search for other releases (SameContent: seconds), because the admin chose the release; a
+// different episode or a different cut is still minutes off.
+const ManualRuntimeTolerance = 2 * time.Minute
+
+// SameRuntime checks a manually picked release's copy against the local file: it has a
+// video stream, both lengths can be read, and they're within tol of each other.
+func SameRuntime(local, copy Layout, tol time.Duration) error {
+	if !copy.HasVideo() {
+		return fmt.Errorf("%w: it has no video stream", ErrNotSameContent)
+	}
+	if local.Seconds <= 0 || copy.Seconds <= 0 {
+		return fmt.Errorf("%w: its length can't be read", ErrNotSameContent)
+	}
+	if math.Abs(local.Seconds-copy.Seconds) > tol.Seconds() {
+		return fmt.Errorf("%w: %s long here, %s on TorBox (more than %s apart)", ErrNotSameContent, length(local.Seconds), length(copy.Seconds), tol)
+	}
+	return nil
 }
 
 // RowValues is one row's columns: the new record Check answers, or the old one kept in the
@@ -224,7 +258,10 @@ func dbValue(v any) any {
 
 // recordEquivRows records the rows at newPath, served by fileRow, with the release's record
 // (vals), each only while it's still local at lib with size bytes recorded.
-func (s *Service) recordEquivRows(ctx context.Context, rows []RowRef, lib, newPath string, fileRow, size int64, vals []RowValues) error {
+//
+// state is the cache state each row must still read (equivalent; "" for a manual pick:
+// any).
+func (s *Service) recordEquivRows(ctx context.Context, rows []RowRef, lib, newPath string, fileRow, size int64, vals []RowValues, state string) error {
 	s.cleanupMu.Lock()
 	defer s.cleanupMu.Unlock()
 	return store.WithTx(ctx, s.DB, func(tx *sql.Tx) error {
@@ -241,8 +278,12 @@ func (s *Service) recordEquivRows(ctx context.Context, rows []RowRef, lib, newPa
 				args = append(args, cols[c])
 			}
 			q += pathCol + ` = ?, has_file = 1, source = 'debrid', debrid_file_id = ?
-				WHERE id = ? AND source = 'local' AND has_file = 1 AND ` + pathCol + ` = ? AND ` + sizeExpr(r.Kind) + ` = ? AND cache_state = ?`
-			args = append(args, newPath, fileRow, r.ID, lib, size, CacheEquivalent)
+				WHERE id = ? AND source = 'local' AND has_file = 1 AND ` + pathCol + ` = ? AND ` + sizeExpr(r.Kind) + ` = ?`
+			args = append(args, newPath, fileRow, r.ID, lib, size)
+			if state != "" {
+				q += ` AND cache_state = ?`
+				args = append(args, state)
+			}
 			up, err := tx.ExecContext(ctx, q, args...)
 			if err != nil {
 				return err
@@ -337,7 +378,7 @@ func (s *Service) offloadMoved(ctx context.Context, req OffloadRequest, lib, new
 	if req.Checked != nil && !debridpath.SameFile(want, req.Checked) {
 		return res, fmt.Errorf("%s changed since it was checked: %w", filepath.Base(lib), ErrNotLocal)
 	}
-	if err := s.rowsLocalAt(ctx, req.Rows, lib, want.Size(), CacheEquivalent); err != nil {
+	if err := s.rowsLocalAt(ctx, req.Rows, lib, want.Size(), eq.state()); err != nil {
 		return res, err
 	}
 	if _, err := os.Lstat(newPath); err == nil {
@@ -436,7 +477,7 @@ func (s *Service) offloadMoved(ctx context.Context, req OffloadRequest, lib, new
 		return res, err
 	}
 	step("placed")
-	if err = s.recordEquivRows(ctx, req.Rows, lib, newPath, fileRow, want.Size(), vals); err != nil {
+	if err = s.recordEquivRows(ctx, req.Rows, lib, newPath, fileRow, want.Size(), vals, eq.state()); err != nil {
 		return res, err
 	}
 	step("recorded")
