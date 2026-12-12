@@ -405,7 +405,7 @@ func TestLibraryCachedCounts(t *testing.T) {
 	for id, want := range map[int64]TitleCache{
 		1: {Files: 2, Exact: 1, ExactBytes: 100, Equivalent: 1, Cached: 2, Offload: 2, OffloadBytes: 1100},
 		2: {Files: 2, Equivalent: 1, Cached: 1, Offload: 1, OffloadBytes: 200},
-		3: {Files: 1, Exact: 1, ExactBytes: 300, Served: 1, Cached: 1},
+		3: {Files: 1, Exact: 1, ExactBytes: 300, Served: 1, Cached: 1, ServedBytes: 300},
 		4: {Files: 1, None: 1},
 	} {
 		if got := lib.Titles[id]; got != want {
@@ -422,5 +422,71 @@ func TestLibraryCachedCounts(t *testing.T) {
 	}
 	if got := sl.Titles[10]; got.Files != 2 || got.Cached != 1 || got.Offload != 1 || got.OffloadBytes != 10 {
 		t.Errorf("show: %+v", got)
+	}
+}
+
+// The lists' served bytes are the served part of each title's Size: a film's main file
+// (not its other tracks), a show's regular-season episodes each counted (as its stats sum
+// them). The lists subtract them to show what's on disk.
+func TestLibraryServedBytes(t *testing.T) {
+	ctx := context.Background()
+	s, _, db, _ := newService(t)
+	turnOn(t, s)
+	// Film 1: main file served, a local 4K track. Film 2: local main file, a served track
+	// (not part of its Size). Film 3: local.
+	exec(t, db, `INSERT INTO movies (id, tmdb_id, title, has_file, movie_file_path, media_json, cache_state) VALUES
+		(1, 1, 'A', 1, '/mnt/A.mkv', '{"size_bytes":100}', 'exact'),
+		(2, 2, 'B', 1, '/m/B.mkv', '{"size_bytes":200}', 'exact'),
+		(3, 3, 'C', 1, '/m/C.mkv', '{"size_bytes":300}', 'none')`)
+	exec(t, db, `UPDATE movies SET source = 'debrid' WHERE id = 1`)
+	exec(t, db, `INSERT INTO movie_versions (movie_id, label, has_file, file_path, size_bytes, cache_state, source) VALUES
+		(1, '4K', 1, '/m/A4k.mkv', 1000, 'none', 'local'), (2, '4K', 1, '/mnt/B4k.mkv', 2000, 'exact', 'debrid')`)
+	lib, err := s.MovieLibrary(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[int64]struct {
+		served int
+		bytes  int64
+	}{1: {1, 100}, 2: {1, 0}, 3: {0, 0}} {
+		if got := lib.Titles[id]; got.Served != want.served || got.ServedBytes != want.bytes {
+			t.Errorf("film %d: served %d (%d bytes), want %d (%d bytes)", id, got.Served, got.ServedBytes, want.served, want.bytes)
+		}
+	}
+	if lib.ServedBytes != 100 {
+		t.Errorf("films served bytes %d, want 100", lib.ServedBytes)
+	}
+
+	// Show 10: every episode served, a double episode (two rows, one file) and a special.
+	// Show 11: one of two served. Show 12: all local.
+	exec(t, db, `INSERT INTO series (id, tmdb_id, title) VALUES (10, 100, 'All'), (11, 101, 'Mixed'), (12, 102, 'Local')`)
+	exec(t, db, `INSERT INTO episodes (series_id, season_number, episode_number, has_file, file_path, size_bytes, cache_state, source) VALUES
+		(10, 1, 1, 1, '/mnt/S01E01.mkv', 10, 'exact', 'debrid'),
+		(10, 1, 2, 1, '/mnt/S01E02-E03.mkv', 20, 'exact', 'debrid'),
+		(10, 1, 3, 1, '/mnt/S01E02-E03.mkv', 20, 'exact', 'debrid'),
+		(10, 0, 1, 1, '/mnt/S00E01.mkv', 5, 'exact', 'debrid'),
+		(11, 1, 1, 1, '/mnt/M01.mkv', 40, 'exact', 'debrid'),
+		(11, 1, 2, 1, '/tv/M02.mkv', 50, 'exact', 'local'),
+		(12, 1, 1, 1, '/tv/L01.mkv', 60, 'none', 'local')`)
+	sl, err := s.SeriesLibrary(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[int64]struct {
+		served, files int
+		bytes         int64
+	}{10: {3, 3, 50}, 11: {1, 2, 40}, 12: {0, 1, 0}} {
+		if got := sl.Titles[id]; got.Served != want.served || got.Files != want.files || got.ServedBytes != want.bytes {
+			t.Errorf("show %d: %d of %d served (%d bytes), want %d of %d (%d bytes)", id, got.Served, got.Files, got.ServedBytes, want.served, want.files, want.bytes)
+		}
+	}
+	if sl.ServedBytes != 90 {
+		t.Errorf("shows served bytes %d, want 90", sl.ServedBytes)
+	}
+	// The served bytes match the show's Size column (its stats sum every regular-season
+	// episode's size_bytes), so Size minus served is what's on disk.
+	var size int64
+	if err := db.QueryRow(`SELECT SUM(size_bytes) FROM episodes WHERE series_id = 10 AND season_number > 0`).Scan(&size); err != nil || size != sl.Titles[10].ServedBytes {
+		t.Errorf("show 10's Size %d, served %d (%v)", size, sl.Titles[10].ServedBytes, err)
 	}
 }

@@ -29,14 +29,21 @@ type TitleCache struct {
 	// or another release recorded, still on disk), and their size.
 	Offload      int   `json:"offload"`
 	OffloadBytes int64 `json:"offload_bytes"`
+	// ServedBytes is the part of the title's listed Size that plays from TorBox: the
+	// lists subtract it to show the size on disk. It is measured the way the Size column
+	// is: a film's main file only; a show's regular-season episodes, each counted (as the
+	// show's stats sum them).
+	ServedBytes int64 `json:"served_bytes"`
 }
 
 // LibraryCache is a whole library list's indicator.
 type LibraryCache struct {
 	Titles map[int64]TitleCache `json:"titles"`
 	// ExactBytes is what could be served from TorBox: the size of every exact file.
-	ExactBytes int64        `json:"exact_bytes"`
-	LastSweep  *SweepReport `json:"last_sweep,omitempty"`
+	ExactBytes int64 `json:"exact_bytes"`
+	// ServedBytes is the whole list's served_bytes: what plays from TorBox now.
+	ServedBytes int64        `json:"served_bytes"`
+	LastSweep   *SweepReport `json:"last_sweep,omitempty"`
 }
 
 // MovieLibrary is the Movies list's indicator, per film.
@@ -47,10 +54,10 @@ func (s *Service) MovieLibrary(ctx context.Context) (LibraryCache, error) {
 	out := LibraryCache{Titles: map[int64]TitleCache{}, LastSweep: s.lastSweep(ctx)}
 	rows, err := s.DB.QueryContext(ctx, `
 		SELECT id, cache_state,
-		       COALESCE(CASE WHEN json_valid(media_json) THEN json_extract(media_json, '$.size_bytes') END, 0), source = 'debrid'
+		       COALESCE(CASE WHEN json_valid(media_json) THEN json_extract(media_json, '$.size_bytes') END, 0), source = 'debrid', 1
 		  FROM movies WHERE has_file = 1 AND movie_file_path != ''
 		UNION ALL
-		SELECT movie_id, cache_state, size_bytes, source = 'debrid' FROM movie_versions WHERE has_file = 1 AND file_path != ''`)
+		SELECT movie_id, cache_state, size_bytes, source = 'debrid', 0 FROM movie_versions WHERE has_file = 1 AND file_path != ''`)
 	if err != nil {
 		return out, err
 	}
@@ -58,25 +65,31 @@ func (s *Service) MovieLibrary(ctx context.Context) (LibraryCache, error) {
 	for rows.Next() {
 		var id, size int64
 		var state string
-		var served bool
-		if err := rows.Scan(&id, &state, &size, &served); err != nil {
+		var served, main bool
+		if err := rows.Scan(&id, &state, &size, &served, &main); err != nil {
 			return out, err
 		}
-		out.add(id, state, size, served)
+		listed := int64(0) // the list's Size is the main file's
+		if main {
+			listed = size
+		}
+		out.add(id, state, size, listed, served)
 	}
 	return out, rows.Err()
 }
 
 // SeriesLibrary is the TV list's indicator, per series. A file serving two episodes
 // counts once, and counts as cached only when its episodes all read the same (as Delete
-// (Locally) takes such a file only whole).
+// (Locally) takes such a file only whole). Its served bytes are summed per regular-season
+// episode, as the show's Size is.
 func (s *Service) SeriesLibrary(ctx context.Context) (LibraryCache, error) {
 	if !s.Active(ctx) {
 		return LibraryCache{}, ErrOff
 	}
 	out := LibraryCache{Titles: map[int64]TitleCache{}, LastSweep: s.lastSweep(ctx)}
 	rows, err := s.DB.QueryContext(ctx, `
-		SELECT series_id, MIN(cache_state), MAX(cache_state), MAX(size_bytes), MAX(source = 'debrid')
+		SELECT series_id, MIN(cache_state), MAX(cache_state), MAX(size_bytes), MAX(source = 'debrid'),
+		       COALESCE(SUM(CASE WHEN season_number > 0 THEN size_bytes ELSE 0 END), 0)
 		  FROM episodes WHERE has_file = 1 AND file_path != ''
 		 GROUP BY series_id, file_path`)
 	if err != nil {
@@ -84,22 +97,23 @@ func (s *Service) SeriesLibrary(ctx context.Context) (LibraryCache, error) {
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id, size int64
+		var id, size, listed int64
 		var lo, hi string
 		var served bool
-		if err := rows.Scan(&id, &lo, &hi, &size, &served); err != nil {
+		if err := rows.Scan(&id, &lo, &hi, &size, &served, &listed); err != nil {
 			return out, err
 		}
 		state := lo
 		if lo != hi {
 			state = "mixed" // the episodes in one file read differently: not cached as a whole
 		}
-		out.add(id, state, size, served)
+		out.add(id, state, size, listed, served)
 	}
 	return out, rows.Err()
 }
 
-func (l *LibraryCache) add(id int64, state string, size int64, served bool) {
+// add counts one file. listed is its share of the title's Size column (see ServedBytes).
+func (l *LibraryCache) add(id int64, state string, size, listed int64, served bool) {
 	t := l.Titles[id]
 	t.Files++
 	switch state {
@@ -118,6 +132,8 @@ func (l *LibraryCache) add(id int64, state string, size int64, served bool) {
 	case served:
 		t.Served++
 		t.Cached++
+		t.ServedBytes += listed
+		l.ServedBytes += listed
 	case state == CacheExact || state == CacheEquivalent:
 		t.Cached++
 		t.Offload++

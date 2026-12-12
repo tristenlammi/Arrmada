@@ -179,6 +179,31 @@ func TestDebridTurnOnAndIndicator(t *testing.T) {
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"exact_bytes":1000`) {
 		t.Errorf("library: HTTP %d %s", rec.Code, rec.Body)
 	}
+	// A film served from TorBox: the list says so, with the size it no longer takes on
+	// disk (the lists show Size minus served_bytes as on disk).
+	if _, err := db.Exec(`INSERT INTO movies (id, tmdb_id, title, has_file, movie_file_path, media_json, source) VALUES (2, 2, 'Ronin', 1, '/mnt/Ronin.mkv', '{"size_bytes":700}', 'debrid')`); err != nil {
+		t.Fatal(err)
+	}
+	rec = s.do("GET", "/api/v1/debrid/movies", mgr)
+	var lib struct {
+		Titles map[string]struct {
+			Served      int   `json:"served"`
+			ServedBytes int64 `json:"served_bytes"`
+		} `json:"titles"`
+		ServedBytes int64 `json:"served_bytes"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &lib); err != nil || rec.Code != http.StatusOK {
+		t.Fatalf("library: HTTP %d %s (%v)", rec.Code, rec.Body, err)
+	}
+	if got := lib.Titles["2"]; got.Served != 1 || got.ServedBytes != 700 || lib.ServedBytes != 700 {
+		t.Errorf("served film: %+v, list served_bytes %d, want 1 served, 700 bytes", got, lib.ServedBytes)
+	}
+	if got := lib.Titles["1"]; got.Served != 0 || got.ServedBytes != 0 {
+		t.Errorf("local film: %+v, want nothing served", got)
+	}
+	if _, err := db.Exec(`DELETE FROM movies WHERE id = 2`); err != nil {
+		t.Fatal(err)
+	}
 	if rec := s.do("GET", "/api/v1/debrid/movies/404", mgr); rec.Code != http.StatusNotFound {
 		t.Errorf("unknown film: HTTP %d", rec.Code)
 	}
