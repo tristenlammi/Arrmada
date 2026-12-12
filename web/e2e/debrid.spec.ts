@@ -112,7 +112,7 @@ test.describe("on", () => {
     await page.goto("/movies");
     await expect(page.getByTestId("debrid-total")).toContainText("Could be served from TorBox: 36 GB");
     await expect(page.getByTestId("debrid-total")).toContainText("2 films");
-    await expect(page.getByRole("img", { name: "Cached on TorBox", exact: true })).toHaveCount(1); // The Cartographer
+    await expect(page.getByRole("img", { name: "Cached on TorBox, still on disk", exact: true })).toHaveCount(1); // The Cartographer
     await expect(page.getByRole("img", { name: "1 of 2 files cached on TorBox" })).toHaveCount(1); // Lanterns
     await expect(page.getByTestId("debrid-total")).toContainText("1 fully cached, 1 partly");
     await page.getByRole("button", { name: /^Fully cached on TorBox/ }).click();

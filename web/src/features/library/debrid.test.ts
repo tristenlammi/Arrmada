@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { bulkOffloadPlan, debridActive, debridSize, equivSearchLine, fullyCached, partlyCached, titleCacheLabel, type DebridLibrary } from "../../lib/debridApi";
-import { cachedTitleText, withDebrid } from "./debrid";
+import { cachedTitleText, servedTitleText, withDebrid } from "./debrid";
+import { cachedLocalFiles, onTorBox, sizeOnDisk, storedSize } from "../../lib/debridApi";
 import { bulkPlanLines, bulkResultLine } from "./DebridBulkDelete";
 import type { LibraryConfig, LibraryItem } from "./types";
 
@@ -26,7 +27,9 @@ const lib: DebridLibrary = {
     // Nothing.
     "3": { files: 1, exact: 0, none: 1, exact_bytes: 0, cached: 0, offload: 0, offload_bytes: 0 },
     // Served from TorBox already: fully cached, nothing left to delete locally.
-    "5": { files: 1, exact: 1, none: 0, exact_bytes: 7, served: 1, cached: 1, offload: 0, offload_bytes: 0 },
+    "5": { files: 1, exact: 1, none: 0, exact_bytes: 7, served: 1, cached: 1, offload: 0, offload_bytes: 0, served_bytes: 7 },
+    // A show partly served: 20 served, 40 cached and still on disk, of 472.
+    "6": { files: 472, exact: 60, none: 412, exact_bytes: 70, served: 20, cached: 60, offload: 40, offload_bytes: 50, served_bytes: 20 },
   },
   exact_bytes: 22,
 };
@@ -44,8 +47,12 @@ describe("withDebrid", () => {
     const part = c.filters.find((x) => x.key === "torbox-partly");
     expect(full?.label).toBe("Fully cached on TorBox");
     expect(part?.label).toBe("Partly cached on TorBox");
-    expect([1, 2, 3, 4, 5].filter((id) => full?.match?.(item(id)))).toEqual([1, 5]);
-    expect([1, 2, 3, 4, 5].filter((id) => part?.match?.(item(id)))).toEqual([2]);
+    const served = c.filters.find((x) => x.key === "torbox-served");
+    expect(served?.label).toBe("On TorBox");
+    // Fully and partly cached count served files as on TorBox too; On TorBox is served only.
+    expect([1, 2, 3, 4, 5, 6].filter((id) => full?.match?.(item(id)))).toEqual([1, 5]);
+    expect([1, 2, 3, 4, 5, 6].filter((id) => part?.match?.(item(id)))).toEqual([2, 6]);
+    expect([1, 2, 3, 4, 5, 6].filter((id) => served?.match?.(item(id)))).toEqual([5, 6]);
     expect(c.columns.map((x) => x.key)).toEqual(["torbox"]);
     expect(base.filters).toHaveLength(1); // the base config isn't changed
   });
@@ -57,15 +64,51 @@ describe("withDebrid", () => {
   });
 });
 
+describe("size on disk", () => {
+  const sized = (size: number) => ({ id: 6, title: "t6", size });
+  const sizeCol = { key: "size", label: "Size", sort: (m: LibraryItem & { size?: number }) => m.size || undefined, cell: () => null };
+  const withSize = { ...base, columns: [sizeCol], sorts: [...base.sorts, { key: "size", label: "Size", dir: "desc" as const, value: (m: LibraryItem & { size?: number }) => m.size || undefined }] } as LibraryConfig<LibraryItem>;
+
+  it("subtracts what plays from TorBox, and sorts by it", () => {
+    expect(sizeOnDisk(100, lib.titles["6"])).toBe(80);
+    expect(sizeOnDisk(5, lib.titles["5"])).toBe(0); // never below nothing
+    expect(sizeOnDisk(100, undefined)).toBe(100);
+    const c = withDebrid(withSize, lib);
+    const col = c.columns.find((x) => x.key === "size");
+    expect(col?.title).toMatch(/size on disk/i);
+    expect(col?.sort?.(sized(100) as LibraryItem)).toBe(80);
+    const so = c.sorts.find((x) => x.key === "size");
+    expect(so?.label).toBe("Size on disk");
+    expect(so?.value?.(sized(100) as LibraryItem)).toBe(80);
+    // A title wholly on TorBox has nothing on disk: it sorts with the empty ones (last).
+    expect(c.columns.find((x) => x.key === "size")?.sort?.({ id: 5, title: "t5", size: 7 } as LibraryItem)).toBeUndefined();
+  });
+
+  it("sizes beside on disk and on TorBox", () => {
+    expect(storedSize(0)).toBe("0 B");
+    expect(storedSize(923.82 * 1024 ** 3)).toBe("923.8 GB");
+    expect(storedSize(1.5 * 1024 ** 4)).toBe("1.5 TB");
+    expect(storedSize(300 * 1024 ** 2)).toBe("300 MB");
+  });
+});
+
 describe("labels", () => {
   it("says what a title has cached", () => {
     expect(titleCacheLabel(lib.titles["1"])).toBe("all");
     expect(titleCacheLabel(lib.titles["2"])).toBe("some");
     expect(titleCacheLabel(lib.titles["3"])).toBe("");
     expect(titleCacheLabel(undefined)).toBe("");
-    expect(cachedTitleText(lib.titles["1"])).toBe("All 2 files cached on TorBox");
-    expect(cachedTitleText({ files: 1, exact: 1, none: 0, exact_bytes: 1 })).toBe("Cached on TorBox");
-    expect(cachedTitleText(lib.titles["2"])).toBe("1 of 3 files cached on TorBox");
+    expect(cachedTitleText(lib.titles["1"])).toBe("All 2 files cached on TorBox, still on disk");
+    expect(cachedTitleText({ files: 1, exact: 1, none: 0, exact_bytes: 1 })).toBe("Cached on TorBox, still on disk");
+    expect(cachedTitleText(lib.titles["2"])).toBe("1 of 3 files cached on TorBox, still on disk");
+    // Served files are said apart: they aren't "cached, still on disk".
+    expect(cachedTitleText(lib.titles["5"])).toBe("");
+    expect(servedTitleText(lib.titles["5"])).toBe("Plays from TorBox; no local file.");
+    expect(cachedTitleText(lib.titles["6"])).toBe("40 of 472 files cached on TorBox, still on disk");
+    expect(servedTitleText(lib.titles["6"])).toBe("20 of 472 files play from TorBox; no local file.");
+    expect(servedTitleText({ files: 327, exact: 327, none: 0, exact_bytes: 1, served: 327, cached: 327 })).toBe("All 327 files play from TorBox; no local file.");
+    expect(cachedLocalFiles(lib.titles["6"])).toBe(40);
+    expect(onTorBox(lib.titles["1"])).toBe(false);
   });
 
   it("reads the switch and sizes", () => {

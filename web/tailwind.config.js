@@ -53,12 +53,16 @@ export default {
         "under-soft": "var(--under-soft)",
         mismatch: "var(--mismatch)",
         "mismatch-soft": "var(--mismatch-soft)",
+        // TorBox's "served" blue: a file that plays from TorBox, with no local file.
+        cloud: "var(--cloud)",
+        "cloud-soft": "var(--cloud-soft)",
         // Status hues tuned for text (at least 4.5:1): use these for words and
         // the plain ones above for fills, borders and bars.
         "accent-text": "var(--accent-text)",
         "good-text": "var(--good-text)",
         "avoid-text": "var(--avoid-text)",
         "reject-text": "var(--reject-text)",
+        "cloud-text": "var(--cloud-text)",
         // Media server brands: a fill and the ink on it (components/brand).
         plex: "var(--plex)",
         "plex-ink": "var(--plex-ink)",

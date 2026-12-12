@@ -13,7 +13,7 @@ import { Menu, StatusChip, useConfirm, type MenuItem, type Tone } from "../../ui
 import { MENU_ITEM, type Flash } from "./HeroActions";
 import { aired, fmtAirDay, sxe } from "./util";
 import { EpisodeSubChip } from "./EpisodeSubs";
-import { CacheChip } from "../../components/DebridPanel";
+import { CacheChip, ServedChip } from "../../components/DebridPanel";
 import { bringable, offloadable, useTorBoxActions } from "../../components/TorBoxActions";
 import type { CacheState, DebridFile } from "../../lib/debridApi";
 
@@ -188,7 +188,11 @@ export function EpisodeCard({ series, ep, seasonMonitored = true, fit, last, onC
         <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ink-faint">
           <span className="font-mono">{meta}</span>
           {series.series_type === "anime" && ep.absolute_number ? <span className="rounded px-1 font-mono text-xs" style={{ background: "var(--accent-soft)", color: "var(--accent-text)" }} title="Absolute episode number">#{ep.absolute_number}</span> : null}
-          <StatusChip tone={status.tone} size="xs" title={status.title}>{grabbing.running ? "Searching…" : status.label}</StatusChip>
+          {/* A file that plays from TorBox (a link, no local file) says so in place of
+              Downloaded: its own blue and a cloud, never the local file's green. */}
+          {ep.has_file && torbox?.served && !grabbing.running
+            ? <ServedChip title={torbox.bringing_back ? "Plays from TorBox; no local file. Coming back locally: its download imports in its place." : undefined} />
+            : <StatusChip tone={status.tone} size="xs" title={status.title}>{grabbing.running ? "Searching…" : status.label}</StatusChip>}
           {ep.has_file && fit?.fit && (
             <span className="inline-flex items-center gap-1">
               <FitBadge item={fit} />
