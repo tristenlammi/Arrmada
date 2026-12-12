@@ -1,0 +1,36 @@
+{
+  "Items": [
+    {
+      "Name": "The Matrix",
+      "ServerId": "8f0c3a52-6d1e-4b7a-9c35-2e4f6a8b0d17",
+      "Id": "02c00103-db04-0000-0000-000000000000",
+      "Etag": "1f3a",
+      "DateCreated": "2026-11-02T09:14:00Z",
+      "CanDownload": true,
+      "Container": "mkv",
+      "Path": "/silo/41.mkv",
+      "ProductionYear": 1999,
+      "ProviderIds": { "Imdb": "tt0133093", "Tmdb": "603" },
+      "IsFolder": false,
+      "Type": "Movie",
+      "RunTimeTicks": 81840000000,
+      "ImageTags": { "Primary": "a1b2" },
+      "LocationType": "FileSystem",
+      "MediaType": "Video"
+    },
+    {
+      "Name": "Game of Thrones",
+      "ServerId": "8f0c3a52-6d1e-4b7a-9c35-2e4f6a8b0d17",
+      "Id": "02c10306-91b4-0700-0000-000000000000",
+      "Etag": "77c0",
+      "ProductionYear": 2011,
+      "ProviderIds": { "Imdb": "tt0944947", "Tmdb": "1399", "Tvdb": "121361" },
+      "IsFolder": true,
+      "Type": "Series",
+      "ImageTags": { "Primary": "c3d4" },
+      "LocationType": "FileSystem"
+    }
+  ],
+  "TotalRecordCount": 2,
+  "StartIndex": 0
+}

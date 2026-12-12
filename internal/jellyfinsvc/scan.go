@@ -42,6 +42,20 @@ func (a scanClient) RefreshPaths(ctx context.Context, dirs []string) error {
 }
 
 func (a scanClient) RefreshSection(ctx context.Context, libraryID string) error {
+	if a.c.IsSilo() {
+		// Silo's Jellyfin-compatible API can't refresh an item; it scans what a
+		// /Library/Media/Updated report names, so a whole library is its folders.
+		vfs, err := a.c.VirtualFolders(ctx)
+		if err != nil {
+			return err
+		}
+		for _, vf := range vfs {
+			if vf.ItemID == libraryID && len(vf.Locations) > 0 {
+				return a.RefreshPaths(ctx, vf.Locations)
+			}
+		}
+		return jellyfin.ErrNotFound
+	}
 	return a.c.RefreshItem(ctx, libraryID, false)
 }
 

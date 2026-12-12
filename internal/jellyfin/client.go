@@ -30,33 +30,40 @@ var (
 	ErrNotFound = errors.New("jellyfin has no such item")
 	// ErrUnreachable is no answer at all: refused, timed out, DNS, TLS.
 	ErrUnreachable = errors.New("jellyfin isn't reachable")
-	// ErrUnsupported is a call the server kind doesn't offer at all (Quick Connect on Emby).
-	// It is returned on its own, before anything is sent.
+	// ErrUnsupported is a call the server kind doesn't offer at all (Quick Connect on Emby;
+	// a library refresh, or everyone's sessions, on Silo's Jellyfin-compatible API). It is
+	// returned on its own, before anything is sent.
 	ErrUnsupported = errors.New("this media server doesn't offer that")
 )
 
 // The server kinds the client speaks to. Emby is the server Jellyfin was forked from: the
 // API is nearly the same, but it is reached under /emby, takes its credentials in the
 // X-Emby-Authorization and X-Emby-Token headers, and differs in a few calls (see the
-// package notes).
+// package notes). Silo is its own server that also answers a Jellyfin-compatible API, on a
+// port of its own (8096 by default); its differences are in the package notes too.
 const (
 	ServerJellyfin = "jellyfin"
 	ServerEmby     = "emby"
+	ServerSilo     = "silo"
 )
 
-// NormalizeServerKind is "emby" for Emby (any case) and "jellyfin" for anything else, so an
-// unset or unknown value always means Jellyfin.
+// NormalizeServerKind is "emby" for Emby and "silo" for Silo (any case), "jellyfin" for
+// anything else, so an unset or unknown value always means Jellyfin.
 func NormalizeServerKind(kind string) string {
-	if strings.EqualFold(strings.TrimSpace(kind), ServerEmby) {
-		return ServerEmby
+	switch k := strings.ToLower(strings.TrimSpace(kind)); k {
+	case ServerEmby, ServerSilo:
+		return k
 	}
 	return ServerJellyfin
 }
 
-// ServerLabel is the product's name as people write it: "Jellyfin" or "Emby".
+// ServerLabel is the product's name as people write it: "Jellyfin", "Emby" or "Silo".
 func ServerLabel(kind string) string {
-	if NormalizeServerKind(kind) == ServerEmby {
+	switch NormalizeServerKind(kind) {
+	case ServerEmby:
 		return "Emby"
+	case ServerSilo:
+		return "Silo"
 	}
 	return "Jellyfin"
 }
@@ -97,6 +104,7 @@ func (e *Error) Unwrap() error { return e.Kind }
 // derives one that acts as a signed-in user instead of with the API key.
 type Client struct {
 	emby     bool // an Emby server rather than Jellyfin (NewFor)
+	silo     bool // Silo's Jellyfin-compatible API (NewFor)
 	base     string
 	token    string // the API key, or a user's access token
 	deviceID string
@@ -131,24 +139,53 @@ func New(baseURL, apiKey, deviceID, version string, hc *http.Client) *Client {
 	}
 }
 
-// NewFor is New for a server of the given kind (ServerJellyfin or ServerEmby; anything
-// else is Jellyfin). New is NewFor(ServerJellyfin, …).
+// NewFor is New for a server of the given kind (ServerJellyfin, ServerEmby or ServerSilo;
+// anything else is Jellyfin). New is NewFor(ServerJellyfin, …).
 func NewFor(kind, baseURL, apiKey, deviceID, version string, hc *http.Client) *Client {
 	c := New(baseURL, apiKey, deviceID, version, hc)
-	c.emby = NormalizeServerKind(kind) == ServerEmby
+	switch NormalizeServerKind(kind) {
+	case ServerEmby:
+		c.emby = true
+	case ServerSilo:
+		c.silo = true
+	}
 	return c
 }
 
-// Kind is the server kind the client speaks to (ServerJellyfin or ServerEmby).
+// Kind is the server kind the client speaks to (ServerJellyfin, ServerEmby or ServerSilo).
 func (c *Client) Kind() string {
-	if c.emby {
+	switch {
+	case c.emby:
 		return ServerEmby
+	case c.silo:
+		return ServerSilo
 	}
 	return ServerJellyfin
 }
 
 // IsEmby reports whether the client speaks to an Emby server.
 func (c *Client) IsEmby() bool { return c.emby }
+
+// IsSilo reports whether the client speaks to Silo's Jellyfin-compatible API.
+func (c *Client) IsSilo() bool { return c.silo }
+
+// Branding is GET /Branding/Configuration (no key). Silo's Jellyfin-compatible API puts its
+// own name in LoginDisclaimer, which is how a connection test tells it from a real Jellyfin.
+type Branding struct {
+	LoginDisclaimer string `json:"LoginDisclaimer"`
+}
+
+// Branding reads the server's login branding (no key needed).
+func (c *Client) Branding(ctx context.Context) (Branding, error) {
+	var b Branding
+	err := c.anon().call(ctx, http.MethodGet, "/Branding/Configuration", nil, nil, &b, false)
+	return b, err
+}
+
+// LooksLikeSilo reports whether a Branding answer came from Silo's Jellyfin-compatible API.
+func (b Branding) LooksLikeSilo() bool {
+	return strings.Contains(strings.ToLower(b.LoginDisclaimer), "silo")
+}
 
 // apiBase is where API paths go: the address itself for Jellyfin; for Emby the address
 // plus /emby (the API root Emby documents), unless the saved address already ends in it.

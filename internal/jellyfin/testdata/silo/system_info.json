@@ -1,0 +1,9 @@
+{
+  "LocalAddress": "http://192.168.1.30:8096",
+  "ServerName": "silo-den",
+  "Version": "12.1.0",
+  "ProductName": "Jellyfin Server",
+  "Id": "8f0c3a52-6d1e-4b7a-9c35-2e4f6a8b0d17",
+  "StartupWizardCompleted": true,
+  "CastReceiverApplications": []
+}

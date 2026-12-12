@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/tristenlammi/arrmada/internal/silo"
 )
 
 // VirtualFolder is one library as Dashboard → Libraries shows it.
@@ -41,6 +43,11 @@ func (c *Client) VirtualFolders(ctx context.Context) ([]VirtualFolder, error) {
 		}
 	}
 	err := c.call(ctx, http.MethodGet, "/Library/VirtualFolders", nil, nil, &out, true)
+	if c.silo {
+		for i := range out {
+			out[i].ItemID = silo.Compact(out[i].ItemID)
+		}
+	}
 	return out, err
 }
 
@@ -177,9 +184,27 @@ type ItemsPage struct {
 }
 
 // Items runs one items query (one page).
+//
+// Silo writes item ids with dashes where Jellyfin writes 32 bare hex digits. Its items come
+// back in Jellyfin's form, so everything above the client sees one shape, and ids going out
+// are dashed again (Silo reads either, but an id it couldn't pack is only known dashed).
 func (c *Client) Items(ctx context.Context, q ItemsQuery) (ItemsPage, error) {
 	var p ItemsPage
+	if c.silo {
+		q.ParentID = silo.Dashed(q.ParentID)
+		ids := make([]string, len(q.IDs))
+		for i, id := range q.IDs {
+			ids[i] = silo.Dashed(id)
+		}
+		q.IDs = ids
+	}
 	err := c.call(ctx, http.MethodGet, "/Items", q.values(), nil, &p, true)
+	if c.silo {
+		for i := range p.Items {
+			it := &p.Items[i]
+			it.ID, it.SeriesID, it.SeasonID = silo.Compact(it.ID), silo.Compact(it.SeriesID), silo.Compact(it.SeasonID)
+		}
+	}
 	return p, err
 }
 
@@ -257,14 +282,22 @@ func (c *Client) LibraryMediaUpdated(ctx context.Context, updates []MediaUpdate)
 	return c.call(ctx, http.MethodPost, "/Library/Media/Updated", nil, body, nil, true)
 }
 
-// RefreshLibrary starts a scan of every library (Dashboard → Scan All Libraries).
+// RefreshLibrary starts a scan of every library (Dashboard → Scan All Libraries). Silo's
+// Jellyfin-compatible API has no such call (ErrUnsupported): report the library's folders
+// to LibraryMediaUpdated instead.
 func (c *Client) RefreshLibrary(ctx context.Context) error {
+	if c.silo {
+		return ErrUnsupported
+	}
 	return c.call(ctx, http.MethodPost, "/Library/Refresh", nil, nil, nil, true)
 }
 
 // RefreshItem re-reads one item (a library, show or movie) and what's under it. full also
-// replaces metadata and images rather than only filling gaps.
+// replaces metadata and images rather than only filling gaps. Not on Silo (ErrUnsupported).
 func (c *Client) RefreshItem(ctx context.Context, itemID string, full bool) error {
+	if c.silo {
+		return ErrUnsupported
+	}
 	if itemID == "" {
 		return errors.New("no item to refresh")
 	}
@@ -324,6 +357,9 @@ func (c *Client) Image(ctx context.Context, itemID, imageType string, maxWidth i
 		return nil, errors.New("invalid image request")
 	}
 	op := "GET /Items/{id}/Images/" + imageType
+	if c.silo {
+		itemID = silo.Dashed(itemID)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.apiBase()+ItemImagePath(itemID, imageType, "", maxWidth), nil)
 	if err != nil {
 		return nil, &Error{Op: op, Kind: ErrNotConfigured, Detail: "the server address isn't a valid URL"}
@@ -397,9 +433,13 @@ func WatchURL(publicBase, serverID, itemID string) string {
 }
 
 // WatchURLFor is WatchURL for a server of the given kind. Emby's web app opens an item at
-// {public}/web/index.html#!/item?id=…&serverId=… (with the server id in lower case).
+// {public}/web/index.html#!/item?id=…&serverId=… (with the server id in lower case). For
+// Silo use SiloWatchURL: its own web app takes another id, on another address.
 func WatchURLFor(kind, publicBase, serverID, itemID string) string {
-	if NormalizeServerKind(kind) != ServerEmby {
+	switch NormalizeServerKind(kind) {
+	case ServerSilo:
+		return SiloWatchURL(publicBase, "", serverID, itemID)
+	case ServerJellyfin:
 		return WatchURL(publicBase, serverID, itemID)
 	}
 	publicBase = strings.TrimRight(strings.TrimSpace(publicBase), "/")
@@ -412,4 +452,20 @@ func WatchURLFor(kind, publicBase, serverID, itemID string) string {
 		q.Set("serverId", strings.ToLower(serverID))
 	}
 	return publicBase + "/web/index.html#!/item?" + q.Encode()
+}
+
+// SiloWatchURL opens an item from Silo's Jellyfin-compatible API in Silo's own web app:
+// {siloWeb}/item/<content id>, the content id unpacked from the item's id (see
+// internal/silo). An id that doesn't unpack, or no web address, falls back to the Jellyfin
+// web app Silo serves on its Jellyfin-compatible address (compatBase), which takes the id
+// as it is.
+func SiloWatchURL(siloWeb, compatBase, serverID, itemID string) string {
+	siloWeb = strings.TrimRight(strings.TrimSpace(siloWeb), "/")
+	if itemID == "" {
+		return ""
+	}
+	if cid, ok := silo.ContentIDFromCompat(itemID); ok && siloWeb != "" {
+		return siloWeb + "/item/" + url.PathEscape(cid)
+	}
+	return WatchURL(compatBase, serverID, silo.Dashed(itemID))
 }

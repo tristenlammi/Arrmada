@@ -1,0 +1,37 @@
+{
+  "User": {
+    "Id": "687e9c13ba9e577e84693bf6a4a879c9",
+    "Name": "alice#Kids",
+    "ServerId": "8f0c3a52-6d1e-4b7a-9c35-2e4f6a8b0d17",
+    "HasPassword": true,
+    "HasConfiguredPassword": true,
+    "HasConfiguredEasyPassword": false,
+    "EnableAutoLogin": false,
+    "LastLoginDate": "2026-12-09T08:00:00.0000000Z",
+    "LastActivityDate": "2026-12-09T08:00:00.0000000Z",
+    "Policy": {
+      "IsAdministrator": false,
+      "IsHidden": false,
+      "IsDisabled": false,
+      "EnableRemoteAccess": true,
+      "EnableMediaPlayback": true,
+      "AuthenticationProviderId": "silo-local",
+      "PasswordResetProviderId": "silo-local"
+    },
+    "Configuration": {
+      "AudioLanguagePreference": "",
+      "SubtitleLanguagePreference": "",
+      "SubtitleMode": "Default"
+    }
+  },
+  "SessionInfo": {
+    "Id": "5b8e1f0c2d4a4e6f8a9b0c1d2e3f4a5b",
+    "UserId": "687e9c13ba9e577e84693bf6a4a879c9",
+    "UserName": "alice#Kids",
+    "Client": "Arrmada",
+    "DeviceName": "Arrmada",
+    "DeviceId": "dev-1"
+  },
+  "AccessToken": "REDACTED",
+  "ServerId": "8f0c3a52-6d1e-4b7a-9c35-2e4f6a8b0d17"
+}

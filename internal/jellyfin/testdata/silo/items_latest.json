@@ -1,0 +1,32 @@
+{
+  "Items": [
+    {
+      "Name": "Winter Is Coming",
+      "ServerId": "8f0c3a52-6d1e-4b7a-9c35-2e4f6a8b0d17",
+      "Id": "02c30306-91b4-0701-0100-000000000000",
+      "DateCreated": "2026-12-08T21:40:00Z",
+      "Path": "/silo/97.mkv",
+      "ProviderIds": { "Tvdb": "3254641" },
+      "Type": "Episode",
+      "SeriesName": "Game of Thrones",
+      "SeriesId": "02c10306-91b4-0700-0000-000000000000",
+      "SeasonId": "04c20306-91b4-0701-0000-000000000000",
+      "ParentIndexNumber": 1,
+      "IndexNumber": 1,
+      "ImageTags": { "Primary": "e5f6" }
+    },
+    {
+      "Name": "The Matrix",
+      "ServerId": "8f0c3a52-6d1e-4b7a-9c35-2e4f6a8b0d17",
+      "Id": "02c00103-db04-0000-0000-000000000000",
+      "DateCreated": "2026-11-02T09:14:00Z",
+      "Path": "/silo/41.mkv",
+      "ProductionYear": 1999,
+      "ProviderIds": { "Imdb": "tt0133093", "Tmdb": "603" },
+      "Type": "Movie",
+      "ImageTags": { "Primary": "a1b2" }
+    }
+  ],
+  "TotalRecordCount": 2,
+  "StartIndex": 0
+}

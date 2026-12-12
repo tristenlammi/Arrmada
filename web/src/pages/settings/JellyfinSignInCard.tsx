@@ -13,7 +13,7 @@ import { requesterPages } from "./roles";
 // password, whether Quick Connect is offered too, whether it may open a staff account, and
 // what a new Jellyfin sign-in may request without asking. Each control saves itself.
 // With an Emby server in the Jellyfin slot every word says Emby, and Quick Connect (which
-// Emby doesn't have) is explained instead of offered.
+// Emby doesn't have) is explained instead of offered. With Silo every word says Silo.
 export function JellyfinSignIn() {
   const { booksEnabled } = useMe();
   const allow = useSetting("jellyfin_login_enabled");
@@ -22,11 +22,12 @@ export function JellyfinSignIn() {
   const autoTypes = useSetting("jellyfin_login_auto_approve_types", { keepOnError: false });
   // Sign-in needs a Jellyfin server to send people's details to.
   const [connected, setConnected] = useState<boolean | null>(null);
-  const [emby, setEmby] = useState(false);
+  const [kind, setKind] = useState<"jellyfin" | "emby" | "silo">("jellyfin");
   useEffect(() => {
-    jellyfinApi.get().then((c) => { setConnected(!!c.url); setEmby(c.server_kind === "emby"); }).catch(() => setConnected(null));
+    jellyfinApi.get().then((c) => { setConnected(!!c.url); setKind(c.server_kind === "emby" || c.server_kind === "silo" ? c.server_kind : "jellyfin"); }).catch(() => setConnected(null));
   }, []);
-  const name = emby ? "Emby" : "Jellyfin";
+  const emby = kind === "emby";
+  const name = { jellyfin: "Jellyfin", emby: "Emby", silo: "Silo" }[kind];
 
   return (
     <Section id="jellyfin-sign-in" title={`${name} sign-in`} subtitle={<>Let people sign in with their {name} username and password. A new one gets a Requester account ({requesterPages(booksEnabled)}). {name} administrators link {name} from their own account instead. Passwords go to {name} and are never kept.</>}>
@@ -39,7 +40,9 @@ export function JellyfinSignIn() {
       ) : (
         <AutoToggle
           label="Offer Quick Connect"
-          hint="People can sign in by typing a code into a Jellyfin app they're already signed in to — handy on a TV, or with no password. Quick Connect must be on in Jellyfin too (Dashboard → General)."
+          hint={kind === "silo"
+            ? "People can sign in with a code they approve in a Silo app or on Silo's /activate page, picking their profile — handy with no password."
+            : "People can sign in by typing a code into a Jellyfin app they're already signed in to — handy on a TV, or with no password. Quick Connect must be on in Jellyfin too (Dashboard → General)."}
           save={quick}
         />
       )}

@@ -1,4 +1,4 @@
-import { jellyfinSlotIsEmby, type MediaServerKind } from "./servers";
+import { jellyfinSlotKind, type MediaServerKind } from "./servers";
 
 // Small marks for the media servers: simple geometric versions, not the official logos.
 // They draw in currentColor, so they take the ink of whatever they sit on, and they are
@@ -39,8 +39,26 @@ export function EmbyMark({ size = 16, className }: MarkProps) {
   );
 }
 
-// The Jellyfin slot draws Emby's mark when it's connected to Emby.
+// Silo: a play triangle over a stack of three slots.
+export function SiloMark({ size = 16, className }: MarkProps) {
+  return (
+    <svg viewBox="0 0 24 24" width={size} height={size} aria-hidden="true" focusable="false" className={className}>
+      <path fill="currentColor" stroke="currentColor" strokeWidth={1.2} strokeLinejoin="round" d="M8.5 2.6v6.2l6-3.1z" />
+      <rect x="6.6" y="10.4" width="10.8" height="3.2" rx="1.2" fill="none" stroke="currentColor" strokeWidth={1.8} />
+      <rect x="6.6" y="15" width="10.8" height="3.2" rx="1.2" fill="none" stroke="currentColor" strokeWidth={1.8} />
+      <rect x="6.6" y="19.6" width="10.8" height="2.6" rx="1.1" fill="currentColor" />
+    </svg>
+  );
+}
+
+// The Jellyfin slot draws Emby's or Silo's mark when it's connected to one of them.
 export function ServerMark({ server, ...rest }: MarkProps & { server: MediaServerKind }) {
   if (server === "plex") return <PlexMark {...rest} />;
-  return jellyfinSlotIsEmby() ? <EmbyMark {...rest} /> : <JellyfinMark {...rest} />;
+  switch (jellyfinSlotKind()) {
+    case "emby":
+      return <EmbyMark {...rest} />;
+    case "silo":
+      return <SiloMark {...rest} />;
+  }
+  return <JellyfinMark {...rest} />;
 }

@@ -607,6 +607,58 @@ What's different:
 Arrmada talks to Emby under `/emby` on the address you give (`http://emby:8096/emby/…`), so
 enter the address without it; an address that already ends in `/emby` works too.
 
+### Connecting Silo instead
+
+[Silo](https://siloserver.org) is a separate media server that also answers a
+Jellyfin-compatible API, so it connects through the same card too. In Silo first:
+
+1. Turn on **Allow Jellyfin apps to connect** (admin settings → Compatibility). It's on unless
+   someone turned it off. Note the port it answers on: 8096 unless you changed it.
+2. Signed in as an administrator, make an API key under **Settings → API keys**, with no
+   scopes. A key with scopes, or one made for a profile, is refused.
+
+Then open the Jellyfin card in Settings → Connections, set **Server** to **Silo** and fill in:
+
+- **Jellyfin-compatible API URL**: Silo's Jellyfin-compatible address as Arrmada reaches it,
+  for example `http://silo:8096`.
+- **Silo address**: Silo's own web address as Arrmada reaches it, for example
+  `http://silo:8090`. Optional, but three things need it (see below).
+- **API key**: the key from step 2. It goes to both addresses, so changing either one asks
+  for the key again.
+- **Public address for Watch links**: where people open Silo from outside your home. Left
+  alone it follows the Silo address.
+
+What works the same as with Jellyfin: library updates after every change (Silo scans the
+folders Arrmada names; a whole library is all of its folders), a request counting as ready
+once Silo has it, Recently added, posters, sign-in and account linking with a Silo username
+and password, and Quick Connect (people approve the code in a Silo app or on Silo's
+`/activate` page and pick their profile there).
+
+What needs the Silo address:
+
+- **Watch monitoring in Insights.** Silo's Jellyfin-compatible API only tells each app about
+  its own plays, so Arrmada reads what everyone is watching from Silo's own API. History,
+  stats and the People tab then work as they do for Jellyfin; the People tab lists every
+  profile of every enabled Silo account.
+- **Spotting Silo's administrators at sign-in.** The Jellyfin-compatible API calls nobody an
+  administrator, so Arrmada asks Silo's own API. Without the Silo address, a Silo
+  administrator who signs in with Silo gets a requester account, like anyone else, instead
+  of being told to link Silo from their own account.
+- **Watch links into Silo's own app.** They open the title at `/item/…` on the public address
+  (or the Silo address). Without either, they open the title in the Jellyfin web app Silo
+  serves on its Jellyfin-compatible address.
+
+What's different:
+
+- **Profiles.** A Silo account can have several profiles; each is its own user to Arrmada. To
+  sign in as a profile other than the account's own, type `account#profile` as the username
+  (for example `alice#Kids`), or use Quick Connect.
+- **Jellyfin, Emby or Silo, one at a time.** They share one slot, alongside Plex. Switching
+  counts as a new server, as for Emby.
+- **Hardware transcoding** in Insights shows what Silo says the transcode used (for example
+  "vaapi").
+- No buffering reports, as with Jellyfin.
+
 ## Reverse proxies and tunnels
 
 Give Arrmada its own hostname (for example `arrmada.example.com`) and proxy it from the root.

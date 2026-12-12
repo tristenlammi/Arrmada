@@ -7,18 +7,23 @@ import type { PlexPathMap, PlexScanRoot, PlexScanStatus, PlexScanView } from "./
 // comes back: the server answers key_set only.
 //
 // The same connection can be to an Emby server (server_kind "emby"): Emby, which Jellyfin
-// grew out of, speaks nearly the same API, so it uses this slot.
+// grew out of, speaks nearly the same API, so it uses this slot. Silo (server_kind "silo")
+// does too, through its Jellyfin-compatible API; it also has an address of its own
+// (silo_url), for what that API can't tell Arrmada.
 
 /** Which server the Jellyfin slot is connected to. */
-export type JellyfinServerKind = "jellyfin" | "emby";
+export type JellyfinServerKind = "jellyfin" | "emby" | "silo";
 
 /** GET /api/v1/jellyfin: the saved connection and what the server said about itself. */
 export interface JellyfinConfig {
   /** Missing from a server older than Emby support: Jellyfin. */
   server_kind?: JellyfinServerKind;
   url: string;
-  /** The address Watch links use; blank means the connection URL. */
+  /** The address Watch links use; blank means the connection URL (for Silo, silo_url). */
   public_url: string;
+  /** Silo's own address (its web app and its own API) on a Silo connection; "" otherwise.
+   *  Missing from a server older than Silo support. */
+  silo_url?: string;
   key_set: boolean;
   server_name: string;
   server_id: string;
@@ -33,6 +38,8 @@ export interface JellyfinSave {
   server_kind?: JellyfinServerKind;
   url: string;
   public_url: string;
+  /** Silo only; missing keeps the saved one. */
+  silo_url?: string;
   api_key?: string;
 }
 
@@ -47,7 +54,7 @@ export interface JellyfinTestResult {
 export const jellyfinApi = {
   get: () => req<JellyfinConfig>("/api/v1/jellyfin"),
   save: (body: JellyfinSave) => req<JellyfinConfig>("/api/v1/jellyfin", { method: "PUT", body: JSON.stringify(body) }),
-  test: (body: { server_kind?: JellyfinServerKind; url?: string; api_key?: string }) =>
+  test: (body: { server_kind?: JellyfinServerKind; url?: string; silo_url?: string; api_key?: string }) =>
     req<JellyfinTestResult>("/api/v1/jellyfin/test", { method: "POST", body: JSON.stringify(body) }),
   // Forgets the address, the key and the identity (admin). How Jellyfin was used stays.
   disconnect: () => req<JellyfinConfig>("/api/v1/jellyfin", { method: "DELETE" }),

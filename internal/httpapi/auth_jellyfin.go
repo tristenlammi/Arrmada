@@ -11,6 +11,7 @@ import (
 	"github.com/tristenlammi/arrmada/internal/auth"
 	"github.com/tristenlammi/arrmada/internal/jellyfin"
 	"github.com/tristenlammi/arrmada/internal/netutil"
+	"github.com/tristenlammi/arrmada/internal/silo"
 )
 
 // Sign in with Jellyfin: a Jellyfin username and password, or Quick Connect. Either way
@@ -56,13 +57,47 @@ func (a *api) jellyfinServerKind(ctx context.Context) string {
 }
 
 // jfWords puts a sign-in or linking message in the connected server's name: Jellyfin's own
-// words, or the same about Emby (without the Quick Connect hint, which Emby can't use).
+// words, or the same about Emby (without the Quick Connect hint, which Emby can't use) or
+// Silo (whose Quick Connect is approved in Silo's own app or on its /activate page).
 func (a *api) jfWords(ctx context.Context, msg string) string {
-	if a.deps.Jellyfin == nil || !a.deps.Jellyfin.IsEmby(ctx) {
+	if a.deps.Jellyfin == nil {
 		return msg
 	}
-	msg = strings.Replace(msg, " No password? Use Quick Connect instead.", "", 1)
-	return strings.ReplaceAll(msg, "Jellyfin", "Emby")
+	switch {
+	case a.deps.Jellyfin.IsEmby(ctx):
+		msg = strings.Replace(msg, " No password? Use Quick Connect instead.", "", 1)
+		return strings.ReplaceAll(msg, "Jellyfin", "Emby")
+	case a.deps.Jellyfin.IsSilo(ctx):
+		msg = strings.Replace(msg, " (Dashboard → General)", " (admin settings → Compatibility)", 1)
+		return strings.ReplaceAll(msg, "Jellyfin", "Silo")
+	}
+	return msg
+}
+
+// jellyfinIsAdmin reports whether the server says ju administers it. Jellyfin and Emby say
+// so on the user. Silo's Jellyfin-compatible API says no for everyone, so Silo's own API is
+// asked which accounts are administrators (every profile of one counts); with no Silo
+// address saved, or no answer, nobody counts as one (they become requesters, the least an
+// account can be).
+func (a *api) jellyfinIsAdmin(ctx context.Context, ju jellyfin.User) bool {
+	if ju.Policy.IsAdministrator {
+		return true
+	}
+	if a.deps.Jellyfin == nil || !a.deps.Jellyfin.IsSilo(ctx) {
+		return false
+	}
+	c := a.deps.Jellyfin.SiloClient(ctx)
+	if c == nil {
+		return false
+	}
+	cctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	admins, err := c.AdminUserIDs(cctx)
+	if err != nil {
+		a.deps.Log.Warn("users: couldn't ask Silo whether a sign-in is an administrator", "err", err)
+		return false
+	}
+	return admins[silo.Compact(ju.ID)]
 }
 
 // jellyfinLoginKind is jellyfinServerKind for a signed-in caller, or while Sign in with
@@ -338,7 +373,7 @@ func (a *api) finishJellyfinSignIn(w http.ResponseWriter, r *http.Request, ju je
 		return
 	}
 	if u == nil {
-		if ju.Policy.IsAdministrator {
+		if a.jellyfinIsAdmin(ctx, ju) {
 			a.writeError(w, http.StatusConflict, a.jfWords(ctx, "This is a Jellyfin administrator. Sign in with your password, then link Jellyfin from your account page."))
 			return
 		}

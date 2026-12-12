@@ -7,7 +7,7 @@ import { Input } from "../ui/Input";
 import { Modal, type ModalProps } from "../ui/Modal";
 import { Sheet } from "../ui/Sheet";
 import { ServerTile } from "./brand/ServerBadge";
-import { SERVER_FILL, SERVER_INK, SERVER_LABEL } from "./brand/servers";
+import { SERVER_FILL, SERVER_INK, SERVER_LABEL, jellyfinSlotKind } from "./brand/servers";
 
 // The Jellyfin sign-in sheet: a Jellyfin username and password, or (when the owner left it
 // on) Quick Connect — a code to type into a Jellyfin app the person is already signed in
@@ -48,8 +48,9 @@ const POLL_MS = 2000;
 
 export function JellyfinSheet<T>({ title, submitLabel, quickConnect, password: signIn, qcStart, qcPoll, onDone, onClose, outsideRouter }: JellyfinSheetProps<T>) {
   const Shell = outsideRouter ? PlainSheet : Sheet;
-  // "Jellyfin", or "Emby" when the Jellyfin slot is connected to Emby.
+  // "Jellyfin", or "Emby" / "Silo" when the Jellyfin slot is connected to one of them.
   const name = SERVER_LABEL.jellyfin;
+  const silo = jellyfinSlotKind() === "silo";
   const [view, setView] = useState<"password" | "quick">("password");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -104,7 +105,7 @@ export function JellyfinSheet<T>({ title, submitLabel, quickConnect, password: s
         {heading}
         {view === "password" ? (
           <form onSubmit={submit} className="flex flex-col gap-3">
-            <Field label={`${name} username`}>
+            <Field label={`${name} username`} hint={silo ? "For one of your profiles, add it after a #, like alice#Kids." : undefined}>
               {/* The sheet opens for this one thing, so typing starts here. */}
               {/* eslint-disable-next-line jsx-a11y/no-autofocus */}
               <Input required autoFocus autoComplete="username" autoCapitalize="none" spellCheck={false} value={username} onChange={(e) => setUsername(e.target.value)} className={BOX} />
@@ -127,7 +128,9 @@ export function JellyfinSheet<T>({ title, submitLabel, quickConnect, password: s
             {qc ? (
               <>
                 <div aria-live="polite" className="font-mono text-display font-bold tracking-[0.25em]" style={{ color: "var(--ink)" }}>{qc.code}</div>
-                <p className="m-0 text-base text-ink-dim">Enter this code in a {name} app under Quick Connect.</p>
+                <p className="m-0 text-base text-ink-dim">
+                  {silo ? "Approve this code in a Silo app, or on your Silo server's /activate page, and pick your profile." : `Enter this code in a ${name} app under Quick Connect.`}
+                </p>
                 <p className="m-0 text-sm text-ink-faint">Waiting for {name}…</p>
               </>
             ) : busy ? (

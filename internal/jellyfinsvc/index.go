@@ -518,6 +518,11 @@ func (s *Service) WatchURL(ctx context.Context, media string, ids mediaserver.Ex
 	if idx == nil {
 		return ""
 	}
+	if s.IsSilo(ctx) {
+		// Silo's own web app (the public address, else the Silo address); the Jellyfin web
+		// app Silo serves on the compatible address only for an id that doesn't translate.
+		return jellyfin.SiloWatchURL(s.siloWebURL(ctx), s.URL(ctx), idx.serverID, it.ID)
+	}
 	return jellyfin.WatchURLFor(s.ServerKind(ctx), s.PublicURL(ctx), idx.serverID, it.ID)
 }
 

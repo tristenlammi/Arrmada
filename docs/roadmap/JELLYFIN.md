@@ -137,3 +137,36 @@ rating key) and its posters as `emby:/Items/<n>/Images/Primary`, a second strict
 next to `jellyfin:/Items/<32 hex>/…`. Where the API key menu lives in Emby
 (Dashboard → Advanced → API Keys) is **assumed** from current third-party guides; Emby's own
 API-key page still shows an older menu.
+
+## 8. Silo (#135, 2026-12)
+
+Silo connects through the Jellyfin slot too: `jellyfin_server_kind` = `silo`, plus
+`jellyfin_silo_url` (Silo's own address). Owner's earlier hold: "Silo plans on changing its API
+with v1". State in December 2026: Silo has no release yet (no tags; images are `build-N`), and
+its own API already moved to `/api/v2`, the contract it locks with 1.0 (`/api/v1` is retired
+before 1.0 with `410 Gone`; Arrmada never calls it). Its Jellyfin-compatible API stays in the
+1.0 scope, emulating Jellyfin 12.1. So Arrmada uses the Jellyfin-compatible API for what it
+answers, and `/api/v2` only for what it can't. Built from Silo's docs
+(`docs/jellycompat-api.md`, `docs/api-keys-api.md`, `docs/admin-api.md`), its OpenAPI document
+(`contracts/api/v2/openapi.json`) and its source (`internal/jellycompat`, `internal/contentid`),
+not a running Silo; fixtures in `internal/jellyfin/testdata/silo/` and
+`internal/silo/testdata/` follow those shapes.
+
+| What Arrmada does | Silo | Source |
+|---|---|---|
+| Credentials | Jellyfin's `Authorization: MediaBrowser Token=…`; an unscoped administrator's `sa_` key acts as the account's main profile. Scoped and profile keys are refused there | `auth_api_key.go`, `ExtractToken` |
+| Identity | `/System/Info` (`ProductName` "Jellyfin Server", `Version` the emulated 12.1.0); told from a real Jellyfin by `/Branding/Configuration`'s `LoginDisclaimer`, which names Silo | `handlers_system.go` |
+| Libraries | `/Library/VirtualFolders` with real folder paths, for an administrator's key | `handlers_autoscan.go` |
+| Partial scan | `POST /Library/Media/Updated`, administrator's key only | same |
+| Whole-library scan | no `/Library/Refresh` or `/Items/{id}/Refresh`: a `Media/Updated` report of the library's folders | route list |
+| Item ids | dashed UUIDs that pack Silo's content id (`movie-tmdb-603` → `02c00103-db04-…`); Arrmada keeps them as 32 hex digits and dashes them again when sending | `idcodec.go`, `contentid/binary.go` |
+| Index / Recently added | `/Items` with `ProviderIds`; `Path` is synthetic (`/silo/<file id>.mkv`), so only ids match | `mapping.go` |
+| Watch link | Silo's own app: `{public or Silo address}/item/<content id>`, unpacked from the item id; else Jellyfin Web on the compatible address | Silo web routes |
+| Sessions | compatible `/Sessions` lists only the caller's plays, so Insights reads `GET /api/v2/admin/sessions` (cursor pages) | `jellycompat-api.md`, `admin-api.md` |
+| Users | compatible `/Users` answers only the caller; People reads `/api/v2/admin/users` + `/{id}/profiles`; a viewer's id is the name-based UUID of `"<account>:<profile>"` in Silo's namespace, the same the compatible API signs in with | `idcodec.go` `PseudoUserID` |
+| Administrators | every compatible user says `IsAdministrator: false`; sign-in asks `/api/v2/admin/users` (role `admin`) | `handlers_auth.go` |
+| Sign-in | `POST /Users/AuthenticateByName`, `account#profile` for a profile; Quick Connect works (approved in Silo's app or `/activate`) | `jellycompat-api.md` |
+
+Insights records a Silo play under the title's compatible id (32 hex, the same as the index),
+poster `jellyfin:/Items/<id>/Images/Primary`; a content id that doesn't pack (none expected) is
+recorded as `silo-<content id>`, never a Plex rating key, with no poster.
