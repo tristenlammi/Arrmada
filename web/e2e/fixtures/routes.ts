@@ -144,6 +144,8 @@ export function routes(p: PersonaInfo): MockRoute[] {
     get(/^\/api\/v1\/downloadclients\/\d+\/status$/, { listen_port: 6881 }),
     get("/api/v1/indexers", media.indexers),
     get("/api/v1/indexers/prowlarr", { url: "", has_key: false, ui_port: "9696", ui_url: "" }),
+    // The indexer editor's category picker (issue #139).
+    get("/api/v1/indexers/1/categories", media.indexerCategories),
     get("/api/v1/connections", media.connections),
     { method: "POST", path: /^\/api\/v1\/connections\/([a-z_]+)\/([^/]+)\/test$/, respond: ({ params }) => media.connectionTest(params[0], params[1]) },
     // The Jellyfin connection, edited in its card on Connections.

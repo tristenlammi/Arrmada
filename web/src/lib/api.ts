@@ -52,7 +52,13 @@ export interface Indexer {
   kind: string;
   url?: string;
   username?: string;
+  /** One list of categories for every kind of search (the older setting; native trackers' own numbers). */
   categories?: number[];
+  /**
+   * A Torznab/Newznab indexer's categories per kind of search (movie, series, music, book):
+   * a kind left out is Automatic, [] is every category, a list is exactly those.
+   */
+  search_categories?: SearchCategoryChoice;
   media_types?: string[];
   priority: number;
   min_seeders?: number;
@@ -72,6 +78,33 @@ export interface Indexer {
   caps_summary?: string;
   /** How it has been answering; sent to managers and admins only. */
   status?: IndexerStatus;
+}
+
+/** Per kind of search: left out = Automatic, [] = every category, a list = exactly those. */
+export type SearchCategoryChoice = Partial<Record<"movie" | "series" | "music" | "book", number[]>>;
+
+/** One category an indexer offers; kinds are the searches Automatic asks it for. */
+export interface IndexerCategoryOption {
+  id: number;
+  name: string;
+  parent?: number;
+  kinds?: string[];
+}
+
+/** What the indexer editor's category picker reads (GET /indexers/{id}/categories). */
+export interface IndexerCategories {
+  /** Torznab/Newznab; the native trackers have their own categories. */
+  supported: boolean;
+  /** Its capabilities have been read; names_read: with category names. */
+  read: boolean;
+  names_read: boolean;
+  read_at?: string;
+  categories: IndexerCategoryOption[];
+  /** What Automatic asks per kind while the global "Search the usual categories" is on. */
+  automatic: Record<string, number[]>;
+  default_categories_on: boolean;
+  /** The older one list for every kind, used by kinds left on Automatic. */
+  legacy?: number[];
 }
 
 /** A Test's answer; caps_summary is what a Torznab indexer said it supports. */
@@ -144,6 +177,8 @@ export interface NewIndexer {
   username?: string;
   password?: string;
   categories?: number[];
+  /** Left out on an edit, the indexer keeps its choice. */
+  search_categories?: SearchCategoryChoice;
   media_types?: string[];
   priority?: number;
   min_seeders?: number;

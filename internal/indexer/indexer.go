@@ -53,7 +53,14 @@ type Indexer struct {
 	Username string `json:"username,omitempty"`
 	Password string `json:"-"` // secret
 
+	// Categories is one list of categories for every kind of search: a Torznab/Newznab
+	// indexer's older setting (kinds on Automatic still use it, see searchCategories), and
+	// the native trackers' own category numbers.
 	Categories []int `json:"categories,omitempty"`
+	// SearchCategories is a Torznab/Newznab indexer's choice per kind of search (movie,
+	// series, music, book): no entry is Automatic, an empty list every category, a list
+	// exactly those. See categories.go.
+	SearchCategories map[string][]int `json:"search_categories,omitempty"`
 	// MediaTypes scopes which searches use this indexer (movie | series | book | music).
 	// Empty = used for everything (backward compatible).
 	MediaTypes  []string `json:"media_types,omitempty"`

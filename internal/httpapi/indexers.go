@@ -95,19 +95,22 @@ func (a *api) handleListIndexers(w http.ResponseWriter, r *http.Request) {
 }
 
 type createIndexerRequest struct {
-	Name        string   `json:"name"`
-	Kind        string   `json:"kind"`
-	URL         string   `json:"url"`
-	APIKey      string   `json:"api_key"`
-	Username    string   `json:"username"`
-	Password    string   `json:"password"`
-	Categories  []int    `json:"categories"`
-	MediaTypes  []string `json:"media_types"`
-	Priority    int      `json:"priority"`
-	MinSeeders  int      `json:"min_seeders"`
-	SeedEnabled *bool    `json:"seed_enabled"`
-	SeedRatio   float64  `json:"seed_ratio"`
-	SeedHours   int      `json:"seed_hours"`
+	Name       string `json:"name"`
+	Kind       string `json:"kind"`
+	URL        string `json:"url"`
+	APIKey     string `json:"api_key"`
+	Username   string `json:"username"`
+	Password   string `json:"password"`
+	Categories []int  `json:"categories"`
+	// SearchCategories is a Torznab/Newznab indexer's choice per kind of search (see
+	// indexer.Indexer.SearchCategories). Left out (or null) on update: unchanged.
+	SearchCategories map[string][]int `json:"search_categories"`
+	MediaTypes       []string         `json:"media_types"`
+	Priority         int              `json:"priority"`
+	MinSeeders       int              `json:"min_seeders"`
+	SeedEnabled      *bool            `json:"seed_enabled"`
+	SeedRatio        float64          `json:"seed_ratio"`
+	SeedHours        int              `json:"seed_hours"`
 	// SeedUseGlobal seeds to the global seed goal instead of SeedRatio/SeedHours. nil on
 	// create: on it while a global goal is set; nil on update: unchanged.
 	SeedUseGlobal *bool `json:"seed_use_global"`
@@ -199,22 +202,24 @@ func (a *api) handleCreateIndexer(w http.ResponseWriter, r *http.Request) {
 	if fixedSite(kind) {
 		req.URL = "" // never used, so never kept (see savedSecretMoves)
 	}
+	searchCats := indexer.NormalizeSearchCategories(req.SearchCategories)
 	created, err := a.deps.Indexers.Create(r.Context(), indexer.Indexer{
-		Name:          req.Name,
-		Kind:          kind,
-		URL:           req.URL,
-		APIKey:        req.APIKey,
-		Username:      req.Username,
-		Password:      req.Password,
-		Categories:    req.Categories,
-		MediaTypes:    req.MediaTypes,
-		Priority:      req.Priority,
-		MinSeeders:    req.MinSeeders,
-		SeedEnabled:   seedEnabled,
-		SeedRatio:     seedRatio,
-		SeedHours:     seedHours,
-		SeedUseGlobal: useGlobal,
-		Enabled:       enabled,
+		Name:             req.Name,
+		Kind:             kind,
+		URL:              req.URL,
+		APIKey:           req.APIKey,
+		Username:         req.Username,
+		Password:         req.Password,
+		Categories:       req.Categories,
+		SearchCategories: searchCats,
+		MediaTypes:       req.MediaTypes,
+		Priority:         req.Priority,
+		MinSeeders:       req.MinSeeders,
+		SeedEnabled:      seedEnabled,
+		SeedRatio:        seedRatio,
+		SeedHours:        seedHours,
+		SeedUseGlobal:    useGlobal,
+		Enabled:          enabled,
 	})
 	if err != nil {
 		a.writeError(w, http.StatusInternalServerError, "could not create indexer")
@@ -312,24 +317,31 @@ func (a *api) handleUpdateIndexer(w http.ResponseWriter, r *http.Request) {
 	if kind == indexer.KindNewznab {
 		useGlobal = false
 	}
+	// Left out, the row keeps its category choices the same way: an older page (or a scope
+	// pill) saving the rest of the row mustn't put every kind back on Automatic.
+	searchCats := old.SearchCategories
+	if req.SearchCategories != nil {
+		searchCats = indexer.NormalizeSearchCategories(req.SearchCategories)
+	}
 
 	err = a.deps.Indexers.Update(r.Context(), indexer.Indexer{
-		ID:            id,
-		Name:          req.Name,
-		Kind:          kind,
-		URL:           req.URL,
-		APIKey:        req.APIKey, // blank = keep existing
-		Username:      req.Username,
-		Password:      req.Password, // blank = keep existing
-		Categories:    req.Categories,
-		MediaTypes:    req.MediaTypes,
-		Priority:      req.Priority,
-		MinSeeders:    req.MinSeeders,
-		SeedEnabled:   seedEnabled,
-		SeedRatio:     req.SeedRatio,
-		SeedHours:     req.SeedHours,
-		SeedUseGlobal: useGlobal,
-		Enabled:       enabled,
+		ID:               id,
+		Name:             req.Name,
+		Kind:             kind,
+		URL:              req.URL,
+		APIKey:           req.APIKey, // blank = keep existing
+		Username:         req.Username,
+		Password:         req.Password, // blank = keep existing
+		Categories:       req.Categories,
+		SearchCategories: searchCats,
+		MediaTypes:       req.MediaTypes,
+		Priority:         req.Priority,
+		MinSeeders:       req.MinSeeders,
+		SeedEnabled:      seedEnabled,
+		SeedRatio:        req.SeedRatio,
+		SeedHours:        req.SeedHours,
+		SeedUseGlobal:    useGlobal,
+		Enabled:          enabled,
 	})
 	if errors.Is(err, indexer.ErrNotFound) {
 		a.writeError(w, http.StatusNotFound, "indexer not found")
@@ -356,6 +368,26 @@ func (a *api) handleDeleteIndexer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleIndexerCategories is what the editor's category picker shows: every category the
+// indexer offers (from its last capabilities answer, with names), what Automatic asks for
+// each kind of search, and the global setting that switches Automatic on.
+func (a *api) handleIndexerCategories(w http.ResponseWriter, r *http.Request) {
+	id, ok := a.pathID(w, r)
+	if !ok {
+		return
+	}
+	out, err := a.deps.Indexers.CategoryChoices(r.Context(), id)
+	if errors.Is(err, indexer.ErrNotFound) {
+		a.writeError(w, http.StatusNotFound, "indexer not found")
+		return
+	}
+	if err != nil {
+		a.writeError(w, http.StatusInternalServerError, "could not read the indexer's categories")
+		return
+	}
+	a.writeJSON(w, http.StatusOK, out)
 }
 
 func (a *api) handleTestIndexer(w http.ResponseWriter, r *http.Request) {

@@ -50,7 +50,7 @@ func TestBuildURLSearchModesAndDefaultCategories(t *testing.T) {
 			name: "title-only book query on a book-search that takes title",
 			caps: &general,
 			q:    on(SearchQuery{Text: "Dune", BookTitle: "Dune", MediaType: MediaBook}),
-			want: map[string]string{"t": "book", "title": "Dune", "author": "", "cat": "7000,7020,3030"},
+			want: map[string]string{"t": "book", "title": "Dune", "author": "", "cat": "3030,7000,7020"},
 		},
 		{
 			name: "album uses t=music with artist and album",

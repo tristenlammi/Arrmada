@@ -3,6 +3,7 @@ package indexer
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"strconv"
 	"strings"
@@ -21,7 +22,7 @@ type Repo struct {
 // NewRepo builds a repository over the given pool.
 func NewRepo(db *sql.DB) *Repo { return &Repo{db: db} }
 
-const indexerCols = `id, name, kind, url, api_key, username, password, categories, priority, min_seeders, seed_enabled, seed_ratio, seed_hours, enabled, media_types, prowlarr_id, disabled_by, managed_note, caps_json, caps_at, seed_use_global`
+const indexerCols = `id, name, kind, url, api_key, username, password, categories, priority, min_seeders, seed_enabled, seed_ratio, seed_hours, enabled, media_types, prowlarr_id, disabled_by, managed_note, caps_json, caps_at, seed_use_global, search_categories`
 
 func (r *Repo) scan(row interface{ Scan(...any) error }) (Indexer, error) {
 	var (
@@ -30,8 +31,9 @@ func (r *Repo) scan(row interface{ Scan(...any) error }) (Indexer, error) {
 		seedEn, en int
 		useGlobal  int
 		capsAt     sql.NullTime
+		searchCats string
 	)
-	err := row.Scan(&idx.ID, &idx.Name, &idx.Kind, &idx.URL, &idx.APIKey, &idx.Username, &idx.Password, &cats, &idx.Priority, &idx.MinSeeders, &seedEn, &idx.SeedRatio, &idx.SeedHours, &en, &mt, &idx.ProwlarrID, &idx.DisabledBy, &idx.ManagedNote, &idx.CapsJSON, &capsAt, &useGlobal)
+	err := row.Scan(&idx.ID, &idx.Name, &idx.Kind, &idx.URL, &idx.APIKey, &idx.Username, &idx.Password, &cats, &idx.Priority, &idx.MinSeeders, &seedEn, &idx.SeedRatio, &idx.SeedHours, &en, &mt, &idx.ProwlarrID, &idx.DisabledBy, &idx.ManagedNote, &idx.CapsJSON, &capsAt, &useGlobal, &searchCats)
 	if err != nil {
 		return Indexer{}, err
 	}
@@ -39,6 +41,7 @@ func (r *Repo) scan(row interface{ Scan(...any) error }) (Indexer, error) {
 		idx.CapsAt = capsAt.Time
 	}
 	idx.Categories = decodeCats(cats)
+	idx.SearchCategories = decodeSearchCats(searchCats)
 	idx.MediaTypes = decodeStrs(mt)
 	idx.SeedEnabled = seedEn != 0
 	idx.SeedUseGlobal = useGlobal != 0
@@ -95,11 +98,11 @@ func createIn(ctx context.Context, ex store.Execer, idx Indexer) (Indexer, error
 		idx.Priority = 25
 	}
 	res, err := ex.ExecContext(ctx,
-		`INSERT INTO indexers (name, kind, url, api_key, username, password, categories, priority, min_seeders, seed_enabled, seed_ratio, seed_hours, enabled, media_types, prowlarr_id, disabled_by, managed_note, seed_use_global)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		`INSERT INTO indexers (name, kind, url, api_key, username, password, categories, priority, min_seeders, seed_enabled, seed_ratio, seed_hours, enabled, media_types, prowlarr_id, disabled_by, managed_note, seed_use_global, search_categories)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		idx.Name, idx.Kind, idx.URL, idx.APIKey, idx.Username, idx.Password,
 		encodeCats(idx.Categories), idx.Priority, idx.MinSeeders, boolToInt(idx.SeedEnabled), idx.SeedRatio, idx.SeedHours, boolToInt(idx.Enabled), encodeStrs(idx.MediaTypes),
-		idx.ProwlarrID, idx.DisabledBy, idx.ManagedNote, boolToInt(idx.SeedUseGlobal))
+		idx.ProwlarrID, idx.DisabledBy, idx.ManagedNote, boolToInt(idx.SeedUseGlobal), encodeSearchCats(idx.SearchCategories))
 	if err != nil {
 		return Indexer{}, err
 	}
@@ -118,13 +121,13 @@ func createIn(ctx context.Context, ex store.Execer, idx Indexer) (Indexer, error
 func (r *Repo) Update(ctx context.Context, idx Indexer) error {
 	en := boolToInt(idx.Enabled)
 	res, err := r.db.ExecContext(ctx,
-		`UPDATE indexers SET name=?, kind=?, url=?, username=?, categories=?, priority=?, min_seeders=?, seed_enabled=?, seed_ratio=?, seed_hours=?, media_types=?, seed_use_global=?,
+		`UPDATE indexers SET name=?, kind=?, url=?, username=?, categories=?, priority=?, min_seeders=?, seed_enabled=?, seed_ratio=?, seed_hours=?, media_types=?, seed_use_global=?, search_categories=?,
 		    disabled_by = CASE WHEN ? = 1 THEN '' WHEN enabled = 1 THEN '`+DisabledByUser+`' ELSE disabled_by END,
 		    managed_note = CASE WHEN ? = 1 OR enabled = 1 THEN '' ELSE managed_note END,
 		    enabled = ?
 		 WHERE id=?`,
 		idx.Name, idx.Kind, idx.URL, idx.Username, encodeCats(idx.Categories),
-		idx.Priority, idx.MinSeeders, boolToInt(idx.SeedEnabled), idx.SeedRatio, idx.SeedHours, encodeStrs(idx.MediaTypes), boolToInt(idx.SeedUseGlobal),
+		idx.Priority, idx.MinSeeders, boolToInt(idx.SeedEnabled), idx.SeedRatio, idx.SeedHours, encodeStrs(idx.MediaTypes), boolToInt(idx.SeedUseGlobal), encodeSearchCats(idx.SearchCategories),
 		en, en, en, idx.ID)
 	if err != nil {
 		return err
@@ -266,4 +269,30 @@ func boolToInt(b bool) int {
 		return 1
 	}
 	return 0
+}
+
+// encodeSearchCats stores an indexer's per-kind category choice as JSON ("" = every kind
+// on Automatic). A kind with an empty list (every category) is kept as [].
+func encodeSearchCats(m map[string][]int) string {
+	m = NormalizeSearchCategories(m)
+	if len(m) == 0 {
+		return ""
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+// decodeSearchCats reads what encodeSearchCats stored. Anything unreadable is Automatic.
+func decodeSearchCats(s string) map[string][]int {
+	if strings.TrimSpace(s) == "" {
+		return nil
+	}
+	var m map[string][]int
+	if json.Unmarshal([]byte(s), &m) != nil {
+		return nil
+	}
+	return NormalizeSearchCategories(m)
 }

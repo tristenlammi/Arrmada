@@ -397,6 +397,43 @@ Older versions kept one shared bin in the app's library volume. It stays listed 
 `ARRMADA_RECYCLE_DIR` in `.env` is now just an override: set it to a folder to use that one
 bin for everything, or to `off` to delete files straight away.
 
+## Indexer search categories
+
+A Torznab or Newznab indexer (added by hand or synced from Prowlarr) files its releases under
+categories: the standard ones (2000 Movies, 2040 Movies/HD, 5000 TV…) and often its own,
+numbered 100000 and up ("Movies-DE", "Filme/HD", "TV/Serien"). Each search asks the indexer
+for the categories that hold what's being searched for. Open an indexer in
+Settings → Connections → Search → **Edit**; under **Search categories** each kind of search the
+indexer is used for (Movies, TV, Books, Music) has three choices:
+
+- **Automatic** (the default) asks the standard category for that kind, every subcategory of it
+  the indexer lists, and the indexer's own categories that sit under one of those or whose name
+  says they hold it. Names are matched without caring about case, on words like *movie, film,
+  kino* (Movies), *tv, series, serie, show, episode, anime* (TV), *audio, music, flac, mp3*
+  (Music, but not audiobooks or music videos) and *book, buch, epub, comic*, or *audiobook,
+  hörbuch* for an audiobook search (Books). Adult categories are never asked. The editor shows
+  exactly what Automatic asks.
+- **Choose** lists every category the indexer offers, with its name, to tick the ones to ask. It
+  starts from what Automatic asks. A chosen category the indexer stops offering is left out of
+  searches.
+- **Every category** asks without any category filter.
+
+Automatic needs the indexer's categories, which Arrmada reads when you press **Test**, when a
+Prowlarr sync adds the indexer, every week for a Torznab indexer, and on **Read them again** in
+the editor. Until
+they've been read, Automatic asks every category, as Arrmada always did.
+
+Settings → Downloads → **Search the usual categories** switches Automatic for every indexer at
+once: off, indexers on Automatic are asked every category. An indexer set to Choose or Every
+category keeps its choice either way.
+
+A Prowlarr sync never changes an indexer's search categories: they're yours, like its scope and
+seed rules. Categories set through the API in the older `categories` field (one list for every
+kind of search) still work: a kind left on Automatic uses that list. Updating to this version
+turns an existing list into the same Choose list for each kind, so every search asks what it
+asked before. TorrentLeech, MyAnonaMouse and 1337x search their own categories and have no
+picker.
+
 ## Usenet (SABnzbd)
 
 Arrmada can download from Usenet as well as torrents, through SABnzbd. It's optional, and

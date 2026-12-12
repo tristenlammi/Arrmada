@@ -550,12 +550,29 @@ func (s *Service) RefreshStaleCaps(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if idx.Kind != KindTorznab || (idx.CapsJSON != "" && idx.CapsAt.After(cutoff)) {
+		if !capsStale(idx, cutoff) || s.usenetUnusable(idx) {
 			continue
 		}
 		s.refreshCaps(ctx, idx)
 	}
 	return nil
+}
+
+// capsStale reports whether the daily refresh should read idx's capabilities again: a
+// Torznab indexer's that were never read or are over a week old, and — once, for either
+// protocol — caps stored before category names were read (Caps.TreeRead), so Automatic
+// can see the indexer's own categories. A Newznab indexer is otherwise only read by a
+// Test, as before: its API calls can count against a daily quota.
+func capsStale(idx Indexer, cutoff time.Time) bool {
+	if idx.Kind != KindTorznab && idx.Kind != KindNewznab {
+		return false
+	}
+	if idx.CapsJSON != "" {
+		if c, ok := idx.StoredCaps(); ok && !c.TreeRead() {
+			return true
+		}
+	}
+	return idx.Kind == KindTorznab && (idx.CapsJSON == "" || !idx.CapsAt.After(cutoff))
 }
 
 // refreshCaps reads and stores one indexer's capabilities.
