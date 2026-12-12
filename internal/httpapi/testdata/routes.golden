@@ -405,9 +405,17 @@ POST /api/v1/debrid/delete-local admin -
 POST /api/v1/debrid/movies/{id}/bring-back admin -
 POST /api/v1/debrid/movies/{id}/check staff -
 POST /api/v1/debrid/movies/{id}/delete-local admin -
+POST /api/v1/debrid/movies/{id}/torbox-releases admin -
+POST /api/v1/debrid/movies/{id}/torbox-releases/check admin -
+POST /api/v1/debrid/movies/{id}/torbox-releases/pick admin -
+POST /api/v1/debrid/movies/{id}/torbox-releases/plan admin -
 POST /api/v1/debrid/series/{id}/bring-back admin -
 POST /api/v1/debrid/series/{id}/check staff -
 POST /api/v1/debrid/series/{id}/delete-local admin -
+POST /api/v1/debrid/series/{id}/torbox-releases admin -
+POST /api/v1/debrid/series/{id}/torbox-releases/check admin -
+POST /api/v1/debrid/series/{id}/torbox-releases/pick admin -
+POST /api/v1/debrid/series/{id}/torbox-releases/plan admin -
 POST /api/v1/debrid/sweep admin -
 POST /api/v1/debrid/test admin -
 POST /api/v1/debrid/turn-off admin -

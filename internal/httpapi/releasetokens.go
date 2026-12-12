@@ -26,6 +26,9 @@ func (a *api) tokenize(r *http.Request, list *automation.ReleaseList, scope auto
 		ref.Indexer, ref.DownloadURL, ref.Title, ref.InfoHash = rel.Indexer, rel.DownloadURL, rel.Title, rel.InfoHash
 		ref.Transport = rel.Transport
 		ref.PublishedAt = rel.PublishedAt
+		// The size the list showed, for TorBox's picker (the plan's per-download limit). The
+		// interactive grabs don't read it.
+		ref.SizeGB = rel.SizeGB
 		if scope.MediaKind == automation.ReleaseKindBook {
 			ref.VersionID = rel.VersionID
 		}
