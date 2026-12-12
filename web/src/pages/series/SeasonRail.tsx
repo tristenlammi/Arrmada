@@ -301,6 +301,7 @@ export function SeasonPanel({ series, season, fits, onChange, flash }: { series:
           subtitle={season.season_number === 0 ? "Releases tagged S00, or named by a special's title, for this show." : "Season packs and episodes for this season."}
           fetchReleases={() => api.seriesReleases(series.id, season.season_number)}
           onGrab={async (rel) => { await api.grabSeries(series.id, { token: rel.token ?? "" }); onChange(); }}
+          torbox={season.season_number > 0 ? { kind: "series", id: series.id, onPicked: onChange } : undefined}
           onClose={() => setChoose(false)}
         />
       )}

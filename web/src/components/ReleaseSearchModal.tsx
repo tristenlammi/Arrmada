@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState, type ReactNode } from "react";
+import { Suspense, lazy, useEffect, useId, useMemo, useState, type ReactNode } from "react";
 import { releaseErrorMessage, type RankedRelease, type ReleaseList } from "../lib/api";
 import { formatReleaseAge } from "../lib/format";
 import { Button, IconButton, Modal, StatusChip } from "../ui";
@@ -6,6 +6,13 @@ import { IndexerIssues, emptyReleasesMessage } from "./IndexerIssues";
 import { ReleaseExplain } from "./ReleaseExplain";
 import { UsenetChip } from "./UsenetChip";
 import { isUsenetRelease, noClientFor } from "../lib/network";
+import { isAdmin, useMe } from "../lib/me";
+import { debridActive } from "../lib/debridApi";
+import type { PickerKind } from "../lib/torboxPicker";
+
+// TorBox's section (docs/debrid.md, "Choosing a TorBox release yourself"): loaded only for
+// an admin while TorBox is on or paused, so everyone else's modal is exactly as it was.
+const TorBoxSection = lazy(() => import("./TorBoxPicker"));
 
 // --- release metadata parsing (resolution + notable features live in summary/title) ---
 type SortKey = "best" | "size" | "bitrate" | "seeders" | "smallest" | "newest";
@@ -63,7 +70,12 @@ export function ReleaseSearchModal({
   header,
   rowExtra,
   emptyMessage,
+  torbox,
 }: {
+  // torbox: the title this search is for, a film's track, a season or a whole show; with
+  // it, an admin sees the TorBox section (the releases TorBox has cached) while TorBox is
+  // on (paused: read only). onPicked runs when a pick from it finishes.
+  torbox?: { kind: PickerKind; id: number; onPicked?: () => void };
   // header renders above the results once a search has answered; rowExtra under each
   // release; emptyMessage replaces the "nothing found" line — "Find a smaller release" uses
   // them to show the file being replaced and why each release qualifies.
@@ -94,6 +106,8 @@ export function ReleaseSearchModal({
   const [resFilter, setResFilter] = useState<Set<string>>(new Set());
   const [featFilter, setFeatFilter] = useState<Set<string>>(new Set());
   const titleId = useId();
+  const { debrid, user } = useMe();
+  const showTorBox = !!torbox && isAdmin(user) && debridActive(debrid);
 
   // Decorate releases with parsed resolution + feature tags once, keeping ranked order as the index.
   const decorated = useMemo(
@@ -191,6 +205,11 @@ export function ReleaseSearchModal({
         {error && <div className="mb-3 rounded-lg p-2.5 text-sm" style={{ border: "1px solid var(--reject)", color: "var(--reject-text)" }}>{error}</div>}
         {!loading && <IndexerIssues list={list} />}
         {!loading && list && header?.(list)}
+        {!loading && list && showTorBox && list.releases.length > 0 && (
+          <Suspense fallback={null}>
+            <TorBoxSection kind={torbox!.kind} id={torbox!.id} releases={list.releases} onPicked={torbox!.onPicked} />
+          </Suspense>
+        )}
         {!loading && list && list.releases.length > 0 && (
           <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2 border-b pb-3" style={{ borderColor: "var(--line)" }}>
             {resAvailable.length > 1 && (
