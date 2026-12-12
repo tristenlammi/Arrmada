@@ -634,3 +634,134 @@ func readAll(t *testing.T, p string) []byte {
 	}
 	return b
 }
+
+// lightsSeason gives Lights n local episodes in season 1, each one TorBox has cached
+// exactly (its copy waiting in Arrmada's mount under item 701). It answers the local
+// paths and contents by episode.
+func (r *offloadRig) lightsSeason(t *testing.T, showID int64, n int) (map[int]string, map[int][]byte) {
+	t.Helper()
+	folder := filepath.Join(r.tv, "Lights (2019)", "Season 01")
+	paths, contents := map[int]string{}, map[int][]byte{}
+	var files []debrid.CachedFile
+	for e := 1; e <= n; e++ {
+		c := media(8192+e, 50)
+		p := filepath.Join(folder, fmt.Sprintf("Lights - S01E%02d.mkv", e))
+		put(t, p, c)
+		paths[e], contents[e] = p, c
+		if _, err := r.c.db.Exec(`UPDATE episodes SET has_file = 1, file_path = ?, size_bytes = ? WHERE series_id = ? AND season_number = 1 AND episode_number = ?`, p, len(c), showID, e); err != nil {
+			t.Fatal(err)
+		}
+		name := fmt.Sprintf("%s/Lights.S01E%02d.mkv", lightsPack, e)
+		files = append(files, debrid.CachedFile{Name: name, Size: int64(len(c))})
+		put(t, filepath.Join(r.mnt.Arrmada, "701", filepath.FromSlash(name)), c)
+	}
+	if _, err := r.c.db.Exec(`INSERT INTO grabs (movie_id, title, indexer, media_type, info_hash, grabbed_at) VALUES (?, ?, 'Fake', 'series', ?, datetime('now'))`, showID, lightsPack, hashFor(lightsPack)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.c.db.Exec(`INSERT INTO imports (download_hash, source_path, target_path, title) VALUES (?, 'dl', 'x', ?)`, hashFor(lightsPack), lightsPack); err != nil {
+		t.Fatal(err)
+	}
+	r.tb.cache(lightsPack, files...)
+	r.tb.ids = []string{"701"}
+	if _, err := r.d.CheckSeries(r.ctx, showID); err != nil {
+		t.Fatal(err)
+	}
+	return paths, contents
+}
+
+// A season's Delete (Locally) tells its job file by file how far it has got.
+func TestDeleteLocallyReportsFiles(t *testing.T) {
+	r := newOffloadRig(t)
+	s := r.addShow(t)
+	r.lightsSeason(t, s.ID, 3)
+	var heard []string
+	ctx := WithFileProgress(r.ctx, func(done, total int) { heard = append(heard, fmt.Sprintf("%d/%d", done, total)) })
+	sum, err := r.c.DeleteSeriesLocally(ctx, s.ID, 1, 0)
+	if err != nil || sum.Moved != 3 {
+		t.Fatalf("summary %+v %v", sum, err)
+	}
+	if want := "0/3 1/3 2/3 3/3"; strings.Join(heard, " ") != want {
+		t.Errorf("progress heard %v, want %s", heard, want)
+	}
+}
+
+// A Delete (Locally) whose job reaches its time limit part way stops the safe way: the
+// files it finished stay served from TorBox, the file in flight either stops before its
+// swap (and stays local, byte for byte) or, once swapped, finishes on its own, and every
+// file after it stays local. No journal entry, temp link or bin copy is left over.
+func TestDeleteLocallyStopsSafelyAtItsLimit(t *testing.T) {
+	for _, c := range []struct {
+		at   string // the second file's step at which the limit passes
+		done int    // files served from TorBox at the end
+	}{
+		{"linked", 1},  // before the swap: E02 stays local
+		{"swapped", 2}, // after it: E02 finishes, E03 stays local
+	} {
+		t.Run(c.at, func(t *testing.T) {
+			r := newOffloadRig(t)
+			s := r.addShow(t)
+			paths, contents := r.lightsSeason(t, s.ID, 3)
+			// The probe watches its context, as ffprobe run under it does.
+			r.d.Probe = func(ctx context.Context, p string) (debrid.Layout, error) {
+				if err := ctx.Err(); err != nil {
+					return debrid.Layout{}, err
+				}
+				return fakeProbe(ctx, p)
+			}
+			ctx, cancel := context.WithTimeout(r.ctx, 2*time.Second)
+			defer cancel()
+			seen := 0
+			defer debrid.SetOffloadStepForTest(func(step string) {
+				if step != c.at {
+					return
+				}
+				if seen++; seen == 2 {
+					<-ctx.Done() // the job's limit passes here
+				}
+			})()
+			sum, err := r.c.DeleteSeriesLocally(ctx, s.ID, 1, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				t.Fatalf("the limit never passed: %v", ctx.Err())
+			}
+			r.d.WaitCleanup()
+			if sum.Moved != c.done || sum.Stayed != 3-c.done || len(sum.Results) != 3 {
+				t.Fatalf("summary %+v", sum)
+			}
+			for e := 1; e <= 3; e++ {
+				p := paths[e]
+				if e <= c.done {
+					if !debridpath.IsLink(p) || r.binHolds(t, contents[e]) != 1 {
+						t.Errorf("E%02d should be served from TorBox with its file in the bin", e)
+					}
+					continue
+				}
+				fi, err := os.Lstat(p)
+				if err != nil || !fi.Mode().IsRegular() {
+					t.Fatalf("E%02d isn't a local file any more", e)
+				}
+				if got, _ := os.ReadFile(p); !bytes.Equal(got, contents[e]) || r.binHolds(t, contents[e]) != 0 {
+					t.Errorf("E%02d's local file was touched", e)
+				}
+				var source string
+				_ = r.c.db.QueryRow(`SELECT source FROM episodes WHERE series_id = ? AND season_number = 1 AND episode_number = ?`, s.ID, e).Scan(&source)
+				if source == "debrid" {
+					t.Errorf("E%02d is recorded as served from TorBox", e)
+				}
+			}
+			if j := r.set.m[debrid.KeyOffloadJournal]; j != "" && j != "[]" && j != "{}" {
+				t.Errorf("journal left: %s", j)
+			}
+			entries, _ := os.ReadDir(filepath.Dir(paths[1]))
+			if len(entries) != 3 {
+				var names []string
+				for _, e := range entries {
+					names = append(names, e.Name())
+				}
+				t.Errorf("season folder holds %v, want the three episodes only", names)
+			}
+		})
+	}
+}

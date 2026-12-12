@@ -97,8 +97,15 @@ func listJobs(ctx context.Context, db *sql.DB, f Filter) ([]Job, error) {
 	if f.Target != "" {
 		where, args = append(where, "target = ?"), append(args, f.Target)
 	}
+	statuses := f.Statuses
 	if f.Status != "" {
-		where, args = append(where, "status = ?"), append(args, f.Status)
+		statuses = append(append([]string(nil), statuses...), f.Status)
+	}
+	if len(statuses) > 0 {
+		where = append(where, "status IN (?"+strings.Repeat(", ?", len(statuses)-1)+")")
+		for _, st := range statuses {
+			args = append(args, st)
+		}
 	}
 	q := `SELECT ` + jobCols + ` FROM jobs`
 	if len(where) > 0 {

@@ -387,6 +387,34 @@ func TestListFilters(t *testing.T) {
 	if len(all) != 1 || all[0].Target != "movie:2" {
 		t.Fatalf("newest first with limit: %+v", all)
 	}
+
+	// Statuses matches any of several (the sidebar's queued-or-running list).
+	release := make(chan struct{})
+	defer close(release)
+	running, _, _ := r.Submit(context.Background(), Spec{Kind: "slow", Target: "x", Fn: func(ctx context.Context, _ *Progress) (any, error) {
+		<-release
+		return nil, nil
+	}})
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if j, _ := r.Get(context.Background(), running); j.Status == StatusRunning {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the slow job never started")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	active, err := r.List(context.Background(), Filter{Statuses: []string{StatusQueued, StatusRunning}})
+	if err != nil || len(active) != 1 || active[0].ID != running {
+		t.Fatalf("active = %+v %v", active, err)
+	}
+	// (The row may still read queued for a moment after the job starts: List overlays the
+	// live status on what the database matched.)
+	both, _ := r.List(context.Background(), Filter{Statuses: []string{StatusQueued, StatusRunning}, Status: StatusSucceeded})
+	if len(both) != 3 {
+		t.Fatalf("Statuses plus Status = %d rows, want 3: %+v", len(both), both)
+	}
 }
 
 // A job cancelled while it waits for its class never runs Fn, and gives back whatever

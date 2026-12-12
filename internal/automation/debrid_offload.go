@@ -168,13 +168,15 @@ func (c *Coordinator) DeleteMovieLocally(ctx context.Context, movieID int64, ver
 			sum.add(LocalDeleteResult{Label: fmt.Sprint("Track ", id), VersionID: id, Reason: "no file for that track"})
 		}
 	}
-	for _, u := range units {
+	for i, u := range units {
+		reportFiles(ctx, i, len(units))
 		r := c.offloadUnit(ctx, u)
 		if r.Done && !u.equivalent { // an equivalent's line names its release (afterEquivSwap)
 			c.movies.AddEvent(ctx, m.ID, "deleted_locally", DeletedLocally+": "+filepath.Base(u.path))
 		}
 		sum.add(r)
 	}
+	reportFiles(ctx, len(units), len(units))
 	return sum, nil
 }
 
@@ -288,7 +290,8 @@ func (c *Coordinator) DeleteSeriesLocally(ctx context.Context, seriesID int64, s
 		a, b := byPath[picked[i]].unit.result, byPath[picked[j]].unit.result
 		return a.Season < b.Season || (a.Season == b.Season && a.Episode < b.Episode)
 	})
-	for _, p := range picked {
+	for i, p := range picked {
+		reportFiles(ctx, i, len(picked))
 		u := byPath[p].unit
 		r := c.offloadUnit(ctx, u)
 		if r.Done && !u.equivalent { // an equivalent's line names its release (afterEquivSwap)
@@ -296,6 +299,7 @@ func (c *Coordinator) DeleteSeriesLocally(ctx context.Context, seriesID int64, s
 		}
 		sum.add(r)
 	}
+	reportFiles(ctx, len(picked), len(picked))
 	return sum, nil
 }
 

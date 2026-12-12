@@ -173,9 +173,11 @@ func (a *api) handlePickerPick(w http.ResponseWriter, r *http.Request, p *picker
 	}
 	rows := p.body.Rows
 	jid, existing, ok := a.submitOr503(w, r, jobs.Spec{
-		Kind: "debrid.torbox_pick", Target: jobTarget(p.kind, p.id), Trigger: triggerFor(r), Timeout: debridDeleteLocalTimeout,
-		Fn: func(ctx context.Context, _ *jobs.Progress) (any, error) {
-			return a.deps.Automation.PickFromTorBox(ctx, rel, rows)
+		// The rows are the plan's files the admin confirmed (a double episode is two rows,
+		// which only lengthens the limit): the time limit grows with them.
+		Kind: "debrid.torbox_pick", Target: jobTarget(p.kind, p.id), Trigger: triggerFor(r), Timeout: debridFileRunTimeout(len(rows)),
+		Fn: func(ctx context.Context, jp *jobs.Progress) (any, error) {
+			return a.deps.Automation.PickFromTorBox(automation.WithFileProgress(ctx, fileProgress(jp)), rel, rows)
 		},
 	})
 	if ok {

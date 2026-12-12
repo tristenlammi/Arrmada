@@ -670,6 +670,13 @@ func main() {
 			bus.Publish("task.finished", map[string]any{"name": ts.Name, "ok": ts.LastOK, "dur_ms": ts.LastDurationMS})
 		}
 	})
+	// And the same runs as they begin, for the sidebar's running-jobs list. A Run now is a
+	// job already (job.updated says it), so only scheduled ticks are announced here.
+	sched.OnStart(func(ts scheduler.TaskStatus, notable bool) {
+		if notable && ts.JobID == 0 {
+			bus.Publish("task.started", map[string]any{"name": ts.Name, "label": ts.Label, "started_at": ts.LastStart})
+		}
+	})
 	sched.Register("prune-expired-sessions", 15*time.Minute, true, func(ctx context.Context) error {
 		_, err := st.DB().ExecContext(ctx, `DELETE FROM sessions WHERE expires_at < CURRENT_TIMESTAMP`)
 		return err
