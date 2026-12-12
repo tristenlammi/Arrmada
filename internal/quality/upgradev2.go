@@ -17,6 +17,8 @@ import (
 //	source:     resolution, preferences, custom, source
 //	format:     resolution, preferences, custom
 //	resolution: resolution
+//	language:   language (upgradeBar.languageGain, current.go: a better standing on the
+//	            profile's audio languages, giving up nothing on the other quality keys)
 //
 // The group, network, bitrate, health and size keys never decide an upgrade: a release
 // that is only a tier-1 group's, or on the preferred network, or heavier, or better seeded
@@ -44,6 +46,8 @@ func v2TriggerAllows(trigger string, k RankKey) bool {
 		return k == KeyResolution || k == KeyPreferences || k == KeyCustom
 	case TriggerResolution:
 		return k == KeyResolution
+	case TriggerLanguage:
+		return k == KeyLanguage
 	}
 	switch k {
 	case KeyResolution, KeyPreferences, KeyCustom, KeySource, KeyProper, KeyAvoid:

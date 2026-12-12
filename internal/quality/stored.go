@@ -45,7 +45,8 @@ type StoredProfile struct {
 	// "2 Mbps better" more than doubles a 480p file and is noise on a 2160p one.
 	UpgradeMinPercent float64 `json:"upgrade_min_percent"`
 	// UpgradeTrigger is which kind of gain is worth replacing a file for (the builder's
-	// "Replace for"): TriggerAny, TriggerSource, TriggerFormat or TriggerResolution. ""
+	// "Replace for"): TriggerAny, TriggerSource, TriggerFormat, TriggerResolution or
+	// TriggerLanguage (audio language only, upgradeBar.languageGain). ""
 	// reads as TriggerAny, which is what every profile did before it existed. See rank.go.
 	UpgradeTrigger string `json:"upgrade_trigger"`
 	// AllowPreRelease lets a movie/series profile grab cams, telesyncs, screeners and the

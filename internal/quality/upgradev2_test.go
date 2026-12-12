@@ -28,6 +28,7 @@ func TestV2TriggerAllowsMatrix(t *testing.T) {
 		TriggerSource:     {true, true, true, true, false, true, false, false, false, false, false, false, false},
 		TriggerFormat:     {true, true, true, false, false, true, false, false, false, false, false, false, false},
 		TriggerResolution: {true, false, false, false, false, true, false, false, false, false, false, false, false},
+		TriggerLanguage:   {false, false, false, false, false, true, false, false, false, false, false, false, false},
 	}
 	for trig, row := range want {
 		for i, k := range keys {

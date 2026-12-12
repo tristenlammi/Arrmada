@@ -71,7 +71,8 @@ export function AudioLanguageRow({ value, onChange, picker, multiCounts, onMulti
         audio hasn't been read yet is left alone. Each Must is needed; Avoid only counts against a release whose every
         language is avoided. With upgrades on, a file whose audio and release name are both only avoided languages (a name
         with no language counts as the original) can be replaced by a lower-resolution release whose name says a language
-        you want, unless Replace for is resolution only.
+        you want, unless Replace for is resolution only. Replace for "Audio language only" upgrades a file just for a
+        better match with this row, at no cost in anything else.
       </div>
       <div className="flex flex-col gap-1.5">
         {keys.map((k) => (

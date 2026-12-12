@@ -1699,7 +1699,10 @@ func (c *Coordinator) episodeGate(ctx context.Context, s series.Series, season, 
 	// all-avoided (#137) — the sweep's intoAvoid would never have grabbed it as an upgrade,
 	// and it would leave the language escape's Italian file English again. The quality
 	// verdict below still judges it, as the sweep does.
-	if !c.quality.IntoAvoidedLanguage(ctx, profile, candName, curFile) && c.quality.IsBitrateUpgrade(ctx, profile,
+	// Nor, under a "Replace for: language" profile, one that meets its audio languages
+	// worse than the file (#125): the sweep would upgrade the language back.
+	if !c.quality.IntoAvoidedLanguage(ctx, profile, candName, curFile) &&
+		!c.quality.LosesLanguage(ctx, profile, candName, candShareGB, curFile) && c.quality.IsBitrateUpgrade(ctx, profile,
 		quality.Encode{SizeGB: candShareGB, Codec: cand.Codec},
 		curEncode, cur.RuntimeMin) {
 		c.log.Info("series import: replacing an equal-resolution file — the profile's bitrate margin is met",

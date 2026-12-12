@@ -52,7 +52,8 @@ func TestTriggerAllowsMatrix(t *testing.T) {
 		TriggerSource:     {true, true, true, true, false, true, false},
 		TriggerFormat:     {true, true, true, false, false, true, false},
 		TriggerResolution: {true, false, false, false, false, true, false},
-		"nonsense":        {true, true, true, true, true, true, true}, // read as any
+		TriggerLanguage:   {false, false, false, false, false, true, false}, // KeyLanguage: languageGain
+		"nonsense":        {true, true, true, true, true, true, true},       // read as any
 	}
 	for trig, row := range want {
 		for i, k := range keys {

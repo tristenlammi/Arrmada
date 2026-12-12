@@ -515,6 +515,9 @@ type Evaluation struct {
 	// might already have (upgradeBar.creditable).
 	langPrefCodes []string
 	langUnknown   []string
+	// langMustCodes are the required ones among langPrefCodes, for the language trigger's
+	// Must > Prefer ordering (langStanding).
+	langMustCodes []string
 	// langAvoided: every language it carries is avoided (it's in the avoided tier for that).
 	langAvoided bool
 	// lowGroup says the low-quality-group item put it in the avoided tier, so an upgrade
@@ -621,6 +624,7 @@ func (e *Engine) Evaluate(p Profile, c Candidate) Evaluation {
 		ev.AudioLangs, ev.AudioLangsNote = audio.describe()
 		lv = judgeLangs(p.languageRules(c), audio, p.mustReading(c))
 		ev.langShort, ev.langPrefCodes, ev.langUnknown = lv.short, lv.prefs, lv.unknown
+		ev.langMustCodes = lv.musts
 	}
 
 	if len(p.AllowedResolutions) > 0 && !containsRes(p.AllowedResolutions, r.Resolution) {

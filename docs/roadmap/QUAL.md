@@ -86,6 +86,7 @@ Behaviour:
   - source: resolution, preferences, custom, source
   - format: resolution, preferences, custom
   - resolution: resolution only
+  - language: language only (#125): a better standing on the profile's Audio language rules (out of the avoided tier, then Musts, then Prefers, known languages only), no worse on resolution, preferred target formats, custom score or source. Nothing taken under it (the bitrate step included) may lower the language standing, so it can't loop. The language escape (#137) applies.
 - A same-group PROPER or REPACK is always allowed.
 - Group, health and size never trigger an upgrade, and an avoided release never replaces a non-avoided file.
 - A per-sweep grab budget caps how many upgrades one sweep can grab.
