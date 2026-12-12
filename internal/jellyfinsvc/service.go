@@ -623,7 +623,7 @@ func keyMenu(kind string) string {
 	case jellyfin.ServerEmby:
 		return "Dashboard → Advanced → API Keys"
 	case jellyfin.ServerSilo:
-		return "Settings → API keys, as an administrator, with no scopes"
+		return "Silo's Settings, under API keys, as an administrator, with no scopes"
 	}
 	return "Dashboard → API Keys"
 }

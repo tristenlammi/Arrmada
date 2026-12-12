@@ -34,7 +34,7 @@ const JELLYFIN_KEY = "jellyfin";
 const KINDS: Record<JellyfinServerKind, { label: string; keyHint: string; url: string; publicUrl: string }> = {
   silo: {
     label: "Silo",
-    keyHint: "Make one in Silo while signed in as an administrator: Settings → API keys, with no scopes. It's never shown again once saved.",
+    keyHint: "Make one in Silo while signed in as an administrator: in Silo's Settings, open API keys and add one with no scopes. It's never shown again once saved.",
     url: "http://silo:8096",
     publicUrl: "https://silo.example.com",
   },

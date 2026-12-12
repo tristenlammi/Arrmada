@@ -43,7 +43,7 @@ test.describe("admin", () => {
     const silo = jf.getByRole("form", { name: "Silo connection" });
     await expect(silo).toBeVisible();
     await expect(silo.getByText(/Allow Jellyfin apps to connect/)).toBeVisible();
-    await expect(silo.getByText("Make one in Silo while signed in as an administrator: Settings → API keys, with no scopes. It's never shown again once saved.")).toBeVisible();
+    await expect(silo.getByText("Make one in Silo while signed in as an administrator: in Silo's Settings, open API keys and add one with no scopes. It's never shown again once saved.")).toBeVisible();
 
     await silo.getByLabel("Jellyfin-compatible API URL").fill("http://silo:8096");
     await silo.getByLabel("API key").fill("sa_silo-key-1");
