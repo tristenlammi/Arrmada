@@ -13,7 +13,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -25,11 +24,10 @@ import (
 // asked on every merge request, and starting both tools each time (with no time limit) cost
 // two processes and could hang the request.
 func Available() bool {
-	if _, err := exec.LookPath("ffmpeg"); err != nil {
+	if err := toolrun.Command(context.Background(), toolrun.Normal, "ffmpeg", "-version").Run(); err != nil {
 		return false
 	}
-	_, err := exec.LookPath("ffprobe")
-	return err == nil
+	return toolrun.Command(context.Background(), toolrun.Normal, "ffprobe", "-version").Run() == nil
 }
 
 // audioInfo is what a source file tells us about itself.
