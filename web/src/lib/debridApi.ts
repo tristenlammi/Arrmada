@@ -176,6 +176,29 @@ export interface DebridTitle {
   /** Local files Delete (Locally) would take (cached exactly or another release), and their size. */
   offload?: number;
   offload_bytes?: number;
+  /** The served files' part of the title's Size (a film's main file; a show's regular-season
+   * episodes): Size minus this is what's on disk. */
+  served_bytes?: number;
+}
+
+/** Files of a title served from TorBox (links, no local file). */
+export function servedFiles(t?: DebridTitle): number {
+  return t?.served ?? 0;
+}
+
+/** Files of a title cached on TorBox but still on disk (served ones aren't counted). */
+export function cachedLocalFiles(t?: DebridTitle): number {
+  return Math.max(0, cachedFiles(t) - servedFiles(t));
+}
+
+/** Some file of the title plays from TorBox. */
+export function onTorBox(t?: DebridTitle): boolean {
+  return servedFiles(t) > 0;
+}
+
+/** What's on disk of a title whose listed Size is size: the size less what TorBox serves. */
+export function sizeOnDisk(size: number | undefined, t?: DebridTitle): number {
+  return Math.max(0, (size ?? 0) - (t?.served_bytes ?? 0));
 }
 
 /** Files of a title on TorBox one way or another (older answers: those cached exactly). */
@@ -197,6 +220,8 @@ export function partlyCached(t?: DebridTitle): boolean {
 export interface DebridLibrary {
   titles: Record<string, DebridTitle>;
   exact_bytes: number;
+  /** What plays from TorBox now: every title's served_bytes. */
+  served_bytes?: number;
   last_sweep?: DebridSweep;
 }
 
@@ -443,6 +468,17 @@ export function debridSize(bytes: number): string {
   if (bytes >= 1024 ** 2) return `${Math.round(bytes / 1024 ** 2)} MB`;
   return `${bytes} B`;
 }
+
+/** "923.8 GB", "1.2 TB", "0 B": a size beside what's on disk and on TorBox. */
+export function storedSize(bytes: number): string {
+  if (bytes <= 0) return "0 B";
+  if (bytes >= 1024 ** 4) return `${(bytes / 1024 ** 4).toFixed(1)} TB`;
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+  return `${Math.max(1, Math.round(bytes / 1024 ** 2))} MB`;
+}
+
+/** The words every "On TorBox" (served) indicator carries for a reader. */
+export const SERVED_HINT = "Plays from TorBox; no local file.";
 
 /** What a title's badge says: every file on TorBox (cached exactly or another release), some of them, or nothing. */
 export function titleCacheLabel(t?: DebridTitle): "all" | "some" | "" {

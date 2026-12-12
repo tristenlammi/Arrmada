@@ -16,7 +16,8 @@ import { jobFailed, jobToast, useJob } from "../../lib/useJob";
 import { Button, ConfirmDialog, IconButton, StatusChip } from "../../ui";
 import { scrollDelta } from "../../ui/Tabs";
 import { EpisodeCard, type EpisodeDialog } from "./EpisodeCard";
-import { SeasonCacheChip, useDebridTitle } from "../../components/DebridPanel";
+import { CloudIcon, SeasonCacheChip, seasonTorBox, useDebridTitle } from "../../components/DebridPanel";
+import type { DebridFile } from "../../lib/debridApi";
 import { TorBoxSeasonButtons } from "../../components/TorBoxActions";
 import { DeleteSeasonDialog } from "./DeleteSeasonDialog";
 import { useEpisodeSubs, useSeenOnce } from "./EpisodeSubs";
@@ -33,7 +34,9 @@ const MAX_BULK_SEARCH = 200;
 // SeasonRail is the row of season chips under the hero: poster, name and progress. It
 // scrolls sideways and keeps the chosen season in view. With a mouse there's no swipe, so
 // an arrow shows at whichever end has more seasons past it.
-export function SeasonRail({ seasons, selected, onSelect }: { seasons: Season[]; selected?: number; onSelect: (n: number) => void }) {
+// torbox is the show's files as TorBox has them (only while TorBox is on): a season card
+// counts its episodes served from TorBox, and a season served whole is marked at a glance.
+export function SeasonRail({ seasons, selected, onSelect, torbox }: { seasons: Season[]; selected?: number; onSelect: (n: number) => void; torbox?: DebridFile[] }) {
   const row = useRef<HTMLDivElement>(null);
   const chips = useRef(new Map<number, HTMLButtonElement>());
   const [more, setMore] = useState({ left: false, right: false });
@@ -71,15 +74,21 @@ export function SeasonRail({ seasons, selected, onSelect }: { seasons: Season[];
           const done = c.counted > 0 && c.have >= c.counted;
           const pct = c.counted ? Math.round((c.have / c.counted) * 100) : 0;
           const thumb = posterThumb(sn.poster_url);
+          const tb = torbox ? seasonTorBox(torbox, sn.season_number) : null;
+          const served = tb?.served ?? 0;
+          const allServed = !!tb && served > 0 && served === tb.files;
+          const servedWords = served > 0 ? `${served} of ${tb?.files} episode files play from TorBox; no local file` : "";
           return (
             <button
               key={sn.id}
+              data-served={allServed ? "all" : served > 0 ? "some" : undefined}
+              title={servedWords ? `${seasonName(sn.season_number)}: ${servedWords}${allServed ? " (the whole season)" : ""}.` : undefined}
               ref={(el) => { if (el) chips.current.set(sn.season_number, el); else chips.current.delete(sn.season_number); }}
               type="button"
               aria-pressed={active}
               onClick={() => onSelect(sn.season_number)}
               className="flex w-[156px] flex-none items-center gap-2.5 rounded-xl p-1.5 pr-3 text-left"
-              style={{ background: active ? "var(--accent-soft)" : "var(--panel)", border: `1px solid ${active ? "var(--accent)" : "var(--line)"}` }}
+              style={{ background: active ? "var(--accent-soft)" : "var(--panel)", border: `1px ${allServed && !active ? "dashed" : "solid"} ${active ? "var(--accent)" : allServed ? "var(--cloud)" : "var(--line)"}` }}
             >
               {/* An unreleased season fades its artwork only: fading the card took its words
                   below a readable contrast. */}
@@ -91,9 +100,16 @@ export function SeasonRail({ seasons, selected, onSelect }: { seasons: Season[];
                 <span className={`block font-mono text-xs ${active ? "text-ink-dim" : "text-ink-faint"}`}>
                   {c.total === 0 ? "Not yet released" : c.airedCount === 0 ? "Upcoming" : `${c.have}/${c.counted}`}
                 </span>
+                {served > 0 && (
+                  <span data-testid="season-card-served" className="mt-0.5 flex items-center gap-1 whitespace-nowrap text-xs font-semibold" style={{ color: "var(--cloud-text)" }}>
+                    <CloudIcon size={11} />
+                    {allServed ? "All on TorBox" : `On TorBox ${served}/${tb?.files}`}
+                    <span className="sr-only">: {servedWords}.</span>
+                  </span>
+                )}
                 {c.total > 0 && c.airedCount > 0 && (
                   <span className="mt-1 block h-1 overflow-hidden rounded-full" style={{ background: "var(--line)" }}>
-                    <span className="block h-full rounded-full" style={{ width: `${pct}%`, background: done ? "var(--good)" : "var(--accent)" }} />
+                    <span className="block h-full rounded-full" style={{ width: `${pct}%`, background: allServed ? "var(--cloud)" : done ? "var(--good)" : "var(--accent)" }} />
                   </span>
                 )}
               </span>

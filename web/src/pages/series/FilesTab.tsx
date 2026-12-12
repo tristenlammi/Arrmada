@@ -7,6 +7,7 @@ import type { Flash } from "./HeroActions";
 import { DuplicatesPanel, SeriesBlocklistPanel } from "./panels";
 import { RenameModal } from "./RenameModal";
 import { fmtSize, seasonName, sortSeasons } from "./util";
+import { ServedChip, seasonTorBox, useDebridTitle } from "../../components/DebridPanel";
 
 const FIT_WORD: Record<FitStatus, string> = { fits: "fit", over: "over", under: "under", mismatch: "don't fit" };
 const base = (p: string) => p.slice(Math.max(p.lastIndexOf("/"), p.lastIndexOf("\\")) + 1);
@@ -22,6 +23,9 @@ export function FilesTab({ series, fits, refreshKey, downloading, onChange, flas
   flash: Flash;
 }) {
   const seasons = sortSeasons(series.seasons).filter((sn) => (sn.episodes ?? []).length > 0);
+  // Episodes served from TorBox have no file on disk: each season says how many (only while
+  // TorBox is on).
+  const torbox = useDebridTitle("series", series.id);
   return (
     <div className="flex flex-col gap-8">
       <section aria-label="Files by season">
@@ -41,6 +45,7 @@ export function FilesTab({ series, fits, refreshKey, downloading, onChange, flas
               <div key={sn.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3.5 py-2.5 text-sm [&:not(:last-child)]:border-b" style={{ borderColor: "var(--line-soft)", background: "var(--panel)" }}>
                 <span className="w-[86px] flex-none font-semibold">{seasonName(sn.season_number)}</span>
                 <span className="font-mono text-xs text-ink-dim">{files.length}/{eps.length} files · {fmtSize(size)}</span>
+                <SeasonServed files={torbox?.files} season={sn.season_number} />
                 <span className="flex flex-wrap gap-1.5">
                   {(["fits", "over", "under", "mismatch"] as FitStatus[]).filter((k) => counts.get(k)).map((k) => (
                     <span key={k} className="rounded px-1.5 py-0.5 font-mono text-xs font-bold" style={{ color: FIT_COLOR[k], border: `1px solid ${FIT_COLOR[k]}` }}>{counts.get(k)} {FIT_WORD[k]}</span>
@@ -61,6 +66,15 @@ export function FilesTab({ series, fits, refreshKey, downloading, onChange, flas
       <SeriesBlocklistPanel seriesId={series.id} refreshKey={`${String(refreshKey)}:${downloading}`} />
     </div>
   );
+}
+
+// SeasonServed is a season's "On TorBox 20/24" on the Files tab: those files are links to
+// TorBox, not on disk.
+function SeasonServed({ files, season }: { files: Parameters<typeof seasonTorBox>[0]; season: number }) {
+  if (!files) return null;
+  const c = seasonTorBox(files, season);
+  if (c.served === 0) return null;
+  return <ServedChip testId="files-served-chip" title={`${c.served} of ${c.files} episode files play from TorBox; no local file.`}>On TorBox {c.served}/{c.files}</ServedChip>;
 }
 
 // RenamePreview shows inline which files the naming scheme would rename; Rename… opens

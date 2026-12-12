@@ -233,6 +233,28 @@ release** of the film or season that TorBox has cached and your quality profile 
 
 ## What to expect
 
+- **Served from TorBox looks different from on disk.** A film or episode served from TorBox
+  (a link into the mount, with no local file) says **On TorBox**, with a cloud, in its own
+  blue, wherever a local file would say **Downloaded**: the episode cards, a film's header
+  and versions, and its file panel ("On TorBox" instead of "On disk"; the path shown is
+  the link). The hover says "Plays from TorBox; no local file." A season says
+  **On TorBox 20/20** apart from **TorBox 8/10** (files still on disk that TorBox also has
+  cached), and a season served whole has a dashed blue outline and "All on TorBox" on its
+  card. A show's header splits its size: "327/327 monitored episodes · 0 B on disk ·
+  923.8 GB on TorBox" (or "412.0 GB on disk · 511.0 GB on TorBox" when mixed). The Files tab
+  says which seasons' files are on TorBox.
+- **The Movies and TV lists** give a title served from TorBox a cloud badge on its poster
+  (the cloud alone when all of it is; "☁ 20/472" when part is), apart from the **TB** badge
+  for files cached on TorBox but still on disk. In the table, the TorBox column reads
+  **On TorBox 327/327**, **Cached 9/472**, or **On TorBox 20 · Cached 40 /472**, and the Size
+  column is the size on disk with what plays from TorBox under it; sorting by Size (and
+  the grid's "Size on disk") goes by the size on disk, so the biggest local titles still
+  come first. The **On TorBox** filter shows titles with any file served from TorBox.
+  **Fully cached on TorBox** and **Partly cached on TorBox** still count a file as on TorBox
+  whether it's served from TorBox or only cached there. Above the list, "Served from
+  TorBox: 2 shows, 924.0 GB" joins the "Could be served from TorBox" total.
+- All of this shows to managers and admins only (requesters never see TorBox), and only
+  while TorBox is On, Paused or turning off. Off, nothing changes.
 - **Deleting** a film or episode served from TorBox removes its link (it never goes to the
   recycle bin; there's nothing local), and removes the item from your TorBox account once
   nothing else uses it. Nothing under the mounts is ever deleted.

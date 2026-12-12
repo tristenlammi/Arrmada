@@ -134,3 +134,70 @@ export async function mockDebridOn(page: Page, persona: PersonaInfo) {
   await page.route("**/api/v1/debrid", (route) =>
     route.request().method() === "GET" ? route.fulfill({ contentType: "application/json", body: JSON.stringify(card) }) : route.fallback());
 }
+
+// Served from TorBox (links into the mount, no local file), for debrid-served.spec.ts.
+// The Movies list: The Cartographer (1) plays from TorBox; Lanterns (4) is cached and still
+// on disk. The TV list: The Lighthouse Keepers (3) plays wholly from TorBox (40/40, all of
+// its 80 GB), Harbour Lights (1) is mixed (4 served, 6 cached and still on disk, of 14),
+// Saltwind (2) is cached only.
+export const moviesServed: DebridLibrary = {
+  titles: {
+    "1": { files: 1, exact: 1, none: 0, exact_bytes: 9_000_000_000, equivalent: 0, served: 1, cached: 1, offload: 0, offload_bytes: 0, served_bytes: 9_000_000_000 },
+    "4": movies.titles["4"],
+    "5": movies.titles["5"],
+  },
+  exact_bytes: 39_000_000_000,
+  served_bytes: 9_000_000_000,
+  last_sweep: statusOn.last_sweep,
+};
+
+export const seriesServedList: DebridLibrary = {
+  titles: {
+    "1": { files: 14, exact: 10, none: 4, exact_bytes: 14_000_000_000, equivalent: 0, served: 4, cached: 10, offload: 6, offload_bytes: 9_000_000_000, served_bytes: 6_000_000_000 },
+    "2": { files: 18, exact: 9, none: 9, exact_bytes: 15_000_000_000, equivalent: 0, served: 0, cached: 9, offload: 9, offload_bytes: 15_000_000_000 },
+    "3": { files: 40, exact: 40, none: 0, exact_bytes: 80_000_000_000, equivalent: 0, served: 40, cached: 40, offload: 0, offload_bytes: 0, served_bytes: 80_000_000_000 },
+  },
+  exact_bytes: 109_000_000_000,
+  served_bytes: 86_000_000_000,
+  last_sweep: statusOn.last_sweep,
+};
+
+// Harbour Lights' episodes as its page has them (seriesDetail.ts): Specials E01, Season 1
+// E01–E10, Season 2 E01–E05, Season 3 E01. Its stats say 210 GB.
+const harbourFiles: { season: number; episode: number }[] = [
+  { season: 0, episode: 1 },
+  ...Array.from({ length: 10 }, (_, i) => ({ season: 1, episode: i + 1 })),
+  ...Array.from({ length: 5 }, (_, i) => ({ season: 2, episode: i + 1 })),
+  { season: 3, episode: 1 },
+];
+
+/** Harbour Lights moved wholly onto TorBox: every file served; the 16 regular episodes are its 210 GB. */
+export const seriesAllServed: DebridTitleFiles = {
+  files: harbourFiles.map((f) => ({ ...f, state: "exact", checked_at: 1_790_000_000, size_bytes: f.season === 0 ? 1_000_000_000 : 13_125_000_000, served: true })),
+};
+
+/** Harbour Lights mixed: Season 1 served (10 × 1.4 GB), Season 2 cached and still on disk, the rest local. */
+export const seriesMixedServed: DebridTitleFiles = {
+  files: harbourFiles.map((f) => ({
+    ...f, checked_at: 1_790_000_000, size_bytes: 1_400_000_000,
+    state: f.season === 1 || f.season === 2 ? "exact" : "none",
+    ...(f.season === 1 ? { served: true } : {}),
+  })),
+};
+
+/** The Cartographer served from TorBox (its main file a link into the mount). */
+export const movieServedFiles: DebridTitleFiles = { files: [{ state: "exact", checked_at: 1_790_000_000, size_bytes: 9_000_000_000, served: true }] };
+
+/** Debrid on with files served from TorBox (the contrast audit): Harbour Lights mixed (Season
+ * 1 served, Season 2 cached), The Cartographer served, and the lists' served titles. */
+export async function mockDebridServed(page: Page, persona: PersonaInfo) {
+  await mockDebridOn(page, persona);
+  const bodies: Record<string, unknown> = {
+    "/api/v1/debrid/series/1": seriesMixedServed,
+    "/api/v1/debrid/movies/1": movieServedFiles,
+    "/api/v1/debrid/series": seriesServedList,
+    "/api/v1/debrid/movies": moviesServed,
+  };
+  await page.route((u) => u.pathname in bodies, (route) =>
+    route.request().method() === "GET" ? route.fulfill({ contentType: "application/json", body: JSON.stringify(bodies[new URL(route.request().url()).pathname]) }) : route.fallback());
+}

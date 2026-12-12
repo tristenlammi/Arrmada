@@ -21,7 +21,7 @@ import { Hero } from "./series/Hero";
 import { HeroActions, SearchingOffBanner } from "./series/HeroActions";
 import { AliasPanel } from "./series/panels";
 import { FilesTab } from "./series/FilesTab";
-import { DebridPanel } from "../components/DebridPanel";
+import { DebridPanel, useDebridTitle } from "../components/DebridPanel";
 import { ActivityTab } from "./series/ActivityTab";
 import { NumberingTab, showNumberingTab } from "./series/NumberingTab";
 import { invalidate, useQuery } from "../lib/query";
@@ -62,6 +62,9 @@ export function SeriesDetail() {
   }, [sid]);
 
   useEffect(() => { load(); }, [load]);
+  // The show's files as TorBox has them (null while TorBox is off, or for anyone who doesn't
+  // see TorBox): the header and the season cards say what plays from TorBox.
+  const torbox = useDebridTitle("series", sid);
 
   // How each episode file fits the show's profile's ideal file — report only.
   const [fits, setFits] = useState<Map<string, FitItem>>(new Map());
@@ -162,7 +165,7 @@ export function SeriesDetail() {
     <>
       <PageHeader title={shownTitle(s)} />
 
-      <Hero series={s}>
+      <Hero series={s} torbox={torbox?.files}>
         <HeroActions series={s} onChange={load} flash={say} />
         <SearchingOffBanner series={s} onChange={load} flash={say} />
         <UpgradeHoldChip series={s} episodes={allEps} onChange={load} flash={say} />
@@ -177,7 +180,7 @@ export function SeriesDetail() {
           <TabPanel idPrefix="series" value="episodes">
             <NumberingBanner seriesId={s.id} refreshKey={numberingKey} onApplied={settleNumbering} />
             <div className="mt-4">
-              <SeasonRail seasons={seasons} selected={current?.season_number} onSelect={pickSeason} />
+              <SeasonRail seasons={seasons} selected={current?.season_number} onSelect={pickSeason} torbox={torbox?.files} />
               {current && <SeasonPanel key={current.season_number} series={s} season={current} fits={fits} onChange={load} flash={say} />}
               <DebridPanel kind="series" id={s.id} />
             </div>

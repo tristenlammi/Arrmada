@@ -7,11 +7,15 @@ import { libraryStatus } from "../../lib/status";
 import { StatusChip } from "../../ui";
 import { fmtAirDay, fmtSize, nextEpisode, seriesStatusInput, sxe } from "./util";
 import { Page } from "../../ui/Page";
+import { storedSize, type DebridFile } from "../../lib/debridApi";
+import { CloudIcon } from "../../components/DebridPanel";
 
 // Hero is the top of a show's page: the backdrop, poster and title, what state the show is
 // in, when the next episode airs, how much of it is here and how big it is. The actions
 // and anything else the page puts under the facts come in as children.
-export function Hero({ series: s, children }: { series: SeriesT; children?: ReactNode }) {
+// torbox (only while TorBox is on) splits the size: what's on disk, and what plays from
+// TorBox.
+export function Hero({ series: s, children, torbox }: { series: SeriesT; children?: ReactNode; torbox?: DebridFile[] }) {
   const ex = s.extra;
   const continuing = /return|continu/i.test(s.status ?? "");
   // Overall progress from the server's roll-up — the same numbers as the list's card, so
@@ -78,7 +82,7 @@ export function Hero({ series: s, children }: { series: SeriesT; children?: Reac
               {counted > 0 && (
                 <div className="text-ink-dim">
                   <span className="font-mono" style={{ color: "var(--ink)" }}>{have}/{counted}</span> monitored episodes
-                  {(s.stats?.size_bytes ?? 0) > 0 && <> · <span className="font-mono">{fmtSize(s.stats?.size_bytes)}</span></>}
+                  {(s.stats?.size_bytes ?? 0) > 0 && <SizeSplit size={s.stats?.size_bytes ?? 0} torbox={torbox} />}
                   {notMonitored > 0 && <span className="text-ink-faint" title="Aired episodes without a file that aren't monitored — not counted as missing"> · {notMonitored} not monitored</span>}
                 </div>
               )}
@@ -97,6 +101,25 @@ export function Hero({ series: s, children }: { series: SeriesT; children?: Reac
         </div>
       </Page>
     </div>
+  );
+}
+
+// SizeSplit is the show's size: on disk, and (with any episode served from TorBox) what
+// plays from TorBox, apart. The served part is summed as the size is: regular-season
+// episodes, each counted.
+function SizeSplit({ size, torbox }: { size: number; torbox?: DebridFile[] }) {
+  const served = (torbox ?? []).filter((f) => f.served && (f.season ?? 0) > 0).reduce((n, f) => n + (f.size_bytes ?? 0), 0);
+  if (served <= 0) return <> · <span className="font-mono">{fmtSize(size)}</span></>;
+  const disk = Math.max(0, size - served);
+  return (
+    <span data-testid="series-size-split">
+      {" · "}<span className="font-mono">{storedSize(disk)}</span> on disk
+      {" · "}
+      <span className="inline-flex items-center gap-1" style={{ color: "var(--cloud-text)" }} title="Plays from TorBox; no local file.">
+        <CloudIcon size={13} />
+        <span><span className="font-mono">{storedSize(served)}</span> on TorBox</span>
+      </span>
+    </span>
   );
 }
 

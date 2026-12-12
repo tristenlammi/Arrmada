@@ -2,7 +2,7 @@ import { Suspense, lazy, useCallback, useEffect, useId, useRef, useState, type R
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { PageHeader } from "../components/PageHeader";
 import { CastRow } from "../components/CastRow";
-import { DebridPanel } from "../components/DebridPanel";
+import { CloudIcon, DebridPanel, ServedChip, useDebridTitle } from "../components/DebridPanel";
 import { TorBoxTrackButtons } from "../components/TorBoxActions";
 import { releaseFacts, shownOverview, shownTitle } from "../lib/displayTitle";
 import { formatReleaseDay } from "../lib/format";
@@ -78,6 +78,9 @@ export function MovieDetail() {
   const [movie, setMovie] = useState<Movie | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notFound, setNotFound] = useState(false);
+  // The film's files as TorBox has them (only while TorBox is on): a main file served from
+  // TorBox says "On TorBox" in the header instead of Downloaded.
+  const torboxFiles = useDebridTitle("movie", movieId);
   // Bumped by anything that changes this movie's History or Blocklist (a grab, an import,
   // a block, a search), so those panels refresh without leaving the page.
   const [activity, setActivity] = useState(0);
@@ -201,7 +204,9 @@ export function MovieDetail() {
 
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2.5">
-                <span className="rounded-full px-2.5 py-1 font-mono text-2xs font-semibold uppercase" style={{ background: st.soft, color: st.color }}>{st.label}</span>
+                {movie.file && !movie.file.missing && torboxFiles?.files.find((f) => !f.version_id)?.served
+                  ? <ServedChip size="sm" testId="movie-served-chip" />
+                  : <span className="rounded-full px-2.5 py-1 font-mono text-2xs font-semibold uppercase" style={{ background: st.soft, color: st.color }}>{st.label}</span>}
                 {ex?.certification && (
                   <span className="rounded px-1.5 py-0.5 font-mono text-xs font-bold" style={{ border: "1px solid var(--line)", color: "var(--ink-dim)" }}>{ex.certification}</span>
                 )}
@@ -404,6 +409,9 @@ function VersionCard({ movie, version, onChange, onCleared, flash, profileName }
 
   const status = trackStatus(version);
   const missing = status.key === "missing";
+  // A track served from TorBox (only known while TorBox is on) shows "On TorBox" for its status.
+  const torbox = useDebridTitle("movie", movieId);
+  const servedTrack = !!f && !missing && !!torbox?.files.find((tf) => (tf.version_id ?? 0) === (version.is_default ? 0 : version.id))?.served;
   const line = trackLine(movie, version);
   const small = "rounded-lg px-2.5 py-1 text-xs font-semibold disabled:opacity-50";
   const ghost = { border: "1px solid var(--line)", background: "var(--panel-2)", color: "var(--ink)" } as const;
@@ -415,7 +423,7 @@ function VersionCard({ movie, version, onChange, onCleared, flash, profileName }
         {version.is_default && <span className="rounded px-1.5 py-0.5 font-mono text-2xs font-bold uppercase" style={{ background: "var(--panel-2)", color: "var(--ink-faint)" }}>Default</span>}
         <span className="rounded px-1.5 py-0.5 font-mono text-2xs uppercase" style={{ background: "var(--accent-soft)", color: "var(--accent-text)" }}>{profileName(version.quality_profile)}</span>
         {version.edition && <span className="rounded px-1.5 py-0.5 text-xs" style={{ background: "var(--panel-2)", color: "var(--ink-dim)" }}>{version.edition}</span>}
-        <StatusChip tone={status.tone}>{status.label}</StatusChip>
+        {servedTrack ? <ServedChip size="sm" testId="version-served-chip" /> : <StatusChip tone={status.tone}>{status.label}</StatusChip>}
       </div>
       {line && <div className="mt-1.5 text-sm text-ink-dim" role="status">{line}</div>}
       {f && <FileBody movieId={movieId} versionId={version.id} file={f} audio={version} onAdopted={version.is_default ? onChange : undefined} />}
@@ -1352,13 +1360,22 @@ function Toolbar({ movie, onChange, flash }: { movie: Movie; onChange: () => voi
 function FilePanel({ file, movieId, title, audio, onChange, onCleared }: { file: MovieFile; movieId: number; title: string; audio?: TrackAudio; onChange: () => void; onCleared: () => void }) {
   const [confirming, setConfirming] = useState(false);
   const [smaller, setSmaller] = useState(false);
-  const tone = file.missing ? "var(--avoid)" : "var(--good)";
+  // Served from TorBox (only known while TorBox is on): the file is a link into the TorBox
+  // mount, not on disk, and the panel says so in TorBox's own blue.
+  const torbox = useDebridTitle("movie", movieId);
+  const served = !file.missing && !!torbox?.files.find((f) => !f.version_id)?.served;
+  const tone = file.missing ? "var(--avoid)" : served ? "var(--cloud)" : "var(--good)";
+  const label = file.missing ? "File missing from disk" : served ? "On TorBox" : "On disk";
 
   return (
-    <div className="mt-6 rounded-xl p-4" style={{ border: `1px solid ${tone}`, background: "var(--panel)" }}>
+    <div data-testid="file-panel" data-served={served || undefined} className="mt-6 rounded-xl p-4" style={{ border: `1px solid ${tone}`, background: "var(--panel)" }}>
       <div className="flex items-start justify-between gap-4">
         <div className="min-w-0">
-          <div className="font-mono text-2xs uppercase" style={{ color: tone }}>{file.missing ? "File missing from disk" : "On disk"}</div>
+          <div className="flex items-center gap-1 font-mono text-2xs uppercase" style={{ color: served ? "var(--cloud-text)" : tone }}>
+            {served && <CloudIcon size={12} />}
+            {label}
+          </div>
+          {served && <div data-testid="file-panel-served" className="mt-1 text-sm text-ink-dim">Plays from TorBox; no local file. The path below is a link into the TorBox mount.</div>}
           <FileBody movieId={movieId} versionId={0} file={file} audio={audio} onAdopted={onChange} />
         </div>
         <div className="flex flex-none flex-col items-end gap-1.5">

@@ -2,7 +2,7 @@ import AxeBuilder from "@axe-core/playwright";
 import type { Page } from "@playwright/test";
 import { test, expect, type MockedApi } from "./mockApi";
 import { personas, type Persona } from "./fixtures/users";
-import { mockDebridOn } from "./fixtures/debrid";
+import { mockDebridOn, mockDebridServed } from "./fixtures/debrid";
 import { mockUsenet, SAB_ID } from "./fixtures/usenet";
 import { STAFF_PAGES, REQUESTER_PAGES, PAGE_EXTRA } from "./fixtures/pages";
 import { busy as runningBusy } from "./fixtures/runningJobs";
@@ -119,6 +119,37 @@ const shots: Shot[] = [
   { persona: "admin", path: "/series/1?season=1", label: "debrid on", setup: (page) => mockDebridOn(page, personas.admin) },
   { persona: "admin", path: "/movies/1", label: "debrid on", setup: (page) => mockDebridOn(page, personas.admin) },
   { persona: "admin", path: "/settings/connections#debrid", label: "debrid on", setup: (page) => mockDebridOn(page, personas.admin) },
+  // Files served from TorBox (the cloud, in TorBox's blue): a season's cards, chips and the
+  // header's split size, a film's file panel, and the lists' badges, columns and totals.
+  { persona: "admin", path: "/series/1?season=1", label: "served from TorBox", setup: (page) => mockDebridServed(page, personas.admin) },
+  { persona: "admin", path: "/movies/1", label: "served from TorBox", setup: (page) => mockDebridServed(page, personas.admin) },
+  { persona: "admin", path: "/series", label: "served from TorBox", setup: (page) => mockDebridServed(page, personas.admin) },
+  {
+    persona: "admin",
+    path: "/series",
+    label: "served from TorBox, table",
+    setup: (page) => mockDebridServed(page, personas.admin),
+    open: async (page) => {
+      // A phone has no table: its grid is the other shot.
+      const table = page.getByRole("button", { name: "table", exact: true });
+      if (!(await table.isVisible())) return;
+      await table.click();
+      await expect(page.getByTestId("torbox-cell").first()).toBeVisible();
+    },
+  },
+  {
+    persona: "admin",
+    path: "/movies",
+    label: "served from TorBox, table",
+    setup: (page) => mockDebridServed(page, personas.admin),
+    open: async (page) => {
+      // A phone has no table: its grid is the other shot.
+      const table = page.getByRole("button", { name: "table", exact: true });
+      if (!(await table.isVisible())) return;
+      await table.click();
+      await expect(page.getByTestId("size-cell").first()).toBeVisible();
+    },
+  },
   // The command palette: groups, posters, the highlighted row and the matched letters.
   {
     persona: "admin",

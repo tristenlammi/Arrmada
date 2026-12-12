@@ -42,6 +42,11 @@
   --good-text: #7fb069; /* 7.30 / 6.64 / 7.08; 5.05 on good-soft */
   --avoid-text: #e0a93b; /* 8.70 / 7.91 / 8.44; 5.91 on avoid-soft */
   --reject-text: #e27a69; /* 6.34 / 5.77 / 6.15; 4.89 on reject-soft (plain --reject is 3.99 on panel) */
+  /* TorBox's "served" hue: a file that plays from TorBox (no local file). Its own blue so
+     it never reads as the green of a local Downloaded file or a "cached" chip. */
+  --cloud: #6fa8dc;
+  --cloud-soft: rgba(111, 168, 220, 0.16);
+  --cloud-text: #8cbbe6; /* 9.10 / 8.28 / 8.83; 6.35 on cloud-soft over panel */
   /* Media server brands: a fill and the ink that sits on it (badges, Watch pills, the
      marks on Settings → Connections). Same in both themes; the brand stays the brand.
      Jellyfin's purple end is too light for white (4.18:1), so its ink is near-black:
@@ -95,6 +100,9 @@
     --good-text: #436b33; /* 5.37 / 6.20 / 5.18; 4.53 on good-soft over panel-2 */
     --avoid-text: #7f5910; /* 5.45 / 6.29 / 5.26; 4.68 on avoid-soft over panel-2 */
     --reject-text: #a8392b; /* 5.54 / 6.39 / 5.34; 4.59 on reject-soft over panel-2 */
+    --cloud: #3a76a8;
+    --cloud-soft: rgba(58, 118, 168, 0.12);
+    --cloud-text: #2b5f8c; /* 5.84 / 6.73 / 5.63; 4.88 on cloud-soft over panel-2 */
     --plex: #e5a00d;
     --plex-ink: #1f1200;
     --jellyfin: linear-gradient(135deg, #aa5cc3, #00a4dc);
@@ -118,6 +126,7 @@
   --under: #e8863a; --under-soft: rgba(232,134,58,.15);
   --mismatch: #d9c24a; --mismatch-soft: rgba(217,194,74,.15);
   --accent-text: #e0845e; --good-text: #7fb069; --avoid-text: #e0a93b; --reject-text: #e27a69;
+  --cloud: #6fa8dc; --cloud-soft: rgba(111,168,220,.16); --cloud-text: #8cbbe6;
   --plex: #e5a00d; --plex-ink: #1f1200;
   --jellyfin: linear-gradient(135deg, #aa5cc3, #00a4dc); --jellyfin-ink: #0b0614;
   --emby: #52b54b; --emby-ink: #071a06;
@@ -136,6 +145,7 @@
   --under: #a14f0e; --under-soft: rgba(192,96,26,.12);
   --mismatch: #77650a; --mismatch-soft: rgba(154,132,16,.12);
   --accent-text: #9e4827; --good-text: #436b33; --avoid-text: #7f5910; --reject-text: #a8392b;
+  --cloud: #3a76a8; --cloud-soft: rgba(58,118,168,.12); --cloud-text: #2b5f8c;
   --plex: #e5a00d; --plex-ink: #1f1200;
   --jellyfin: linear-gradient(135deg, #aa5cc3, #00a4dc); --jellyfin-ink: #0b0614;
   --emby: #52b54b; --emby-ink: #071a06;
