@@ -85,7 +85,8 @@ func TestNameKinds(t *testing.T) {
 		"Hoerbuch":            {editionAudiobook},
 		"eBooks DE":           {editionEbook},
 		"Bücher":              {editionEbook},
-		"Comics":              {editionEbook},
+		"Comics":              nil, // magazines and comics stay out of ebook searches
+		"Magazines":           nil,
 		"XXX Movies":          nil,
 		"Adult TV":            nil,
 		"Games":               nil,
@@ -125,6 +126,30 @@ func TestAutoCategories(t *testing.T) {
 		if slices.Contains(got, 6000) || slices.Contains(got, 100006) || slices.Contains(got, 100007) {
 			t.Errorf("%s asks %v", m, got)
 		}
+	}
+}
+
+// Magazines and comics stay out of an ebook search's Automatic categories: the standard
+// Books/Mags (7010) and Books/Comics (7030), and an indexer's own category named like them,
+// even listed under Books. Other book categories, and a hand-picked choice, are unaffected.
+func TestAutoCategoriesEbookLeavesOutMagsAndComics(t *testing.T) {
+	c := Caps{CategoryTree: []CapsCategory{
+		{ID: 7000, Name: "Books"},
+		{ID: 7010, Name: "Books/Mags", Parent: 7000},
+		{ID: 7020, Name: "Books/EBook", Parent: 7000},
+		{ID: 7030, Name: "Books/Comics", Parent: 7000},
+		{ID: 7040, Name: "Books/Technical", Parent: 7000},
+		{ID: 100100, Name: "Comics DE", Parent: 7000},
+		{ID: 100101, Name: "Zeitschriften/Magazine", Parent: 7000},
+		{ID: 100102, Name: "eBooks DE", Parent: 7000},
+		{ID: 100103, Name: "Manga"},
+	}}
+	if got, want := AutoCategories(c, MediaBook, "ebook"), []int{7000, 7020, 7040, 100102}; !reflect.DeepEqual(got, want) {
+		t.Errorf("ebook = %v, want %v", got, want)
+	}
+	idx := Indexer{SearchCategories: map[string][]int{MediaBook: {7030}}, CapsJSON: capsJSON(t, Caps{Categories: []int{7000, 7010, 7020, 7030, 7040}, CategoryTree: c.CategoryTree})}
+	if got, src := searchCategories(idx, SearchQuery{MediaType: MediaBook}); !reflect.DeepEqual(got, []int{7030}) || src != CatsChosen {
+		t.Errorf("chosen by hand = %v %s, want [7030] chosen", got, src)
 	}
 }
 

@@ -39,10 +39,22 @@ var kindWords = map[string]struct{ match, avoid []string }{
 	MediaSeries: {match: []string{"tv", "series", "serie", "show", "episode", "anime"}, avoid: []string{"movie", "film"}},
 	MediaMusic:  {match: []string{"audio", "music", "musik", "flac", "mp3", "lossless"}, avoid: []string{"book", "buch", "bücher", "hörb", "hoerb", "video", "clip"}},
 	// "hörb"/"hoerb" catch Hörbuch and Hörbücher (German audiobooks) alike.
-	editionEbook: {match: []string{"book", "buch", "bücher", "epub", "comic", "magazine", "novel"},
-		avoid: []string{"audio", "hörb", "hoerb", "audible"}},
+	editionEbook: {match: []string{"book", "buch", "bücher", "epub", "novel"},
+		avoid: append([]string{"audio", "hörb", "hoerb", "audible"}, notEbookWords...)},
 	editionAudiobook: {match: []string{"audiobook", "audio book", "audio-book", "hörb", "hoerb", "audible"}},
 }
+
+// notEbookWords keep magazines and comics out of an ebook search's Automatic categories,
+// even when they're listed under Books: a book request wants the book, and a magazine or
+// comic release named like it is a wrong grab. They can still be chosen by hand.
+var notEbookWords = []string{"comic", "magazin", "mags", "manga", "graphic novel"}
+
+// Standard book categories Automatic leaves out of an ebook search (Books/Mags,
+// Books/Comics), for the same reason.
+const (
+	catBookMags   = 7010
+	catBookComics = 7030
+)
 
 // adultWords keep a category out of every kind: adult releases are never searched for
 // (and dropped if they turn up anyway, see filterAdult).
@@ -99,10 +111,23 @@ func standardKind(id int) string {
 		return MediaMusic
 	case id >= 5000 && id < 6000:
 		return MediaSeries
+	case id == catBookMags || id == catBookComics:
+		return ""
 	case id >= 7000 && id < 8000:
 		return editionEbook
 	}
 	return ""
+}
+
+// notEbookName reports a category named like magazines or comics (notEbookWords).
+func notEbookName(name string) bool {
+	n := strings.ToLower(name)
+	for _, w := range notEbookWords {
+		if strings.Contains(n, w) {
+			return true
+		}
+	}
+	return false
 }
 
 // customCategory: an indexer's own category, outside the standard Newznab numbers.
@@ -150,6 +175,9 @@ func categoryKinds(tree []CapsCategory) map[int][]string {
 				p = CapsCategory{ID: c.Parent}
 			}
 			if k := kinds(p, depth+1); len(k) > 0 {
+				if slices.Contains(k, editionEbook) && notEbookName(c.Name) {
+					return slices.DeleteFunc(slices.Clone(k), func(s string) bool { return s == editionEbook })
+				}
 				return k
 			}
 		}

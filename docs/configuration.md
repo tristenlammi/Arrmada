@@ -410,9 +410,11 @@ indexer is used for (Movies, TV, Books, Music) has three choices:
   the indexer lists, and the indexer's own categories that sit under one of those or whose name
   says they hold it. Names are matched without caring about case, on words like *movie, film,
   kino* (Movies), *tv, series, serie, show, episode, anime* (TV), *audio, music, flac, mp3*
-  (Music, but not audiobooks or music videos) and *book, buch, epub, comic*, or *audiobook,
-  hörbuch* for an audiobook search (Books). Adult categories are never asked. The editor shows
-  exactly what Automatic asks.
+  (Music, but not audiobooks or music videos) and *book, buch, epub*, or *audiobook,
+  hörbuch* for an audiobook search (Books). Magazines and comics (Books/Mags, Books/Comics, and
+  the indexer's own categories named like them) are left out of a book search, so a magazine or
+  comic named like the book isn't grabbed; tick them under **Choose** if you want them. Adult
+  categories are never asked. The editor shows exactly what Automatic asks.
 - **Choose** lists every category the indexer offers, with its name, to tick the ones to ask. It
   starts from what Automatic asks. A chosen category the indexer stops offering is left out of
   searches.
