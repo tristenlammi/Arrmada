@@ -76,7 +76,6 @@ export function IndexerEditor({ idx, usenet = false, onSaved, onChanged }: { idx
 function EditForm({ idx, onSaved }: { idx: Indexer; onSaved: () => void }) {
   const isTL = idx.kind === "torrentleech";
   const is1337 = idx.kind === "1337x";
-  const isMAM = idx.kind === "myanonamouse";
   const isNewznab = idx.kind === "newznab";
   const managed = Boolean(idx.prowlarr_id);
   const [name, setName] = useState(idx.name);
@@ -101,7 +100,7 @@ function EditForm({ idx, onSaved }: { idx: Indexer; onSaved: () => void }) {
   const [saving, setSaving] = useState(false);
   // A saved key is only sent to the address it was saved for: a changed URL needs it again.
   // (The page doesn't know whether a key is saved; the server only refuses when one is.)
-  const keyMoved = !managed && !isTL && !isMAM && secretMoved({ saved: true, typed: apiKey, url, savedUrl: idx.url ?? "" });
+  const keyMoved = !managed && !isTL && secretMoved({ saved: true, typed: apiKey, url, savedUrl: idx.url ?? "" });
 
   const body = (): NewIndexer => ({
     name,
@@ -169,10 +168,6 @@ function EditForm({ idx, onSaved }: { idx: Indexer; onSaved: () => void }) {
         ) : is1337 ? (
           <Labeled label="Site URL (optional mirror)" span2>
             <input className={field} style={fieldStyle} value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://1337x.to" />
-          </Labeled>
-        ) : isMAM ? (
-          <Labeled label="mam_id session (blank = keep)" span2>
-            <input className={field} style={fieldStyle} value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="paste a fresh mam_id to replace the stored session" autoComplete="off" />
           </Labeled>
         ) : managed ? null : (
           <>

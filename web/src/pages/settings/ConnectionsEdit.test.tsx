@@ -81,9 +81,11 @@ describe("adding an indexer", () => {
     page();
     const dialog = await openCatalogue();
     const tiles = within(dialog).getAllByRole("button").map((b) => b.textContent ?? "");
-    for (const t of ["TorrentLeech", "MyAnonaMouse", "1337x", "Prowlarr", "Jackett / other Torznab"]) {
+    for (const t of ["TorrentLeech", "1337x", "Prowlarr", "Jackett / other Torznab"]) {
       expect(tiles.some((x) => x.includes(t))).toBe(true);
     }
+    // MyAnonaMouse is added through Prowlarr now: no built-in tile.
+    expect(tiles.some((x) => /anonamouse/i.test(x))).toBe(false);
     expect(tiles.some((x) => /newznab|usenet/i.test(x))).toBe(false);
     expect(dialog.querySelector("img")).toBeNull();
     // Two tiles a row from 400px, one on a 375px phone.
@@ -152,16 +154,6 @@ describe("adding an indexer", () => {
     await act(async () => { fireEvent.click(within(form).getByRole("button", { name: "Save without testing" })); });
     expect(test).not.toHaveBeenCalled();
     expect(create).toHaveBeenCalledWith(expect.objectContaining({ kind: "1337x", name: "1337x", url: "", media_types: ["movie", "series"] }));
-  });
-
-  it("MyAnonaMouse defaults to Books only", async () => {
-    serve({});
-    page();
-    const form = await pick(/MyAnonaMouse/);
-    const scope = within(form).getByRole("group", { name: "Used for" });
-    const pressed = within(scope).getAllByRole("button").filter((b) => b.getAttribute("aria-pressed") === "true").map((b) => b.textContent);
-    expect(pressed).toEqual(["Books"]);
-    expect(within(form).getByLabelText("mam_id session")).toBeTruthy();
   });
 
   it("the Prowlarr tile opens the Prowlarr card instead of a form", async () => {

@@ -160,7 +160,7 @@ function BookReleaseRow({ rel, busy, grabbed, targets, defaultTarget, onGrab }: 
           {/* Another language: the automation skips it, a hand pick is still allowed. No
               client for its network: it can't be grabbed, and this says why. */}
           {rel.reject_reason && <div className="mt-0.5 text-xs" style={{ color: "var(--avoid-text)" }}>{rel.reject_reason}</div>}
-          {/* Structured metadata (rich on trackers like MyAnonaMouse). */}
+          {/* Structured metadata, when the indexer sends it. */}
           {(rel.narrator || rel.series || rel.language) && (
             <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs">
               {rel.narrator && <span style={{ color: "var(--accent-text)" }}>🎙 {rel.narrator}</span>}

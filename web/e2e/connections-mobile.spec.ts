@@ -37,7 +37,7 @@ test.describe("admin on a phone", () => {
     // INT-18: the add-indexer catalogue and a preset's form fit the phone too.
     await page.getByRole("button", { name: "+ Add indexer" }).click();
     const dialog = page.getByRole("dialog", { name: "Add an indexer" });
-    await expect(dialog.getByRole("button", { name: /MyAnonaMouse/ })).toBeVisible();
+    await expect(dialog.getByRole("button", { name: /1337x/ })).toBeVisible();
     expect(await overflow(page)).toBeLessThanOrEqual(0);
     await dialog.getByRole("button", { name: /TorrentLeech/ }).click();
     const form = page.getByRole("form", { name: "Add an indexer" });

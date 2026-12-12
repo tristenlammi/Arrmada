@@ -10,8 +10,12 @@ describe("indexer presets", () => {
     }
   });
 
-  it("scope books-only and public trackers as the spec says", () => {
-    expect(presetById("myanonamouse")?.mediaTypes).toEqual(["book"]);
+  // MyAnonaMouse is reached through Prowlarr now: there is no built-in tile for it.
+  it("offer no built-in MyAnonaMouse tile", () => {
+    expect(INDEXER_PRESETS.some((p) => (p.kind as string) === "myanonamouse" || /anonamouse/i.test(p.label))).toBe(false);
+  });
+
+  it("scope public trackers as the spec says", () => {
     expect(presetById("1337x")?.mediaTypes).toEqual(["movie", "series"]);
     expect(presetById("torrentleech")?.fields).toEqual(["username", "password"]);
     expect(new Set(INDEXER_PRESETS.map((p) => p.id)).size).toBe(INDEXER_PRESETS.length);
