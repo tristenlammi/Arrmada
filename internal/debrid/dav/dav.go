@@ -53,11 +53,11 @@ type Source interface {
 // LinkTTL is how long a fetched link is reused.
 const LinkTTL = time.Hour
 
-// ReadIdle is how long a read may go without a byte from TorBox (or without the reader
-// taking one) before it's cut off. A stalled upstream must end in an error rclone can
-// retry, never in a read that hangs for ever: a process reading through the mount (an
-// ffprobe, Plex) then sits in uninterruptible sleep and can't even be killed, which is
-// how one stuck read once stopped an update from replacing the container.
+// ReadIdle is how long a read may go without a byte from TorBox before it's cut off. A
+// stalled upstream must end in an error rclone can retry, never in a read that hangs for
+// ever: a process reading through the mount (an ffprobe, Plex) then sits in
+// uninterruptible sleep and can't even be killed, which is how one stuck read once
+// stopped an update from replacing the container.
 const ReadIdle = 30 * time.Second
 
 // Handler serves the WebDAV under Prefix ("/dav/debrid/").
@@ -97,9 +97,9 @@ type cachedLink struct {
 var defaultClient = &http.Client{
 	Transport: &http.Transport{
 		Proxy:                 http.ProxyFromEnvironment,
-		DialContext:           (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		DialContext:           (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
 		TLSHandshakeTimeout:   15 * time.Second,
-		ResponseHeaderTimeout: 30 * time.Second,
+		ResponseHeaderTimeout: 60 * time.Second,
 		IdleConnTimeout:       90 * time.Second,
 		MaxIdleConnsPerHost:   8,
 		// A cap on reads at once to TorBox (rclone opens 4 per file being played).

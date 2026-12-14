@@ -61,10 +61,22 @@ func TestDebridFileOnlyAsksProviders(t *testing.T) {
 		t.Errorf("redo: %s %q ai=%v", redo.State, redo.Note, ai.calls)
 	}
 
-	// Off: the same link is just a file again, and the ladder reads it as before.
+	// Off: the mount is still mounted until the owner unmounts it, so a link into it is
+	// still never read (debridpath.SkipRead remembers the roots; a stalled mount once hung
+	// an update). The same path as a local file is read as before.
 	debridpath.Clear()
 	runJob(s)
+	if extracted != 0 {
+		t.Errorf("off: a link into the old mount was extracted from (%d)", extracted)
+	}
+	if err := os.Remove(video); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(video, []byte("local"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runJob(s)
 	if extracted != 1 {
-		t.Errorf("off: extract ran %d times, want 1", extracted)
+		t.Errorf("a local file: extract ran %d times, want 1", extracted)
 	}
 }
