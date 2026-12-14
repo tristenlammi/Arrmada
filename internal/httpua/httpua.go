@@ -52,9 +52,19 @@ func Set(req *http.Request) {
 
 // Transport wraps rt (nil: http.DefaultTransport) so every request it sends — redirects
 // included — carries the User-Agent, unless the request set its own.
+// When wrapping the default transport, increases MaxIdleConnsPerHost from the default 2
+// to 8 to better handle multiple concurrent requests to the same host (TMDB, TVDB,
+// MusicBrainz, indexers, etc.).
 func Transport(rt http.RoundTripper) http.RoundTripper {
 	if rt == nil {
-		rt = http.DefaultTransport
+		if dt, ok := http.DefaultTransport.(*http.Transport); ok {
+			rt = dt.Clone()
+			// DefaultTransport has MaxIdleConnsPerHost=2 which is too low for
+			// services making many concurrent requests to the same host.
+			rt.(*http.Transport).MaxIdleConnsPerHost = 8
+		} else {
+			rt = http.DefaultTransport
+		}
 	}
 	if _, ok := rt.(transport); ok {
 		return rt
