@@ -434,7 +434,16 @@ func (a *api) handleApproveRequest(w http.ResponseWriter, r *http.Request) {
 		PreviewCheckedAt int64 `json:"preview_checked_at"`
 	}
 	if r.Body != nil {
-		_ = json.NewDecoder(r.Body).Decode(&req) // body is optional (profile override, season trim, folder)
+		// Bound optional JSON bodies so malformed clients cannot consume unbounded memory.
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+		if err := dec.Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+			if _, ok := err.(*http.MaxBytesError); ok {
+				a.writeError(w, http.StatusRequestEntityTooLarge, "request body is too large")
+			} else {
+				a.writeError(w, http.StatusBadRequest, "invalid JSON body")
+			}
+			return
+		}
 	}
 	if req.GrabPreview && req.PreviewCheckedAt <= 0 {
 		// Approve & grab names the preview the approver saw, so a newer one is never
