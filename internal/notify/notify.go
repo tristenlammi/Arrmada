@@ -22,6 +22,7 @@ import (
 
 	"github.com/tristenlammi/arrmada/internal/eventbus"
 	"github.com/tristenlammi/arrmada/internal/store"
+	"github.com/tristenlammi/arrmada/internal/toolrun"
 )
 
 // ErrNotFound is returned when a connection id doesn't exist.
@@ -498,9 +499,7 @@ func SendAttach(ctx context.Context, appriseBin, title, body, attach string, url
 	if appriseBin == "" {
 		return fmt.Errorf("apprise is not installed")
 	}
-	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(cctx, appriseBin, appriseArgs(title, body, attach, urls)...)
+	cmd := toolrun.CommandTimeout(ctx, 20*time.Second, toolrun.Normal, appriseBin, appriseArgs(title, body, attach, urls)...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		// apprise -v can echo the URL it failed on; the reason is wanted, the token isn't.
