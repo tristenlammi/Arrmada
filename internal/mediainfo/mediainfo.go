@@ -36,9 +36,20 @@ func Available() bool {
 	return err == nil
 }
 
-// Probe runs ffprobe against path and returns its media info.
+// Probe runs ffprobe against path and returns its media info. A file served from TorBox
+// (a link into a debrid mount) is refused (toolrun.ErrServed); see ProbeServed.
 func Probe(path string) (Info, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	return probeCtx(context.Background(), path)
+}
+
+// ProbeServed is Probe for the debrid code's own deliberate checks, which may read a file
+// through a TorBox mount (Delete (Locally) onto another release reads the new link).
+func ProbeServed(path string) (Info, error) {
+	return probeCtx(toolrun.AllowServed(context.Background()), path)
+}
+
+func probeCtx(ctx context.Context, path string) (Info, error) {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 
 	cmd := toolrun.Command(ctx, toolrun.Normal, "ffprobe",

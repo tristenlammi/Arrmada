@@ -100,7 +100,7 @@ func (s *Service) revokeGPUHDR(name, hdr, why string) {
 // extractVideoFn copies the first few frames of a file's video stream into a bare stream (a
 // seam for tests).
 var extractVideoFn = func(ctx context.Context, ffmpeg, src, dst, format string) error {
-	out, err := toolrun.Command(ctx, toolrun.Normal, ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
+	out, err := toolrun.CommandTimeout(ctx, toolrun.SampleTimeout, toolrun.Normal, ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
 		"-i", src, "-map", "0:v:0", "-c", "copy", "-frames:v", "3", "-f", format, dst).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%v (%s)", err, tailStr(out))

@@ -234,7 +234,7 @@ func (c *clipCache) ffmpegCut(ctx context.Context, src string, start, dur float6
 	}
 	args = append(args, "-map", "0:a:0", "-c", "copy", "-map_metadata", "-1", "-map_chapters", "-1",
 		"-metadata", "title="+title, "-movflags", "+faststart", "-f", "mp4", dst)
-	out, err := toolrun.Command(ctx, toolrun.Normal, c.ffmpeg, args...).CombinedOutput()
+	out, err := toolrun.CommandTimeout(ctx, toolrun.ReadTimeout, toolrun.Normal, c.ffmpeg, args...).CombinedOutput()
 	if err != nil {
 		// ffmpeg names the file in its errors; the log line mustn't (it would say what
 		// someone is listening to).

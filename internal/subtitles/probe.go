@@ -4,11 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"os"
 	"regexp"
 	"strconv"
 	"strings"
 
+	"github.com/tristenlammi/arrmada/internal/debrid/debridpath"
 	"github.com/tristenlammi/arrmada/internal/langs"
 	"github.com/tristenlammi/arrmada/internal/toolrun"
 )
@@ -256,8 +258,16 @@ func (s *Service) probeCached(ctx context.Context, path string) (*mediaInfo, err
 	return s.probeCachedAt(ctx, toolrun.Normal, path)
 }
 
+// errServed is a file served from TorBox: Subtitles never reads one (no stat, no probe,
+// no extraction, no listening) — a read through a stalled mount can hang for ever.
+// Subtitles from providers still come for it.
+var errServed = errors.New("served from TorBox: the file isn't read")
+
 // probeCachedAt is probeCached with ffprobe run at the given priority.
 func (s *Service) probeCachedAt(ctx context.Context, class toolrun.Class, path string) (*mediaInfo, error) {
+	if debridpath.SkipRead(path) {
+		return nil, errServed
+	}
 	fi, err := os.Stat(path)
 	if err != nil {
 		return nil, err
@@ -288,6 +298,9 @@ func (s *Service) probeCachedAt(ctx context.Context, class toolrun.Class, path s
 // changed since, or was probed before the current version. It never runs ffprobe, so the
 // passes that only list directories can use it.
 func (s *Service) cachedProbe(ctx context.Context, path string) *mediaInfo {
+	if debridpath.SkipRead(path) {
+		return nil // served from TorBox: not even a stat through the mount
+	}
 	fi, err := os.Stat(path)
 	if err != nil {
 		return nil

@@ -348,7 +348,7 @@ func Join(ctx context.Context, parts []string, want []Layout, out string) error 
 	args = append(args, flags...)
 	args = append(args, out)
 	// Bulk work: a lower CPU and disk priority, so playback comes first.
-	cmd := toolrun.Command(ctx, toolrun.Background, "ffmpeg", args...)
+	cmd := toolrun.CommandTimeout(ctx, toolrun.ReadTimeout, toolrun.Background, "ffmpeg", args...)
 	if b, err := cmd.CombinedOutput(); err != nil {
 		msg := strings.TrimSpace(string(b))
 		if i := strings.IndexByte(msg, '\n'); i >= 0 {

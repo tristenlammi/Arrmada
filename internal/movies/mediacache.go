@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tristenlammi/arrmada/internal/debrid/debridpath"
 	"github.com/tristenlammi/arrmada/internal/library"
 	"github.com/tristenlammi/arrmada/internal/mediainfo"
 	"github.com/tristenlammi/arrmada/internal/parser"
@@ -289,8 +290,8 @@ func (s *Service) EnsureTrackMedia(ctx context.Context, movieID, versionID int64
 		}
 		path, cached = v.FilePath, v.File
 	}
-	if path == "" {
-		return
+	if path == "" || debridpath.SkipRead(path) {
+		return // nothing to read, or served from TorBox: never read by a backfill
 	}
 	fi, err := s.statFile(path)
 	if err != nil || cacheCurrent(cached, fi) {
@@ -345,7 +346,7 @@ func (s *Service) MediaJSONFor(probePath, path string) (string, int64) {
 	f.MtimeUnix = fi.ModTime().Unix()
 	f.Subtitles = sidecarSubtitles(path)
 	f.OrphanSubtitles = orphanSubtitles(path)
-	if mi, err := s.probeFile(probePath); err == nil {
+	if mi, err := s.probeServedFile(probePath); err == nil {
 		applyProbe(f, mi, parser.Parse(filepath.Base(path)))
 	}
 	return mediaJSONOf(f), f.SizeBytes

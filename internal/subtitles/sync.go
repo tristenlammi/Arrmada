@@ -104,7 +104,7 @@ func extractWAVArgs(video string, audioStream int, dst string) []string {
 // dst as 16 kHz mono PCM. Shared by whisper and the sync check, so a job that needs both
 // reads the video once.
 func extractWAV(ctx context.Context, ffmpeg, video string, audioStream int, dst string) error {
-	if out, err := toolrun.Command(ctx, toolrun.Background, ffmpeg, extractWAVArgs(video, audioStream, dst)...).CombinedOutput(); err != nil {
+	if out, err := toolrun.CommandTimeout(ctx, toolrun.ReadTimeout, toolrun.Background, ffmpeg, extractWAVArgs(video, audioStream, dst)...).CombinedOutput(); err != nil {
 		return fmt.Errorf("extract audio: %w: %s", err, tailStr(out, 300))
 	}
 	return nil

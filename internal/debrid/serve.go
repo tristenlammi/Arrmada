@@ -167,6 +167,17 @@ func (s *Service) ensureMountPassword(ctx context.Context) string {
 	return pw
 }
 
+// SetPathsEarly tells debridpath the mounts as soon as the service exists at boot, before
+// any background work starts, when the switch is On or Paused: a library sweep that starts
+// before AttachServing (Convert's warm cache, the subtitle passes) must already see a
+// served film as TorBox's and leave it alone. Only the paths are set; the hooks and the
+// rest of serving follow in AttachServing. Off, nothing is set (and nothing is read).
+func (s *Service) SetPathsEarly(ctx context.Context) {
+	if s.Active(ctx) {
+		debridpath.Set(s.Roots(ctx))
+	}
+}
+
 // syncServing makes debridpath match the switch: the mounts and the delete hook while On
 // or Paused, nothing while Off.
 func (s *Service) syncServing(ctx context.Context) {

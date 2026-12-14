@@ -219,7 +219,7 @@ func (s *Service) IndexSeries(ctx context.Context, seriesID int64) error {
 	keep := map[string]bool{}
 	for _, sn := range full.Seasons {
 		for _, e := range sn.Episodes {
-			if !e.HasFile || e.FilePath == "" || debridpath.IsDebrid(e.FilePath) {
+			if !e.HasFile || e.FilePath == "" || debridpath.SkipRead(e.FilePath) {
 				continue // a file served from TorBox is never converted (nor read to index it)
 			}
 			keep[e.FilePath] = true
@@ -282,7 +282,7 @@ func (s *Service) IndexMovie(ctx context.Context, movieID int64) error {
 	for _, v := range tracks {
 		// Two tracks recording one path are one file: it's indexed once, as the first
 		// track (the default comes first), so it has one key and one job.
-		if !v.HasFile || v.FilePath == "" || keep[v.FilePath] || debridpath.IsDebrid(v.FilePath) {
+		if !v.HasFile || v.FilePath == "" || keep[v.FilePath] || debridpath.SkipRead(v.FilePath) {
 			continue // a file served from TorBox is never converted (nor read to index it)
 		}
 		keep[v.FilePath] = true

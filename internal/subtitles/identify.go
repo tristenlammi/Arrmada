@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/tristenlammi/arrmada/internal/debrid/debridpath"
 	"github.com/tristenlammi/arrmada/internal/toolrun"
 )
 
@@ -327,6 +328,9 @@ func (s *Service) queueBusy() bool {
 // failure. When a subtitle job turns up, it stops between samples, keeps what it has
 // heard, and puts the file back at the front to finish once the queue is idle again.
 func (s *Service) identifyFile(ctx context.Context, det fileDetector, it identifyItem) {
+	if debridpath.SkipRead(it.path) {
+		return // served from TorBox: never listened to (it would stream the file through the mount)
+	}
 	mi, err := s.probeCachedAt(ctx, toolrun.Background, it.path)
 	if err != nil || mi == nil {
 		return

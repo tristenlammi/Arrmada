@@ -617,6 +617,11 @@ func main() {
 		_, err := library.RemoveToBinAs(bins, aside, orig)
 		return err
 	}
+	// The mount paths, now: the background sweeps below (Convert's warm cache and index,
+	// the subtitle passes) start long before AttachServing, and must already skip a film
+	// served from TorBox. Before this, the warm cache ffprobed one through a stalled
+	// mount and an update couldn't stop the container (2026-12-14).
+	debridSvc.SetPathsEarly(context.Background())
 	// Requests (Phase 3): with the switch On, a grab takes a cached release from TorBox
 	// instead of downloading it; Off or Paused, grabbing is as it always was. A title's
 	// check also looks for a similar cached release (it searches the indexers, so only on
@@ -1782,6 +1787,10 @@ func main() {
 	}))
 	sched.Register("health-check", 30*time.Second, true, healthReg.RunDue,
 		scheduler.Label("Check system health"), scheduler.Description("Keeps the health list in Settings → Status current, running each check on its own schedule."))
+
+	// Shutdown ends the debrid WebDAV's reads in flight at once: rclone keeps a played file
+	// open, and Shutdown would otherwise wait out its whole budget on that stream.
+	srv.RegisterOnShutdown(debridDAV.Close)
 
 	errCh := make(chan error, 1)
 	grp.Go("http server", func(context.Context) {

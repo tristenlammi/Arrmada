@@ -275,7 +275,7 @@ func (j *Job) splitOne(ctx context.Context, p SplitPlan, files []string) (SplitR
 		md = newStreamMD5(info.bits)
 	}
 
-	dec := toolrun.Command(ctx, toolrun.Idle, "ffmpeg", decodeArgs(p.Image)...)
+	dec := toolrun.CommandTimeout(ctx, toolrun.ReadTimeout, toolrun.Idle, "ffmpeg", decodeArgs(p.Image)...)
 	var decErr bytes.Buffer
 	dec.Stderr = &limitedBuffer{b: &decErr, max: 64 << 10}
 	pipe, err := dec.StdoutPipe()
@@ -346,7 +346,7 @@ func (j *Job) splitOne(ctx context.Context, p SplitPlan, files []string) (SplitR
 // encoder writing file, hashing them on the way. It returns how many samples it took.
 func (j *Job) encodePiece(ctx context.Context, p SplitPlan, k int, file string, r io.Reader, limit int64,
 	buf, narrow []byte, image hash.Hash, md *streamMD5) (int64, int64, error) {
-	enc := toolrun.Command(ctx, toolrun.Idle, "ffmpeg", encodeArgs(p, k, file)...)
+	enc := toolrun.CommandTimeout(ctx, toolrun.ReadTimeout, toolrun.Idle, "ffmpeg", encodeArgs(p, k, file)...)
 	var encErr bytes.Buffer
 	enc.Stderr = &limitedBuffer{b: &encErr, max: 64 << 10}
 	in, err := enc.StdinPipe()
@@ -445,7 +445,7 @@ func verifyPieces(ctx context.Context, p SplitPlan, files []string, want []byte,
 // decodePCM decodes path's first audio stream to raw 32-bit little-endian PCM, writes it
 // to h and says how many samples per channel it held.
 func decodePCM(ctx context.Context, p SplitPlan, path string, h hash.Hash) (int64, int64, error) {
-	cmd := toolrun.Command(ctx, toolrun.Idle, "ffmpeg", decodeArgs(path)...)
+	cmd := toolrun.CommandTimeout(ctx, toolrun.ReadTimeout, toolrun.Idle, "ffmpeg", decodeArgs(path)...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &limitedBuffer{b: &stderr, max: 64 << 10}
 	pipe, err := cmd.StdoutPipe()

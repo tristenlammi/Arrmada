@@ -596,7 +596,9 @@ func withStartPTS(vargs []string) []string {
 
 // countFrames counts a file's video frames from its packets — no decoding, so it's quick.
 func (s *Service) countFrames(ctx context.Context, path string) int {
-	out, err := toolrun.Command(ctx, toolrun.Normal, s.ffprobe, "-v", "error", "-count_packets", "-select_streams", "v:0",
+	// It reads every video packet of the file, so it gets a whole-file read's bound rather
+	// than a header probe's.
+	out, err := toolrun.CommandTimeout(ctx, toolrun.ReadTimeout, toolrun.Normal, s.ffprobe, "-v", "error", "-count_packets", "-select_streams", "v:0",
 		"-show_entries", "stream=nb_read_packets", "-of", "csv=p=0", path).Output()
 	if err != nil {
 		return -1

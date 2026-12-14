@@ -45,7 +45,7 @@ var errDebridAudio = errors.New("served from TorBox: its audio isn't read")
 
 func (s *Service) newJobAudio(video string, mi *mediaInfo) *jobAudio {
 	ex := s.extractAudio
-	if debridpath.IsDebrid(video) {
+	if debridpath.SkipRead(video) {
 		// A file served from TorBox: its audio is never read (that's the whole file over the
 		// network). A sync check then can't run, as when the audio can't be decoded.
 		ex = func(context.Context, string, int, string) error { return errDebridAudio }

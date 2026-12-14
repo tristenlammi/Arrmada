@@ -34,8 +34,13 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os/exec"
+	"path/filepath"
+	"strings"
 	"time"
+
+	"github.com/tristenlammi/arrmada/internal/debrid/debridpath"
 )
 
 // Class is how much of the machine a tool may take.
@@ -73,10 +78,49 @@ const Nice = 19
 // hang Wait for ever; with the group kill that should never happen, so this is a backstop.
 const waitDelay = 30 * time.Second
 
+// ProbeTimeout bounds every ffprobe started through Command (unless the caller's context
+// ends sooner, or the caller asked for another bound with CommandTimeout). ffprobe reads
+// headers: on a healthy disk it answers in well under a second, on a spun-down array disk
+// in seconds. Two minutes is only ever reached when the read is stuck — a stalled network
+// mount — and then the probe must fail instead of holding a job (and shutdown) for ever.
+const ProbeTimeout = 2 * time.Minute
+
+// SampleTimeout bounds an ffmpeg that reads a short piece of a library file: a stretch of
+// audio to listen to, a clip, a few seconds of picture to sample. Seconds of work; ten
+// minutes is only reached when the read is stuck.
+const SampleTimeout = 10 * time.Minute
+
+// ReadTimeout bounds an ffmpeg that reads a whole library file without encoding video: a
+// subtitle or audio extraction, a remux, a fingerprint. Even an 80 GB remux off one
+// spinning disk is read in well under an hour; two hours is only reached when it's stuck.
+const ReadTimeout = 2 * time.Hour
+
+// ErrServed is a tool asked to read a file served from TorBox (a path inside a debrid
+// mount, or a library link into one) outside the debrid code's own checks. Background
+// jobs skip such files; this is the backstop for one that didn't.
+var ErrServed = errors.New("toolrun: won't read a file served from TorBox")
+
+type allowServedKey struct{}
+
+// AllowServed marks ctx as the debrid code's own deliberate check (Delete (Locally)'s
+// ffprobe comparison, the picker, the keeper): tools started with it may read mount paths.
+// Nothing else may.
+func AllowServed(ctx context.Context) context.Context {
+	return context.WithValue(ctx, allowServedKey{}, true)
+}
+
+func servedAllowed(ctx context.Context) bool {
+	v, _ := ctx.Value(allowServedKey{}).(bool)
+	return v
+}
+
 // Cmd is a helper tool started through this package. See the package doc.
 type Cmd struct {
 	*exec.Cmd
 	class Class
+	ctx   context.Context
+	// cancel releases the deadline CommandTimeout added (nil when there is none).
+	cancel context.CancelFunc
 	// OnStart, when set, is called right after the tool has started and been lowered to its
 	// class, with its process group id (the same as its pid). Convert registers the group
 	// here so its pause loop can freeze it.
@@ -88,17 +132,69 @@ type Cmd struct {
 }
 
 // Command is exec.CommandContext for a helper tool: its own process group, killed as a
-// whole when ctx ends, and lowered to class once started.
+// whole when ctx ends, and lowered to class once started. ffprobe is bounded by
+// ProbeTimeout; every other tool only by ctx (use CommandTimeout to bound it).
 func Command(ctx context.Context, class Class, name string, args ...string) *Cmd {
-	c := &Cmd{Cmd: exec.CommandContext(ctx, name, args...), class: class}
+	var d time.Duration
+	if isProbe(name) {
+		d = ProbeTimeout
+	}
+	return CommandTimeout(ctx, d, class, name, args...)
+}
+
+// CommandTimeout is Command with the tool's whole process group killed once d has passed
+// (d <= 0: no bound beyond ctx). Every ffmpeg reading a library file should have one, so a
+// read stuck on a stalled disk or mount fails instead of hanging its job for ever.
+func CommandTimeout(ctx context.Context, d time.Duration, class Class, name string, args ...string) *Cmd {
+	var cancel context.CancelFunc
+	if d > 0 {
+		ctx, cancel = context.WithTimeout(ctx, d)
+	}
+	c := &Cmd{Cmd: exec.CommandContext(ctx, name, args...), class: class, ctx: ctx, cancel: cancel}
 	c.WaitDelay = waitDelay
 	ownGroup(c.Cmd)
 	return c
 }
 
-// Start starts the tool, lowers it to its class and calls OnStart.
+// isProbe reports whether name is ffprobe (any path, with or without .exe).
+func isProbe(name string) bool {
+	b := strings.ToLower(filepath.Base(name))
+	return b == "ffprobe" || b == "ffprobe.exe"
+}
+
+// servedArg is the first argument that is a TorBox path (see debridpath.SkipRead), or "".
+// Only absolute paths are looked at; output files that don't exist yet answer no.
+func servedArg(args []string) string {
+	for _, a := range args {
+		if a == "" || !filepath.IsAbs(a) {
+			continue
+		}
+		if debridpath.SkipRead(a) {
+			return a
+		}
+	}
+	return ""
+}
+
+func (c *Cmd) release() {
+	if c.cancel != nil {
+		c.cancel()
+	}
+}
+
+// Start starts the tool, lowers it to its class and calls OnStart. A tool asked to read a
+// file served from TorBox fails with ErrServed (unless ctx came from AllowServed).
 func (c *Cmd) Start() error {
+	if c.ctx == nil || !servedAllowed(c.ctx) {
+		if len(c.Args) > 1 {
+			if p := servedArg(c.Args[1:]); p != "" {
+				c.release()
+				return fmt.Errorf("%w: %s", ErrServed, filepath.Base(p))
+			}
+		}
+	}
 	if err := c.Cmd.Start(); err != nil {
+		c.release()
 		return err
 	}
 	c.pgid = c.Process.Pid
@@ -112,6 +208,7 @@ func (c *Cmd) Start() error {
 // Wait waits for the tool to exit and calls OnExit.
 func (c *Cmd) Wait() error {
 	err := c.Cmd.Wait()
+	c.release()
 	if c.OnExit != nil && c.pgid != 0 {
 		c.OnExit(c.pgid)
 	}

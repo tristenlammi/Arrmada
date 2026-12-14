@@ -10,6 +10,7 @@
 # but a full path can still point here): never part of a build.
 /media/
 .arrmada-download.*
+.arrmada-up.*
 *.db
 *.db-shm
 *.db-wal

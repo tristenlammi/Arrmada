@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/tristenlammi/arrmada/internal/toolrun"
 )
@@ -195,8 +196,12 @@ func runMerge(ctx context.Context, in mergeInputs, cover bool, run func(ctx cont
 	return fmt.Errorf("ffmpeg merge failed: %v — %s", err, strings.TrimSpace(string(out)))
 }
 
+// mergeTimeout bounds one merge: it re-encodes a whole book (tens of hours of audio), which
+// takes well under an hour on any machine; six hours is only reached when a read is stuck.
+const mergeTimeout = 6 * time.Hour
+
 func runFFmpeg(ctx context.Context, args []string) ([]byte, error) {
-	return toolrun.Command(ctx, toolrun.Background, "ffmpeg", args...).CombinedOutput()
+	return toolrun.CommandTimeout(ctx, mergeTimeout, toolrun.Background, "ffmpeg", args...).CombinedOutput()
 }
 
 func runFFprobe(ctx context.Context, args []string) ([]byte, error) {
@@ -229,7 +234,7 @@ func Duration(ctx context.Context, path string) (float64, error) {
 // Xing/VBRI header from its bitrate and can be several percent out, which would fail a
 // perfectly good merge's length check every time.
 func DecodedDuration(ctx context.Context, path string) (float64, error) {
-	out, err := toolrun.Command(ctx, toolrun.Background, "ffmpeg", "-nostdin", "-v", "error", "-i", path,
+	out, err := toolrun.CommandTimeout(ctx, toolrun.ReadTimeout, toolrun.Background, "ffmpeg", "-nostdin", "-v", "error", "-i", path,
 		"-map", "0:a:0", "-f", "null", "-progress", "pipe:1", "-").Output()
 	if err != nil {
 		return 0, fmt.Errorf("couldn't decode %s: %v", filepath.Base(path), err)

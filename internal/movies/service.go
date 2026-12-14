@@ -305,11 +305,34 @@ func (s *Service) SetFileAccess(probe func(path string) (mediainfo.Info, error),
 
 // probeFile and statFile go through the swappable functions, falling back to the real
 // ones on a Service built without NewService.
+//
+// A file served from TorBox is never probed here (errServed): the library refresh, the
+// Movies grid's backfill and the scans all come through this, and a read through a
+// stalled mount can hang for ever. Its facts come from its name. Only Delete (Locally)'s
+// deliberate read (MediaJSONFor) goes through probeServedFile instead.
 func (s *Service) probeFile(path string) (mediainfo.Info, error) {
+	if debridpath.SkipRead(path) {
+		return mediainfo.Info{}, errServed
+	}
 	if s.probe == nil {
 		return probeIfInstalled(path)
 	}
 	return s.probe(path)
+}
+
+// errServed is a file served from TorBox, which the media cache doesn't read.
+var errServed = errors.New("served from TorBox: not probed")
+
+// probeServedFile is probeFile for the debrid code's own deliberate check: it may read
+// through a TorBox mount (bounded like every probe).
+func (s *Service) probeServedFile(path string) (mediainfo.Info, error) {
+	if s.probe != nil {
+		return s.probe(path)
+	}
+	if !mediainfo.Available() {
+		return mediainfo.Info{}, errNoFFprobe
+	}
+	return mediainfo.ProbeServed(path)
 }
 
 func (s *Service) statFile(path string) (os.FileInfo, error) {

@@ -41,7 +41,7 @@ func (s *Service) process(ctx context.Context, job *Job) {
 	rec.srcPath = src
 	// A file served from TorBox (debrid) is never converted: it would be read whole over
 	// the network, and there's no local file to replace. Off, nothing is one.
-	if debridpath.IsDebrid(src) {
+	if debridpath.SkipRead(src) {
 		s.finishSkip(job, SkipAlreadyTarget, "served from TorBox — Convert leaves it alone")
 		return
 	}

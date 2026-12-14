@@ -4,8 +4,17 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"os"
+
+	"github.com/tristenlammi/arrmada/internal/debrid/debridpath"
 )
+
+// errServed is a file served from TorBox (a library link into a debrid mount): Convert
+// never reads one — not to convert it, not to probe it, not even to stat it — because a
+// read through a stalled mount can hang for ever (the 2026-12-14 update that couldn't
+// stop the container).
+var errServed = errors.New("served from TorBox — Convert leaves it alone")
 
 // probeCache persists ffprobe results so the library scan doesn't re-analyze
 // every file on each restart. An entry is valid only while the file's size and
@@ -65,6 +74,9 @@ func (c *probeCache) put(ctx context.Context, path string, size, mtime int64, mi
 // unchanged, otherwise runs ffprobe once and stores the result. This is what the
 // read-only library scan uses so it only ever probes new or changed files.
 func (s *Service) probeCached(ctx context.Context, path string) (*MediaInfo, error) {
+	if debridpath.SkipRead(path) {
+		return nil, errServed
+	}
 	fi, err := os.Stat(path)
 	if err != nil {
 		return nil, err
@@ -94,6 +106,11 @@ func (s *Service) WarmCache(ctx context.Context) {
 	}
 	warmed := 0
 	warm := func(path string) {
+		// A film or episode served from TorBox is never read: its stat and probe would go
+		// through the rclone mount (this sweep once hung a whole update on one).
+		if debridpath.SkipRead(path) {
+			return
+		}
 		fi, err := os.Stat(path)
 		if err != nil {
 			return

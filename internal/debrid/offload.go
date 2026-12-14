@@ -216,12 +216,14 @@ func (l Layout) Same(o Layout) bool {
 }
 
 // FFprobeLayout reads a file's layout with ffprobe (headers only; through a link it reads
-// a little of the file over the mount).
+// a little of the file over the mount). It is one of the debrid code's own deliberate
+// checks (Delete (Locally), the picker, the equivalents check), so it may read a mount
+// path (toolrun.AllowServed); the two-minute bound keeps a stalled mount from holding it.
 func FFprobeLayout(ctx context.Context, path string) (Layout, error) {
 	if _, err := osexec.LookPath("ffprobe"); err != nil {
 		return Layout{}, errors.New("ffprobe isn't installed")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	ctx, cancel := context.WithTimeout(toolrun.AllowServed(ctx), toolrun.ProbeTimeout)
 	defer cancel()
 	out, err := toolrun.Command(ctx, toolrun.Normal, "ffprobe", "-v", "error", "-print_format", "json",
 		"-show_format", "-show_streams", "-show_chapters", path).Output()

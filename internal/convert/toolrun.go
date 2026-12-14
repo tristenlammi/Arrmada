@@ -29,8 +29,12 @@ import (
 // tool builds a command for one conversion step: started through toolrun at the given
 // class, and registered with job (or the job carried by ctx when job is nil) so pausing
 // reaches it.
+//
+// No wall-clock bound is added here (not even toolrun's ffprobe one): these steps can be
+// frozen for hours while someone watches, so their limits go through s.pausableTimeout.
+// They only ever read local files — a file served from TorBox never reaches a job.
 func (s *Service) tool(ctx context.Context, job *Job, class toolrun.Class, bin string, args ...string) *toolrun.Cmd {
-	cmd := toolrun.Command(ctx, class, bin, args...)
+	cmd := toolrun.CommandTimeout(ctx, 0, class, bin, args...)
 	if bin == s.ffmpeg {
 		cmd.Env = libvaEnv(args) // the VA driver for the GPU this run opens (libva.go)
 	}

@@ -51,7 +51,7 @@ func Fingerprint(ctx context.Context, path string) (string, error) {
 	if !FingerprintAvailable(ctx) {
 		return "", ErrNoChromaprint
 	}
-	cmd := toolrun.Command(ctx, toolrun.Idle, "ffmpeg", fingerprintArgs(path)...)
+	cmd := toolrun.CommandTimeout(ctx, toolrun.SampleTimeout, toolrun.Idle, "ffmpeg", fingerprintArgs(path)...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

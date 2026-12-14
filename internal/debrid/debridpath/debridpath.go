@@ -43,6 +43,7 @@ func Set(r Roots) {
 		Clear()
 		return
 	}
+	remember(r)
 	cur.Store(&r)
 }
 

@@ -36,6 +36,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/tristenlammi/arrmada/internal/debrid"
@@ -52,6 +53,13 @@ type Source interface {
 // LinkTTL is how long a fetched link is reused.
 const LinkTTL = time.Hour
 
+// ReadIdle is how long a read may go without a byte from TorBox (or without the reader
+// taking one) before it's cut off. A stalled upstream must end in an error rclone can
+// retry, never in a read that hangs for ever: a process reading through the mount (an
+// ffprobe, Plex) then sits in uninterruptible sleep and can't even be killed, which is
+// how one stuck read once stopped an update from replacing the container.
+const ReadIdle = 30 * time.Second
+
 // Handler serves the WebDAV under Prefix ("/dav/debrid/").
 type Handler struct {
 	Source Source
@@ -62,6 +70,12 @@ type Handler struct {
 	Log    *slog.Logger
 	// Now is the clock (tests move it).
 	Now func() time.Time
+	// Idle overrides ReadIdle (tests).
+	Idle time.Duration
+
+	// closing ends every read in flight when Close is called (shutdown).
+	closeOnce sync.Once
+	closing   chan struct{}
 
 	mu    sync.Mutex
 	links map[int64]*cachedLink
@@ -83,14 +97,40 @@ type cachedLink struct {
 var defaultClient = &http.Client{
 	Transport: &http.Transport{
 		Proxy:                 http.ProxyFromEnvironment,
-		DialContext:           (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
-		ResponseHeaderTimeout: 60 * time.Second,
+		DialContext:           (&net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
+		TLSHandshakeTimeout:   15 * time.Second,
+		ResponseHeaderTimeout: 30 * time.Second,
 		IdleConnTimeout:       90 * time.Second,
 		MaxIdleConnsPerHost:   8,
 		// A cap on reads at once to TorBox (rclone opens 4 per file being played).
 		MaxConnsPerHost:   32,
 		ForceAttemptHTTP2: true,
 	},
+}
+
+func (h *Handler) idle() time.Duration {
+	if h.Idle > 0 {
+		return h.Idle
+	}
+	return ReadIdle
+}
+
+func (h *Handler) closed() chan struct{} {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.closing == nil {
+		h.closing = make(chan struct{})
+	}
+	return h.closing
+}
+
+// Close ends every read in flight, promptly, and makes later reads fail: Arrmada is
+// shutting down, and an http.Server's Shutdown would otherwise wait on a long stream
+// (rclone keeps a played file open). rclone sees the read end and retries against the
+// next Arrmada; a link already moved to TorBox's own mount never comes here.
+func (h *Handler) Close() {
+	c := h.closed()
+	h.closeOnce.Do(func() { close(c) })
 }
 
 func (h *Handler) client() *http.Client {
@@ -415,9 +455,32 @@ func retryable(code int) bool {
 		code == http.StatusGone || code == 498 || code >= 500
 }
 
-// proxy streams the file (or the asked range) from TorBox.
+// proxy streams the file (or the asked range) from TorBox. The upstream request ends when
+// the reader goes away, when Close is called, and when no byte has moved for ReadIdle.
 func (h *Handler) proxy(w http.ResponseWriter, r *http.Request, f debrid.DAVFile) {
-	ctx := r.Context()
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	closing := h.closed()
+	select {
+	case <-closing:
+		http.Error(w, "Arrmada is shutting down", http.StatusServiceUnavailable)
+		return
+	default:
+	}
+	watched := make(chan struct{})
+	// Runs before the cancel deferred above: the watcher must be done with w before the
+	// handler returns.
+	defer func() { cancel(); <-watched }()
+	go func() {
+		defer close(watched)
+		select {
+		case <-closing:
+			cancel()
+			// A write blocked on a reader that stopped taking bytes must end too.
+			_ = http.NewResponseController(w).SetWriteDeadline(time.Now())
+		case <-ctx.Done():
+		}
+	}()
 	var resp *http.Response
 	var refused debrid.SecretURL
 	for attempt := 0; attempt < 2; attempt++ {
@@ -468,8 +531,49 @@ func (h *Handler) proxy(w http.ResponseWriter, r *http.Request, f debrid.DAVFile
 		w.Header().Set("Content-Type", ct) // several ranges: the boundary is TorBox's
 	}
 	w.WriteHeader(resp.StatusCode)
-	if _, err := io.Copy(w, resp.Body); err != nil && ctx.Err() == nil {
-		h.log().Debug("debrid dav: a read ended early", "file", f.Path, "err", Redact(err))
+	if err := h.copyIdle(cancel, w, resp.Body); err != nil {
+		switch {
+		case errors.Is(err, errStalled):
+			h.log().Warn("debrid dav: TorBox stopped sending; the read was ended so the reader can retry", "file", f.Path, "after", h.idle())
+		case ctx.Err() == nil:
+			h.log().Debug("debrid dav: a read ended early", "file", f.Path, "err", Redact(err))
+		}
+	}
+}
+
+// errStalled is a read that moved no byte for ReadIdle.
+var errStalled = errors.New("no data from TorBox")
+
+// copyIdle is io.Copy from TorBox to the reader, with the upstream read cut off (cancel,
+// which ends the request and so the blocked Read) when TorBox sends nothing for the idle
+// limit. Only the upstream side is timed: a reader that stops taking bytes (a paused
+// player behind rclone's buffer) is allowed to, and ends the read itself when it goes.
+func (h *Handler) copyIdle(cancel context.CancelFunc, w io.Writer, body io.Reader) error {
+	idle := h.idle()
+	var stalled atomic.Bool
+	timer := time.AfterFunc(idle, func() {
+		stalled.Store(true)
+		cancel()
+	})
+	defer timer.Stop()
+	buf := make([]byte, 256<<10)
+	for {
+		timer.Reset(idle)
+		n, rerr := body.Read(buf)
+		if !timer.Stop() && stalled.Load() {
+			return errStalled
+		}
+		if n > 0 {
+			if _, werr := w.Write(buf[:n]); werr != nil {
+				return werr
+			}
+		}
+		if rerr == io.EOF {
+			return nil
+		}
+		if rerr != nil {
+			return rerr
+		}
 	}
 }
 

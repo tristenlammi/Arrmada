@@ -774,7 +774,7 @@ func (w *whisperGen) detect(ctx context.Context, ffmpeg, wav string) (DetectedLa
 // which only a subtitle job's own run may decide.
 func (w *whisperGen) detectFile(ctx context.Context, ffmpeg, video string, stream int, total time.Duration, stop func() bool) (DetectedLang, error) {
 	return w.detectVote(ctx, ffmpeg, total, true, stop, func(ctx context.Context, c chunk, dst string) error {
-		out, err := toolrun.Command(ctx, toolrun.Background, ffmpeg, stretchArgs(video, stream, c, dst)...).CombinedOutput()
+		out, err := toolrun.CommandTimeout(ctx, toolrun.SampleTimeout, toolrun.Background, ffmpeg, stretchArgs(video, stream, c, dst)...).CombinedOutput()
 		if err != nil {
 			return fmt.Errorf("extract audio: %w: %s", err, tailStr(out, 200))
 		}

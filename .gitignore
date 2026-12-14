@@ -50,6 +50,7 @@ docker-compose.override.yml
 /transcode/
 .arrmada-source
 .arrmada-download.*
+.arrmada-up.*
 docker-compose.override.yml.bak
 
 # Playwright (web/e2e) run output

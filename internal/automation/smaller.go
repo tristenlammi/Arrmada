@@ -10,12 +10,14 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/tristenlammi/arrmada/internal/debrid/debridpath"
 	"github.com/tristenlammi/arrmada/internal/langs"
 	"github.com/tristenlammi/arrmada/internal/library"
 	"github.com/tristenlammi/arrmada/internal/mediainfo"
 	"github.com/tristenlammi/arrmada/internal/movies"
 	"github.com/tristenlammi/arrmada/internal/parser"
 	"github.com/tristenlammi/arrmada/internal/quality"
+	"github.com/tristenlammi/arrmada/internal/toolrun"
 )
 
 // "Find a smaller release": instead of re-encoding a film Convert would shrink, download a
@@ -235,8 +237,13 @@ func (c *Coordinator) replaceTrack(ctx context.Context, movieID, versionID int64
 	return m, movies.Version{}, movies.ErrNotFound
 }
 
-// probeFile reads a file's picture, length and sound (ffprobe, or the test seam).
+// probeFile reads a file's picture, length and sound (ffprobe, or the test seam). A file
+// served from TorBox isn't read (its name and cached facts stand in): a read through a
+// stalled mount can hang for ever.
 func (c *Coordinator) probeFile(path string) (mediainfo.Info, error) {
+	if debridpath.SkipRead(path) {
+		return mediainfo.Info{}, toolrun.ErrServed
+	}
 	if c.probeFileFn != nil {
 		return c.probeFileFn(path)
 	}

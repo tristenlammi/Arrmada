@@ -265,6 +265,74 @@ fail_start() {
   exit 1
 }
 
+# ── stuck container ────────────────────────────────────────────────────────────
+# A container Docker can't stop: a process inside it is in uninterruptible sleep (D
+# state), almost always a read through the TorBox rclone mount (/mnt/debrid) that never
+# returned (2026-12-14). Docker then answers "tried to kill container, but did not
+# receive an exit event", and the stuck container keeps the name Arrmada-app, so starting
+# any build after it — the new one, or the previous one in a rollback — fails with
+# 'The container name "/Arrmada-app" is already in use'.
+
+# stuck_output FILE -> whether compose's output says the old container couldn't be
+# stopped or still holds the name.
+stuck_output() {
+  grep -qiE 'did not receive an exit event|tried to kill container|is already in use by container|container name "/?Arrmada-app" is already in use|cannot (stop|kill) container|removal of container .* is already in progress' "$1" 2>/dev/null
+}
+
+# remove_app_container -> removes the container named Arrmada-app, whatever state it's
+# in; 0 once no container holds the name. Bounded, since removing a stuck one can hang.
+remove_app_container() {
+  if command -v timeout >/dev/null 2>&1; then
+    timeout 120 docker rm -f Arrmada-app >/dev/null 2>&1 || true
+  else
+    docker rm -f Arrmada-app >/dev/null 2>&1 || true
+  fi
+  ! docker container inspect Arrmada-app >/dev/null 2>&1
+}
+
+# stuck_container prints what to do about a container that can't be removed, and exits:
+# nothing else can start under its name, so a rollback can't help.
+stuck_container() {
+  say "" >&2
+  say "✗ Docker can't stop the old Arrmada container (Arrmada-app), even with docker rm -f." >&2
+  say "  A process in it is stuck, most likely a read through the TorBox mount (/mnt/debrid)" >&2
+  say "  that never returned. Nothing can start under the name until it's gone, so this" >&2
+  say "  script stops here instead of trying to go back. On the host:" >&2
+  say "    1. See the stuck process (state D):  ps -eo pid,stat,cmd | awk '\$2 ~ /^D/'" >&2
+  say "    2. Restart the mounts: run the debrid-unmount script, then debrid-mount" >&2
+  say "       (User Scripts; docs/debrid.md, step 3 and Troubleshooting)" >&2
+  say "    3. docker rm -f Arrmada-app" >&2
+  say "    4. Start Arrmada: docker compose up -d --no-build --no-deps arrmada-app" >&2
+  say "       (if that version doesn't come up: ./update.sh --rollback)" >&2
+  exit 1
+}
+
+# compose_up_app ARGS... -> docker compose up -d ARGS... arrmada-app, shown as it runs.
+# When it fails because the old container can't be stopped or still holds the name, the
+# container is removed (docker rm -f) and the start tried once more; when even that can't
+# remove it, stuck_container. Any other failure returns non-zero, as compose did.
+compose_up_app() {
+  _cu_out=$(mktemp ./.arrmada-up.XXXXXX)
+  _cu_rc=0
+  { docker compose up -d "$@" arrmada-app 2>&1 || echo "$?" >"$_cu_out.rc"; } | tee "$_cu_out" >&2
+  if [ -s "$_cu_out.rc" ]; then
+    _cu_rc=$(cat "$_cu_out.rc")
+  fi
+  if [ "$_cu_rc" != 0 ] && stuck_output "$_cu_out"; then
+    say "" >&2
+    say "! The old Arrmada container wouldn't stop or still holds its name. Removing it…" >&2
+    if ! remove_app_container; then
+      rm -f "$_cu_out" "$_cu_out.rc"
+      stuck_container
+    fi
+    _cu_rc=0
+    docker compose up -d "$@" arrmada-app || _cu_rc=$?
+  fi
+  rm -f "$_cu_out" "$_cu_out.rc"
+  return "$_cu_rc"
+}
+# ── end stuck container ────────────────────────────────────────────────────────
+
 if ! docker compose version >/dev/null 2>&1; then
   say "✗ 'docker compose' (v2) isn't available." >&2
   exit 1
@@ -395,7 +463,7 @@ port_in_use() {
 # it. If it doesn't come up, the build it replaced (kept as arrmada:rolled-back) is put
 # back and started, so a failed rollback never leaves Arrmada down; then it exits 1.
 start_app_or_go_back() {
-  if docker compose up -d --no-build --no-deps --force-recreate arrmada-app && wait_healthy; then
+  if compose_up_app --no-build --no-deps --force-recreate && wait_healthy; then
     return 0
   fi
   say "" >&2
@@ -405,7 +473,7 @@ start_app_or_go_back() {
     say "" >&2
     say "  Starting the build you rolled back from again…" >&2
     docker image tag arrmada:rolled-back arrmada:dev
-    if docker compose up -d --no-build --no-deps --force-recreate arrmada-app && wait_healthy; then
+    if compose_up_app --no-build --no-deps --force-recreate && wait_healthy; then
       say "  Arrmada is back on the build it was running." >&2
     else
       say "  ✗ That didn't start either. Full log: docker compose logs arrmada-app" >&2
@@ -647,7 +715,11 @@ rollback() {
   fi
 
   if [ -n "$_backup" ]; then
-    docker compose stop arrmada-app
+    # A container that won't stop is removed (the restore needs it down); one that can't
+    # be removed either means a stuck read, and nothing can be put back until it's gone.
+    if ! docker compose stop arrmada-app && ! remove_app_container; then
+      stuck_container
+    fi
     docker image tag arrmada:previous arrmada:dev
     # Staged with the build that will boot on it: the swap happens as it starts.
     if ! docker compose run --rm --no-deps -T arrmada-app restore "$_backup" </dev/null; then
@@ -656,7 +728,7 @@ rollback() {
         docker image tag arrmada:rolled-back arrmada:dev
       fi
       say "  Starting the build that was running again…" >&2
-      docker compose up -d --no-build --no-deps --force-recreate arrmada-app
+      compose_up_app --no-build --no-deps --force-recreate || true
       wait_healthy || say "  ✗ It didn't come back. Full log: docker compose logs arrmada-app" >&2
       exit 1
     fi
@@ -1149,12 +1221,16 @@ if [ -n "$MIGRATE" ]; then
 fi
 if [ -n "$PULL_IMAGE" ]; then
   say "Restarting Arrmada on $PULL_IMAGE…"
-  if ! docker image tag "$PULL_IMAGE" arrmada:dev || ! docker compose up -d --no-build --no-deps arrmada-app; then
+  if ! docker image tag "$PULL_IMAGE" arrmada:dev || ! compose_up_app --no-build --no-deps; then
     UP_OK=""
   fi
 else
   say "Rebuilding and restarting Arrmada…"
-  docker compose up -d --build --no-deps arrmada-app || UP_OK=""
+  # Built first, then started: a container that won't stop (stuck_container) is then
+  # dealt with on the start alone, never mid-build.
+  if ! docker compose build arrmada-app || ! compose_up_app --no-build --no-deps; then
+    UP_OK=""
+  fi
 fi
 # Whether the pull brought nothing new (already on the newest image).
 SAME_IMAGE=""

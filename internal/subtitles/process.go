@@ -128,7 +128,7 @@ func (s *Service) process(ctx context.Context, job *Job) {
 	// A file served from TorBox (debrid) is never read whole: no extraction, no whisper, no
 	// sync check against its audio. Subtitles from providers still come (rungDownload). Off,
 	// nothing is one.
-	debrid := debridpath.IsDebrid(ref.Path)
+	debrid := debridpath.SkipRead(ref.Path)
 	if debrid && (job.Mode == ModeRepairForced || job.Redo || isRedoMode(job.Mode)) {
 		s.finish(job, StateSkipped, "served from TorBox — only subtitles from providers are fetched for it")
 		return
@@ -804,7 +804,7 @@ func (s *Service) ffmpegExtract(ctx context.Context, path string, picks []extrac
 		// name first), so the format can't be left to ffmpeg's guess from the extension.
 		args = append(args, "-map", fmt.Sprintf("0:s:%d", p.Index), "-c:s", "srt", "-f", "srt", p.Path)
 	}
-	return toolrun.Command(ctx, toolrun.Background, s.ffmpeg, args...).Run()
+	return toolrun.CommandTimeout(ctx, toolrun.ReadTimeout, toolrun.Background, s.ffmpeg, args...).Run()
 }
 
 // runAI runs whisper for one language, from the job's shared WAV when the runner can take

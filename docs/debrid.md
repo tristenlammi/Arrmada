@@ -59,7 +59,8 @@ only with that login. It lists nothing but the files Arrmada has linked.
 
 ## 3. Mount both at array start
 
-With the **User Scripts** plugin, add a script set to run **At Startup of Array**:
+With the **User Scripts** plugin, add a script named **debrid-mount**, set to run **At
+Startup of Array**:
 
 ```sh
 #!/bin/bash
@@ -75,12 +76,13 @@ for remote in torbox arrmada; do
     --cache-dir "/mnt/user/appdata/rclone-cache/$remote" \
     --vfs-read-chunk-size 16M --vfs-read-chunk-streams 4 \
     --buffer-size 64M \
+    --timeout 60s --contimeout 15s --low-level-retries 3 \
     --log-file "/mnt/user/appdata/rclone-cache/$remote.log" \
     --daemon
 done
 ```
 
-And one set to run **At Stopping of Array**:
+And one named **debrid-unmount**, set to run **At Stopping of Array**:
 
 ```sh
 #!/bin/bash
@@ -100,9 +102,22 @@ What the flags do, and why (measured with Big Buck Bunny on TorBox, from Austral
   (about 50–75 Mb/s); four streams gave about 280 Mb/s and cut cold seeks from about
   930 ms to about 390 ms.
 - `--buffer-size 64M`: smooth playback.
+- `--timeout 60s --contimeout 15s --low-level-retries 3`: a read that stalls fails instead
+  of hanging. `--timeout` is rclone's idle timeout: a connection that moves no data for
+  60 seconds is dropped (the default is 5 minutes). `--contimeout` bounds connecting
+  (default 1 minute). `--low-level-retries` is how often one request is retried before
+  rclone gives up and the read returns an error (default 10). Without them a stalled read
+  can block for the better part of an hour, and a program reading through the mount sits
+  in uninterruptible sleep that not even `kill -9` ends: a container with such a process
+  in it can't be stopped, so `./update.sh` can't replace Arrmada. (A healthy mount is
+  never near these limits: TorBox answers in under a second.)
+
+**Already using the mount?** Add the `--timeout 60s --contimeout 15s --low-level-retries 3`
+line to your startup script, then run debrid-unmount and debrid-mount once (or restart the
+array) so the mounts pick it up.
 
 Arrmada's mount only starts working once TorBox is On in Arrmada (before that its WebDAV
-answers "not found"). Run the startup script again after turning it on, or restart the
+answers "not found"). Run debrid-mount again after turning it on, or restart the
 array.
 
 ## 4. Give the mounts to Arrmada and your media server
@@ -269,7 +284,22 @@ release** of the film or season that TorBox has cached and your quality profile 
 ## Troubleshooting
 
 - `ls /mnt/debrid/arrmada` says "Transport endpoint is not connected": the mount died.
-  Run the stopping script, then the startup script.
+  Run debrid-unmount, then debrid-mount.
+- `./update.sh`, or stopping Arrmada, hangs or fails with "did not receive an exit event"
+  (or "The container name "/Arrmada-app" is already in use"): a read through a TorBox mount
+  is stuck, and the process doing it can't be killed until the mount answers. `ls` on one of
+  the mounts hangs too. On the host:
+  1. `ps -eo pid,stat,cmd | awk '$2 ~ /^D/'` lists the stuck processes (state D).
+  2. Run debrid-unmount, then debrid-mount (from User Scripts, or
+     `bash /boot/config/plugins/user.scripts/scripts/debrid-unmount/script` and the same for
+     debrid-mount). If a process is still listed in step 1, end the stuck mount's rclone:
+     `pkill -f 'rclone mount arrmada:'` (or `torbox:`), then run debrid-mount again.
+  3. `docker rm -f Arrmada-app`, then `./update.sh` again (or
+     `docker compose up -d --no-build --no-deps arrmada-app` to start the version that's
+     already built).
+
+  The `--timeout` flags in step 3 make this much rarer; make sure your startup script has
+  them.
 - Arrmada's mount is empty: nothing is linked yet, or TorBox is Off in Arrmada, or the
   login is wrong. `rclone lsd arrmada:` on the host shows the error.
 - A file plays in Arrmada's container but not Plex's: the container path isn't
