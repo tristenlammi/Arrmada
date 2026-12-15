@@ -3,7 +3,7 @@ import type { RankedRelease } from "../lib/api";
 import { debridSize } from "../lib/debridApi";
 import { jobFailed, jobToast, useJob } from "../lib/useJob";
 import {
-  COMPARE_LABEL, pickSummaryLine, pickerApi, planLine, planRows, rowCounts, toleranceWords,
+  COMPARE_LABEL, normalizeSummary, pickSummaryLine, pickerApi, planLine, planRows, rowCounts, toleranceWords,
   type PickPlan, type PickSummary, type PickerKind, type PickerList, type PickerRow,
 } from "../lib/torboxPicker";
 import { Button, Modal, StatusChip } from "../ui";
@@ -51,7 +51,7 @@ export default function TorBoxSection({ kind, id, releases, onPicked }: { kind: 
     onDone: (j) => {
       setJobId(null);
       if (jobFailed(j)) setJobError(jobToast(j));
-      else setSummary(j.result as PickSummary);
+      else setSummary(normalizeSummary(j.result as PickSummary));
       onPicked?.();
     },
   });

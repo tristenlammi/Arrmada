@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { pickSummaryLine, planLine, planRows, rowCounts, toleranceWords, type PickPlan, type PickerRow } from "./torboxPicker";
+import { normalizeList, normalizePlan, normalizeSummary, pickSummaryLine, planLine, planRows, rowCounts, toleranceWords, type PickPlan, type PickSummary, type PickerList, type PickerRow } from "./torboxPicker";
 
 const GB = 1024 ** 3;
 
@@ -41,5 +41,23 @@ describe("TorBox's manual picker", () => {
     expect(toleranceWords(120)).toBe("2 minutes");
     expect(toleranceWords(60)).toBe("1 minute");
     expect(toleranceWords(90)).toBe("90 seconds");
+  });
+});
+
+// A server that sends null for an empty list (nothing cached, nothing to fill) must not
+// crash the picker: every list reads as empty.
+describe("the picker's answers with null lists", () => {
+  it("reads a null list as empty", () => {
+    const l = normalizeList({ rows: null, checked: 3 } as unknown as PickerList);
+    expect(l.rows).toEqual([]);
+    expect(l.unchecked).toEqual([]);
+    expect(l.checked).toBe(3);
+    const p = normalizePlan({ fill: null, swap: null, stay: null, usable: true } as unknown as PickPlan);
+    expect(p.fill).toEqual([]);
+    expect(p.swap).toEqual([]);
+    expect(p.stay).toEqual([]);
+    expect(planRows(p)).toEqual([]);
+    expect(normalizeSummary({ results: null } as unknown as PickSummary)?.results).toEqual([]);
+    expect(normalizeSummary(null)).toBeNull();
   });
 });

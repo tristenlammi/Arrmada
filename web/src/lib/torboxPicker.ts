@@ -116,10 +116,25 @@ export interface PickSummary {
 const base = (kind: PickerKind, id: number) => `/api/v1/debrid/${kind === "movie" ? "movies" : "series"}/${id}/torbox-releases`;
 const post = (body: unknown) => ({ method: "POST", body: JSON.stringify(body) });
 
+/** A listing with its lists always present: an older server sent null for an empty one. */
+export function normalizeList(l: PickerList): PickerList {
+  return { ...l, rows: l.rows ?? [], unchecked: l.unchecked ?? [] };
+}
+
+/** A plan with its lists always present (fill, swap and stay may come as null). */
+export function normalizePlan(p: PickPlan): PickPlan {
+  return { ...p, fill: p.fill ?? [], swap: p.swap ?? [], stay: p.stay ?? [] };
+}
+
+/** A pick's outcome with its results always present. */
+export function normalizeSummary(s: PickSummary | null | undefined): PickSummary | null {
+  return s ? { ...s, results: s.results ?? [] } : null;
+}
+
 export const pickerApi = {
-  list: (kind: PickerKind, id: number, tokens: string[]) => req<PickerList>(base(kind, id), post({ tokens })),
-  check: (kind: PickerKind, id: number, token: string) => req<PickerList>(`${base(kind, id)}/check`, post({ token })),
-  plan: (kind: PickerKind, id: number, token: string) => req<PickPlan>(`${base(kind, id)}/plan`, post({ token })),
+  list: (kind: PickerKind, id: number, tokens: string[]) => req<PickerList>(base(kind, id), post({ tokens })).then(normalizeList),
+  check: (kind: PickerKind, id: number, token: string) => req<PickerList>(`${base(kind, id)}/check`, post({ token })).then(normalizeList),
+  plan: (kind: PickerKind, id: number, token: string) => req<PickPlan>(`${base(kind, id)}/plan`, post({ token })).then(normalizePlan),
   /** Runs as a job whose result is a PickSummary. */
   pick: (kind: PickerKind, id: number, token: string, rows: PickRowRef[]) =>
     req<{ job_id?: number; existing?: boolean }>(`${base(kind, id)}/pick`, post({ token, rows })),

@@ -2,6 +2,7 @@ package automation
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -113,6 +114,35 @@ type PickerList struct {
 	KeepLocal bool              `json:"keep_local,omitempty"`
 	BinOff    bool              `json:"bin_off,omitempty"`
 	Anime     bool              `json:"anime,omitempty"`
+}
+
+// MarshalJSON sends the lists as [] rather than null: a listing with nothing cached has
+// no rows, and the picker counts them.
+func (l PickerList) MarshalJSON() ([]byte, error) {
+	type plain PickerList
+	if l.Rows == nil {
+		l.Rows = []PickerRow{}
+	}
+	if l.Unchecked == nil {
+		l.Unchecked = []PickerUnchecked{}
+	}
+	return json.Marshal(plain(l))
+}
+
+// MarshalJSON sends the plan's lists as [] rather than null (a plan that fills nothing,
+// swaps nothing or leaves nothing alone).
+func (p PickPlan) MarshalJSON() ([]byte, error) {
+	type plain PickPlan
+	if p.Fill == nil {
+		p.Fill = []PickFill{}
+	}
+	if p.Swap == nil {
+		p.Swap = []PickSwap{}
+	}
+	if p.Stay == nil {
+		p.Stay = []PickStay{}
+	}
+	return json.Marshal(plain(p))
 }
 
 // PickerUnchecked is a release whose hash wasn't read.
