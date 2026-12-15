@@ -67,10 +67,10 @@ export function LibraryView({ connected, server }: { connected: boolean; server?
     <div className="flex flex-col gap-4">
       {!connected && <ImportedNotice />}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <FilterGroup label="Window">{WINDOWS.map((w) => <Chip key={w} active={winParam === w} onClick={() => setWin(w)}>{WINDOW_LABEL[w]}</Chip>)}</FilterGroup>
+        <FilterGroup label="Window">{WINDOWS.map((w) => <Chip key={w} active={winParam === w} onClick={() => setWin(w)} ariaLabel={`Show last ${WINDOW_LABEL[w]}`}>{WINDOW_LABEL[w]}</Chip>)}</FilterGroup>
         <FilterGroup label="Rank by">
-          <Chip active={!hours} onClick={() => setMetric("plays")}>Plays</Chip>
-          <Chip active={hours} onClick={() => setMetric("duration")}>Hours</Chip>
+          <Chip active={!hours} onClick={() => setMetric("plays")} ariaLabel="Rank by plays">Plays</Chip>
+          <Chip active={hours} onClick={() => setMetric("duration")} ariaLabel="Rank by duration">Hours</Chip>
         </FilterGroup>
       </div>
 

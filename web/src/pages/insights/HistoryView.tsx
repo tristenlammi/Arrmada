@@ -118,9 +118,9 @@ export function HistoryView({ connected, server, userLink }: { connected: boolea
     <div className="flex flex-col gap-3">
       {!connected && (total > 0 || !unfiltered) && <ImportedNotice />}
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <FilterGroup label="Type">{TYPE_FILTERS.map((f) => <Chip key={f.key} active={type === f.key} onClick={() => setType(f.key)}>{f.label}</Chip>)}</FilterGroup>
-        <FilterGroup label="Stream">{DEC_FILTERS.map((f) => <Chip key={f.key} active={decision === f.key} onClick={() => setDecision(f.key)}>{f.label}</Chip>)}</FilterGroup>
-        <FilterGroup label="When">{RANGES.map((r) => <Chip key={r} active={range === r} onClick={() => setRange(r)}>{RANGE_LABEL[r]}</Chip>)}</FilterGroup>
+        <FilterGroup label="Type">{TYPE_FILTERS.map((f) => <Chip key={f.key} active={type === f.key} onClick={() => setType(f.key)} ariaLabel={`Filter by ${f.label}`}>{f.label}</Chip>)}</FilterGroup>
+        <FilterGroup label="Stream">{DEC_FILTERS.map((f) => <Chip key={f.key} active={decision === f.key} onClick={() => setDecision(f.key)} ariaLabel={`Filter by ${f.label}`}>{f.label}</Chip>)}</FilterGroup>
+        <FilterGroup label="When">{RANGES.map((r) => <Chip key={r} active={range === r} onClick={() => setRange(r)} ariaLabel={`Filter by ${RANGE_LABEL[r]}`}>{RANGE_LABEL[r]}</Chip>)}</FilterGroup>
       </div>
       <div className="flex flex-wrap items-end gap-3">
         <Field label="Person" className="min-w-[160px]">

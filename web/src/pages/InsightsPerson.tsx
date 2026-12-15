@@ -75,7 +75,7 @@ function Profile({ p, win, setWin }: { p: PersonProfile; win: Win; setWin: (w: W
             </div>
           </div>
         </div>
-        <div className="flex flex-wrap gap-1">{WINDOWS.map((w) => <Chip key={w} active={win === w} onClick={() => setWin(w)}>{WINDOW_LABEL[w]}</Chip>)}</div>
+        <div className="flex flex-wrap gap-1">{WINDOWS.map((w) => <Chip key={w} active={win === w} onClick={() => setWin(w)} ariaLabel={`Show last ${WINDOW_LABEL[w]}`}>{WINDOW_LABEL[w]}</Chip>)}</div>
       </div>
 
       <div className="grid gap-3" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(min(170px, 100%), 1fr))" }}>

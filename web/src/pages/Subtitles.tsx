@@ -482,11 +482,11 @@ function Library({ flash, onQueued }: { flash: (m: string) => void; onQueued: ()
               className="mr-1 w-full rounded-lg px-3 py-1.5 text-base sm:w-[240px]"
               style={{ background: "var(--panel-2)", border: "1px solid var(--line)", color: "var(--ink)" }}
             />
-            <Pill active={filters.has("missing")} disabled={!counts.missing} onClick={() => toggleF("missing")}>Missing <span className="opacity-60">{counts.missing}</span></Pill>
-            <Pill active={filters.has("pgs")} disabled={!counts.pgs} onClick={() => toggleF("pgs")}>PGS/VobSub <span className="opacity-60">{counts.pgs}</span></Pill>
-            <Pill active={filters.has("text")} disabled={!counts.text} onClick={() => toggleF("text")}>Embedded text <span className="opacity-60">{counts.text}</span></Pill>
-            <Pill active={filters.has("external")} disabled={!counts.external} onClick={() => toggleF("external")}>Has external <span className="opacity-60">{counts.external}</span></Pill>
-            <Pill active={filters.has("orphaned")} disabled={!counts.orphaned} onClick={() => toggleF("orphaned")}>Orphaned <span className="opacity-60">{counts.orphaned}</span></Pill>
+            <Pill active={filters.has("missing")} disabled={!counts.missing} onClick={() => toggleF("missing")} ariaLabel="Filter missing subtitles">Missing <span className="opacity-60">{counts.missing}</span></Pill>
+            <Pill active={filters.has("pgs")} disabled={!counts.pgs} onClick={() => toggleF("pgs")} ariaLabel="Filter PGS/VobSub subtitles">PGS/VobSub <span className="opacity-60">{counts.pgs}</span></Pill>
+            <Pill active={filters.has("text")} disabled={!counts.text} onClick={() => toggleF("text")} ariaLabel="Filter embedded text subtitles">Embedded text <span className="opacity-60">{counts.text}</span></Pill>
+            <Pill active={filters.has("external")} disabled={!counts.external} onClick={() => toggleF("external")} ariaLabel="Filter external subtitles">Has external <span className="opacity-60">{counts.external}</span></Pill>
+            <Pill active={filters.has("orphaned")} disabled={!counts.orphaned} onClick={() => toggleF("orphaned")} ariaLabel="Filter orphaned subtitles">Orphaned <span className="opacity-60">{counts.orphaned}</span></Pill>
             {filtering && <button onClick={() => { setFilters(new Set()); setQuery(""); }} className="ml-1 text-xs text-ink-faint underline hover:text-[var(--ink)]">clear</button>}
             {filters.has("orphaned") && view.some((f) => orphanCount(f) > 0) && (
               <span className="ml-auto flex items-center gap-1.5">
@@ -603,7 +603,7 @@ function TVLibrary({ flash, onQueued }: { flash: (m: string) => void; onQueued: 
           className="w-[240px] rounded-lg px-3 py-1.5 text-base"
           style={{ background: "var(--panel-2)", border: "1px solid var(--line)", color: "var(--ink)" }}
         />
-        <Pill active={onlyGaps} onClick={() => setOnlyGaps((v) => !v)}>
+        <Pill active={onlyGaps} onClick={() => setOnlyGaps((v) => !v)} ariaLabel="Show only shows needing subtitles">
           Needs subtitles <span className="opacity-60">{totals.shows}</span>
         </Pill>
         <span className="text-xs text-ink-faint">
@@ -876,9 +876,9 @@ function LogsConsole() {
   );
 }
 
-function Pill({ active, disabled, onClick, children }: { active: boolean; disabled?: boolean; onClick: () => void; children: ReactNode }) {
+function Pill({ active, disabled, onClick, children, ariaLabel }: { active: boolean; disabled?: boolean; onClick: () => void; children: ReactNode; ariaLabel?: string }) {
   return (
-    <button type="button" disabled={disabled} onClick={onClick}
+    <button type="button" disabled={disabled} aria-pressed={active} aria-label={ariaLabel} onClick={onClick}
       className="rounded-full px-2.5 py-1 text-xs font-semibold transition-colors disabled:opacity-40 disabled:cursor-default"
       style={{ border: `1px solid ${active ? "var(--accent)" : "var(--line)"}`, background: active ? "var(--accent-soft, rgba(198,93,59,.12))" : "transparent", color: active ? "var(--accent-text)" : "var(--ink-dim)" }}>
       {children}
