@@ -28,6 +28,7 @@ export default function TorBoxSection({ kind, id, releases, onPicked }: { kind: 
   const [summary, setSummary] = useState<PickSummary | null>(null);
   const [jobError, setJobError] = useState<string | null>(null);
   const [notCached, setNotCached] = useState(0);
+  const [round, setRound] = useState(0); // a finished pick changes what every row would do
   const tokens = releases.filter((r) => r.token && r.transport !== "usenet").map((r) => r.token as string);
   const key = tokens.join(",");
 
@@ -44,7 +45,7 @@ export default function TorBoxSection({ kind, id, releases, onPicked }: { kind: 
       .catch((e: Error) => { if (live) setError(e.message); });
     return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [kind, id, key]);
+  }, [kind, id, key, round]);
 
   const job = useJob(jobId, {
     giveUpMs: PICK_GIVE_UP_MS,
@@ -52,6 +53,7 @@ export default function TorBoxSection({ kind, id, releases, onPicked }: { kind: 
       setJobId(null);
       if (jobFailed(j)) setJobError(jobToast(j));
       else setSummary(normalizeSummary(j.result as PickSummary));
+      setRound((n) => n + 1);
       onPicked?.();
     },
   });
@@ -154,7 +156,7 @@ function PickerRowView({ row, readOnly, disabled, onPick }: { row: PickerRow; re
           {row.warnings?.map((w) => <div key={w} className="mt-0.5 text-xs" style={{ color: AMBER }}>{w}</div>)}
           {!row.usable && row.why && <div className="mt-0.5 text-xs text-ink-dim">{row.why}</div>}
         </div>
-        <Button size="sm" onClick={onPick} disabled={disabled || readOnly || !row.usable} title={readOnly ? "TorBox is paused" : undefined}>Use this…</Button>
+        {row.usable && <Button size="sm" onClick={onPick} disabled={disabled || readOnly} title={readOnly ? "TorBox is paused" : undefined}>Use this…</Button>}
       </div>
     </div>
   );
@@ -190,6 +192,7 @@ function PickDialog({ kind, id, row, onClose, onStarted }: { kind: PickerKind; i
   };
 
   const swaps = plan?.swap ?? [];
+  const switches = plan?.switch ?? [];
   const canGo = !!plan && plan.usable && !plan.read_only && !busy;
   return (
     <Modal onClose={onClose} labelledBy={titleId} size="lg" dismissible={!busy} initialFocus={cancelRef}>
@@ -217,6 +220,23 @@ function PickDialog({ kind, id, row, onClose, onStarted }: { kind: PickerKind; i
                     {s.compare === "lower" && s.why && <div className="text-xs" style={{ color: AMBER }}>Lower quality: {s.why}</div>}
                     {s.edition && <div className="text-xs" style={{ color: AMBER }}>A different cut: {s.edition}</div>}
                     {s.lost_langs?.length ? <div className="text-xs" style={{ color: AMBER }}>May lose {s.lost_langs.map((l) => l.toUpperCase()).join(", ")} audio (going by the release name)</div> : null}
+                  </li>
+                ))}
+              </Group>
+            )}
+            {switches.length > 0 && (
+              <Group title="Switched: plays from this release instead of the TorBox copy it uses now" testid="torbox-plan-switch">
+                {switches.map((s) => (
+                  <li key={s.label} className="rounded-md p-1.5" style={{ border: `1px solid ${s.compare === "lower" || s.edition ? AMBER : "var(--line)"}` }}>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono text-xs font-bold">{s.label}</span>
+                      <StatusChip tone={compareTone(s.compare)} size="xs">{COMPARE_LABEL[s.compare]}</StatusChip>
+                    </div>
+                    <div className="mt-0.5 break-all font-mono text-xs text-ink-dim">
+                      {s.from} → {s.file ? `${s.file.split("/").pop()} (${debridSize(s.file_size ?? 0)})` : "matched once it's added"}
+                    </div>
+                    {s.compare === "lower" && s.why && <div className="text-xs" style={{ color: AMBER }}>Lower quality: {s.why}</div>}
+                    {s.edition && <div className="text-xs" style={{ color: AMBER }}>A different cut: {s.edition}</div>}
                   </li>
                 ))}
               </Group>
@@ -282,7 +302,7 @@ function PickResults({ summary, onClose }: { summary: PickSummary; onClose: () =
           <li key={i} className="flex flex-wrap items-center gap-2">
             <span className="font-mono text-xs">{r.label}</span>
             {r.done
-              ? <span style={{ color: "var(--good-text)" }}>{r.action === "linked" ? "Linked from TorBox" : `Replaced${r.bytes ? ` · ${debridSize(r.bytes)} freed` : ""}`}{r.note ? `. ${r.note}` : ""}</span>
+              ? <span style={{ color: "var(--good-text)" }}>{r.action === "linked" ? "Linked from TorBox" : r.action === "switched" ? "Switched to this release" : `Replaced${r.bytes ? ` · ${debridSize(r.bytes)} freed` : ""}`}{r.note ? `. ${r.note}` : ""}</span>
               : <span className="text-ink-dim">Stayed as it was: {r.reason}</span>}
             {r.warnings?.map((w) => <span key={w} className="text-xs" style={{ color: AMBER }}>{w}</span>)}
           </li>

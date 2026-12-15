@@ -28,6 +28,8 @@ export interface PickerRow {
   coverage?: PickerCoverage;
   fill: number;
   replace: number;
+  /** Files served from another TorBox release that this one would take over. */
+  switch?: number;
   stays: number;
   compare?: PickerCompare;
   warnings?: string[];
@@ -72,6 +74,19 @@ export interface PickSwap {
   edition?: string;
 }
 
+/** A film or episode served from another TorBox release, which this one takes over. */
+export interface PickSwitch {
+  label: string;
+  rows: PickRowRef[];
+  /** The release it plays from now. */
+  from: string;
+  file?: string;
+  file_size?: number;
+  compare: "better" | "same" | "lower" | "unknown";
+  why?: string;
+  edition?: string;
+}
+
 export interface PickPlan {
   release: string;
   quality: string;
@@ -80,6 +95,7 @@ export interface PickPlan {
   pack_label: string;
   coverage?: PickerCoverage;
   fill: PickFill[];
+  switch?: PickSwitch[];
   swap: PickSwap[];
   stay: { label: string; reason: string }[];
   freed_bytes: number;
@@ -96,7 +112,7 @@ export interface PickPlan {
 
 export interface PickResult {
   label: string;
-  action: "linked" | "replaced";
+  action: "linked" | "switched" | "replaced";
   done: boolean;
   reason?: string;
   bytes?: number;
@@ -108,6 +124,7 @@ export interface PickSummary {
   release: string;
   results: PickResult[];
   linked: number;
+  switched?: number;
   replaced: number;
   stayed: number;
   freed_bytes: number;
@@ -121,9 +138,9 @@ export function normalizeList(l: PickerList): PickerList {
   return { ...l, rows: l.rows ?? [], unchecked: l.unchecked ?? [] };
 }
 
-/** A plan with its lists always present (fill, swap and stay may come as null). */
+/** A plan with its lists always present (they may come as null, or not at all). */
 export function normalizePlan(p: PickPlan): PickPlan {
-  return { ...p, fill: p.fill ?? [], swap: p.swap ?? [], stay: p.stay ?? [] };
+  return { ...p, fill: p.fill ?? [], swap: p.swap ?? [], switch: p.switch ?? [], stay: p.stay ?? [] };
 }
 
 /** A pick's outcome with its results always present. */
@@ -148,15 +165,16 @@ export const COMPARE_LABEL: Record<PickerCompare, string> = {
   unknown: "Quality not comparable",
 };
 
-/** Every row the dialog shows going: the fills and the swaps. */
+/** Every row the dialog shows going: the fills, the switches and the swaps. */
 export function planRows(p: PickPlan): PickRowRef[] {
-  return [...p.fill.flatMap((f) => f.rows), ...p.swap.flatMap((s) => s.rows)];
+  return [...p.fill.flatMap((f) => f.rows), ...(p.switch ?? []).flatMap((s) => s.rows), ...p.swap.flatMap((s) => s.rows)];
 }
 
 /** "Fills 2 missing · replaces 21 local files (frees 48 GB) · 2 stay as they are". */
 export function planLine(p: PickPlan): string {
   const parts: string[] = [];
   if (p.fill.length) parts.push(`fills ${p.fill.length} missing`);
+  if (p.switch?.length) parts.push(`switches ${p.switch.length} to this TorBox release`);
   if (p.swap.length) parts.push(`replaces ${p.swap.length} local file${p.swap.length === 1 ? "" : "s"} (frees ${debridSize(p.freed_bytes)})`);
   if (p.stay.length) parts.push(`${p.stay.length} stay${p.stay.length === 1 ? "s" : ""} as ${p.stay.length === 1 ? "it is" : "they are"}`);
   const s = parts.join(" · ");
@@ -167,6 +185,7 @@ export function planLine(p: PickPlan): string {
 export function pickSummaryLine(s: PickSummary): string {
   const parts: string[] = [];
   if (s.linked) parts.push(`${s.linked} linked from TorBox`);
+  if (s.switched) parts.push(`${s.switched} switched to this release`);
   if (s.replaced) parts.push(`${s.replaced} replaced (${debridSize(s.freed_bytes)} freed)`);
   if (s.stayed) parts.push(`${s.stayed} stayed as ${s.stayed === 1 ? "it was" : "they were"}`);
   return parts.length ? parts.join(", ") + "." : "Nothing was taken from TorBox.";
@@ -176,6 +195,7 @@ export function pickSummaryLine(s: PickSummary): string {
 export function rowCounts(r: PickerRow): string {
   const parts: string[] = [];
   if (r.fill) parts.push(`fills ${r.fill}`);
+  if (r.switch) parts.push(`switches ${r.switch}`);
   if (r.replace) parts.push(`replaces ${r.replace}`);
   if (r.stays) parts.push(`${r.stays} stay${r.stays === 1 ? "s" : ""}`);
   return parts.join(" · ");

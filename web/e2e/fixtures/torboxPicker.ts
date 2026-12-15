@@ -56,7 +56,7 @@ export const packPlan: PickPlan = {
       file: `${PACK}/Harbour.Lights.S01E02.1080p.WEB-DL.x264-GRP.mkv`, file_size: 2 * GB, compare: "lower", why: "its resolution is lower than the local file's",
       edition: "the standard cut on TorBox, the Extended cut here" },
   ],
-  stay: [{ label: "S01E05", reason: "already served from TorBox" }],
+  stay: [{ label: "S01E05", reason: "already playing from this release" }],
   freed_bytes: 6 * GB,
   keep_local: true,
   notes: ["This title is set to Keep local. Picking a TorBox release is your choice, so it still works; Keep local stays set for new downloads."],

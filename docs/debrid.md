@@ -69,7 +69,12 @@ mkdir -p /mnt/debrid/torbox /mnt/debrid/arrmada /mnt/user/appdata/rclone-cache
 mount --make-shared /mnt/debrid 2>/dev/null || { mount --bind /mnt/debrid /mnt/debrid && mount --make-shared /mnt/debrid; }
 
 for remote in torbox arrmada; do
-  rclone mount "$remote:" "/mnt/debrid/$remote" \
+  dir="/mnt/debrid/$remote"
+  if mountpoint -q "$dir"; then
+    if timeout 10 ls "$dir" >/dev/null 2>&1; then echo "$remote is already mounted"; continue; fi
+    fusermount -uz "$dir"; sleep 1   # mounted but dead: clear it first
+  fi
+  rclone mount "$remote:" "$dir" \
     --read-only --allow-other \
     --dir-cache-time 30s \
     --vfs-cache-mode full --vfs-cache-max-size 50G --vfs-cache-max-age 24h \
@@ -81,6 +86,10 @@ for remote in torbox arrmada; do
     --daemon
 done
 ```
+
+It's safe to run again at any time: a mount that works is left alone, and a dead one is
+cleared and mounted again. Start it with **Run In Background**, not Run Script: closing Run
+Script's window can end the mounts with it.
 
 And one named **debrid-unmount**, set to run **At Stopping of Array**:
 
@@ -283,6 +292,10 @@ release** of the film or season that TorBox has cached and your quality profile 
 
 ## Troubleshooting
 
+- Titles from TorBox are missing in Plex or Jellyfin, and `ls /mnt/debrid/torbox` is empty on
+  the host: the mounts aren't running. Run debrid-mount (with **Run In Background**), check
+  `ls` again, restart your media server's container and Arrmada's so they see the mounts,
+  then scan the library.
 - `ls /mnt/debrid/arrmada` says "Transport endpoint is not connected": the mount died.
   Run debrid-unmount, then debrid-mount.
 - `./update.sh`, or stopping Arrmada, hangs or fails with "did not receive an exit event"
@@ -378,7 +391,7 @@ it's Off, or for anyone but an admin, there's no section and nothing asks TorBox
 The section lists the releases of that very search that TorBox has cached right now (one
 cache check for all of them). For a season: season packs, and complete-series or
 multi-season packs that hold the season. For the whole show: complete-series and
-multi-season packs. A release whose hash Arrmada didn't read (its indexer gives only a
+multi-season packs, and each single season's pack (picked as that season). A release whose hash Arrmada didn't read (its indexer gives only a
 .torrent link, and the search's three .torrent fetches went on others) is listed under
 "couldn't be checked"; **Check** fetches that one's .torrent and asks TorBox. Each row
 says:
@@ -389,7 +402,8 @@ says:
   327/327". When TorBox lists no files: "coverage unknown" (each file is matched once it's
   added; anything it doesn't hold stays as it is);
 - how many episodes (or the film) with no file it would fill, how many local files it would
-  replace, and how it compares with them under your quality profile: better, as good,
+  replace, how many already served from another TorBox release it would switch, and how it
+  compares with them under your quality profile: better, as good,
   lower, or lower than some;
 - warnings, in amber: lower quality, audio languages your file has that the release's name
   doesn't, a different cut (Extended, Director's Cut…). These are only warnings: you
@@ -397,7 +411,8 @@ says:
 
 **Use this…** opens a confirmation that lists exactly what happens: each local file and the
 TorBox file it maps to, with sizes, the comparison and anything lost; the films or
-episodes with no file it links; what stays as it is and why (already served from TorBox,
+episodes with no file it links; those it switches from another TorBox release; what stays as
+it is and why (already playing from this release,
 the pack has no file for it, a double episode the pack splits…); and the space freed. It
 says when the title is set to **Keep local** (picking still works: it's your choice, and
 Keep local stays set for new downloads). **Take from TorBox** runs it as a job, file by
@@ -405,6 +420,12 @@ file, and the section then lists what happened to each file:
 
 - **Films and episodes with no file** are linked from TorBox exactly like a new download
   TorBox had cached, and say **From TorBox** in History.
+- **Files already served from another TorBox release** are switched to this one: the link in
+  your library points at the new release instead. It can be a lower quality, if that's what you
+  pick, and you can switch back the same way. No local file is involved. One that can't be
+  linked stays on the release it had. A double episode only switches to a release that has it
+  as one file. A release Arrmada added that nothing plays from any more is removed from your
+  TorBox account.
 - **Local files** go through **Delete (Locally)** onto the release. Each one first needs:
   - the recycle bin on (the local file goes there, so it can be put back);
   - its episode matched by the season and episode the TorBox file's own name states;

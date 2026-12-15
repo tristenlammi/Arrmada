@@ -37,6 +37,9 @@ import (
 // Picking (PickFromTorBox), one job per title:
 //   - a film track or episode with no file is linked from TorBox the way a TorBox-first
 //     grab links it (importDebridMovie, importDebridSeason), marked From TorBox;
+//   - one already served from another TorBox release is switched to this one the way a
+//     TorBox-first upgrade replaces a link, without the profile's say (the admin chose);
+//     no local file is involved, and if it can't be linked it stays on the copy it had;
 //   - one with a local file goes through Delete (Locally) onto that release: the
 //     equivalent swap (debrid.Offload with a Manual EquivalentSwap: the locks, the journal
 //     and its recovery, the local file to the recycle bin last), with the picker's gates:
@@ -152,6 +155,9 @@ func (p PickPlan) MarshalJSON() ([]byte, error) {
 	if p.Swap == nil {
 		p.Swap = []PickSwap{}
 	}
+	if p.Switch == nil {
+		p.Switch = []PickSwitch{}
+	}
 	if p.Stay == nil {
 		p.Stay = []PickStay{}
 	}
@@ -183,8 +189,9 @@ type PickerRow struct {
 	Coverage *PickerCoverage `json:"coverage,omitempty"`
 	Fill     int             `json:"fill"`    // films or episodes with no file it would fill
 	Replace  int             `json:"replace"` // local files it would replace
+	Switch   int             `json:"switch"`  // files served from another TorBox release it would take over
 	Stays    int             `json:"stays"`   // files in scope that stay as they are
-	// Compare is how its files compare with the local ones they'd replace: better, same,
+	// Compare is how its files compare with the ones they'd replace or take over from: better, same,
 	// lower, mixed (some lower), unknown; "" when it replaces nothing.
 	Compare  string   `json:"compare,omitempty"`
 	Warnings []string `json:"warnings,omitempty"`
@@ -203,6 +210,7 @@ type PickPlan struct {
 	Coverage  *PickerCoverage `json:"coverage,omitempty"`
 	Fill      []PickFill      `json:"fill"`
 	Swap      []PickSwap      `json:"swap"`
+	Switch    []PickSwitch    `json:"switch"`
 	Stay      []PickStay      `json:"stay"`
 	// FreedBytes is what the swaps free (the local files go to the recycle bin).
 	FreedBytes int64    `json:"freed_bytes"`
@@ -224,6 +232,21 @@ type PickFill struct {
 	Rows  []debrid.RowRef `json:"rows"`
 	File  string          `json:"file,omitempty"` // TorBox's file ("" until it's added)
 	Size  int64           `json:"size,omitempty"`
+
+	switched bool // already served from TorBox: a PickSwitch being carried out
+}
+
+// PickSwitch is a film track or episode file served from another TorBox release, which this
+// one takes over.
+type PickSwitch struct {
+	Label    string          `json:"label"`
+	Rows     []debrid.RowRef `json:"rows"`
+	From     string          `json:"from"`           // the release (or file name) it plays from now
+	File     string          `json:"file,omitempty"` // TorBox's file ("" until it's added)
+	FileSize int64           `json:"file_size,omitempty"`
+	Compare  string          `json:"compare"`
+	Why      string          `json:"why,omitempty"` // why it's lower
+	Edition  string          `json:"edition,omitempty"`
 }
 
 // PickSwap is a local file the release replaces.
@@ -468,7 +491,7 @@ func (c *Coordinator) PickerList(ctx context.Context, rels []PickerRelease, fetc
 		}
 		shown[cd.hash] = true
 		size := max(int64(cd.rel.Ref.SizeGB*(1<<30)), got.Size)
-		plan := c.pickPlanFor(ctx, cd.pt, cd.rel.Ref.Title, size, filesOrNil(got), audio, limit)
+		plan := c.pickPlanFor(ctx, cd.pt, cd.rel.Ref.Title, cd.hash, size, filesOrNil(got), audio, limit)
 		plan.ReadOnly = out.ReadOnly
 		out.Rows = append(out.Rows, plan.row(cd.rel.Token))
 	}
@@ -510,7 +533,7 @@ func (c *Coordinator) pickBinOff(pt pickTitle) bool {
 // row sums a plan up for the listing.
 func (p PickPlan) row(token string) PickerRow {
 	r := PickerRow{Token: token, Title: p.Release, Quality: p.Quality, SizeBytes: p.SizeBytes, Pack: p.Pack, PackLabel: p.PackLabel,
-		Coverage: p.Coverage, Fill: len(p.Fill), Replace: len(p.Swap), Stays: len(p.Stay), Usable: p.Usable, Why: p.Why}
+		Coverage: p.Coverage, Fill: len(p.Fill), Replace: len(p.Swap), Switch: len(p.Switch), Stays: len(p.Stay), Usable: p.Usable, Why: p.Why}
 	counts := map[string]int{}
 	warn := map[string]bool{}
 	add := func(w string) {
@@ -528,9 +551,15 @@ func (p PickPlan) row(token string) PickerRow {
 			add("May lose " + langList(s.LostLangs) + " audio (going by the release name)")
 		}
 	}
-	switch {
-	case len(p.Swap) == 0:
-	case counts[quality.SwapLower] == len(p.Swap):
+	for _, s := range p.Switch {
+		counts[s.Compare]++
+		if s.Edition != "" {
+			add("A different cut: " + s.Edition)
+		}
+	}
+	switch n := len(p.Swap) + len(p.Switch); {
+	case n == 0:
+	case counts[quality.SwapLower] == n:
 		r.Compare = quality.SwapLower
 	case counts[quality.SwapLower] > 0:
 		r.Compare = "mixed"
@@ -635,9 +664,10 @@ func regularAt(p string) (int64, bool) {
 
 // pickPlanFor is what picking release title would do for the title: files is TorBox's file
 // list (nil: it listed none; the mapping is then made once it's added). limit is the
-// plan's per-download limit (0 unknown).
-func (c *Coordinator) pickPlanFor(ctx context.Context, pt pickTitle, title string, size int64, files []debrid.File, audio map[string][]string, limit int64) PickPlan {
-	p := PickPlan{Release: title, SizeBytes: size, Fill: []PickFill{}, Swap: []PickSwap{}, Stay: []PickStay{},
+// plan's per-download limit (0 unknown). hash is the release's: a file already served from
+// that very torrent stays.
+func (c *Coordinator) pickPlanFor(ctx context.Context, pt pickTitle, title, hash string, size int64, files []debrid.File, audio map[string][]string, limit int64) PickPlan {
+	p := PickPlan{Release: title, SizeBytes: size, Fill: []PickFill{}, Swap: []PickSwap{}, Switch: []PickSwitch{}, Stay: []PickStay{},
 		Tolerance: int(debrid.ManualRuntimeTolerance.Seconds())}
 	p.Quality, _ = releaseQuality(title)
 	p.Pack, p.PackLabel = pt.packShape(title)
@@ -648,9 +678,9 @@ func (c *Coordinator) pickPlanFor(ctx context.Context, pt pickTitle, title strin
 		p.Notes = append(p.Notes, "This title is set to Keep local. Picking a TorBox release is your choice, so it still works; Keep local stays set for new downloads.")
 	}
 	if pt.movie != nil {
-		c.pickPlanMovie(ctx, pt, &p, title, files, audio)
+		c.pickPlanMovie(ctx, pt, &p, title, hash, files, audio)
 	} else {
-		c.pickPlanShow(ctx, pt, &p, title, files, audio)
+		c.pickPlanShow(ctx, pt, &p, title, hash, files, audio)
 	}
 	binRefused := false
 	if p.BinOff && len(p.Swap) > 0 {
@@ -667,9 +697,11 @@ func (c *Coordinator) pickPlanFor(ctx context.Context, pt pickTitle, title strin
 	case p.Why != "":
 	case p.OverLimit:
 		p.Why = ErrPickerOver.Error()
-	case len(p.Fill)+len(p.Swap) == 0 && binRefused:
+	case len(p.Fill)+len(p.Swap)+len(p.Switch) == 0 && binRefused:
 		p.Why = pickBinOffReason
-	case len(p.Fill)+len(p.Swap) == 0:
+	case len(p.Fill)+len(p.Swap)+len(p.Switch) == 0 && allOnThisRelease(p.Stay):
+		p.Why = pickSameRelease
+	case len(p.Fill)+len(p.Swap)+len(p.Switch) == 0:
 		p.Why = ErrPickerNothing.Error()
 	}
 	p.Usable = p.Why == ""
@@ -679,7 +711,35 @@ func (c *Coordinator) pickPlanFor(ctx context.Context, pt pickTitle, title strin
 	return p
 }
 
-func (c *Coordinator) pickPlanMovie(ctx context.Context, pt pickTitle, p *PickPlan, title string, files []debrid.File, audio map[string][]string) {
+// pickSameRelease is why a file served from the very release picked stays.
+const pickSameRelease = "already playing from this release"
+
+func allOnThisRelease(stay []PickStay) bool {
+	for _, s := range stay {
+		if s.Reason != pickSameRelease {
+			return false
+		}
+	}
+	return len(stay) > 0
+}
+
+// rowsOnRelease reports whether every row is served from the torrent with that info hash.
+func (c *Coordinator) rowsOnRelease(ctx context.Context, rows []debrid.RowRef, hash string) bool {
+	for _, r := range rows {
+		table := map[debrid.RowKind]string{debrid.RowMovie: "movies", debrid.RowVersion: "movie_versions", debrid.RowEpisode: "episodes"}[r.Kind]
+		if table == "" {
+			return false
+		}
+		var got string
+		if err := c.db.QueryRowContext(ctx, `SELECT i.info_hash FROM `+table+` t JOIN debrid_files f ON f.id = t.debrid_file_id
+			JOIN debrid_items i ON i.id = f.item_id WHERE t.id = ? AND t.source = 'debrid'`, r.ID).Scan(&got); err != nil || !strings.EqualFold(got, hash) {
+			return false
+		}
+	}
+	return len(rows) > 0 && hash != ""
+}
+
+func (c *Coordinator) pickPlanMovie(ctx context.Context, pt pickTitle, p *PickPlan, title, hash string, files []debrid.File, audio map[string][]string) {
 	m, v := *pt.movie, pt.version
 	kind, rid := movieRow(m, v)
 	label := v.Label
@@ -702,7 +762,17 @@ func (c *Coordinator) pickPlanMovie(ctx context.Context, pt pickTitle, p *PickPl
 	case !v.HasFile || v.FilePath == "":
 		p.Fill = append(p.Fill, PickFill{Label: label, Rows: rows, File: f.Name, Size: f.Size})
 	case debridpath.IsLink(v.FilePath):
-		p.Stay = append(p.Stay, PickStay{Label: label, Reason: "already served from TorBox"})
+		if c.rowsOnRelease(ctx, rows, hash) {
+			p.Stay = append(p.Stay, PickStay{Label: label, Reason: pickSameRelease})
+			return
+		}
+		cur := c.currentMovieFile(ctx, m, v)
+		sw := PickSwitch{Label: label, Rows: rows, From: servedFrom(cur.Release, v.FilePath), File: f.Name, FileSize: f.Size}
+		sw.Compare, sw.Why = c.quality.SwapCompare(ctx, pt.profile, title, gbOf(f.Size), m.Runtime, cur)
+		if le, re := localEdition(cur.Release, v.FilePath), releaseEdition(title, f.Name); le != re {
+			sw.Edition = editionWords(le, re)
+		}
+		p.Switch = append(p.Switch, sw)
 	default:
 		size, ok := regularAt(v.FilePath)
 		if !ok {
@@ -724,6 +794,14 @@ func (c *Coordinator) pickPlanMovie(ctx context.Context, pt pickTitle, p *PickPl
 	}
 }
 
+// servedFrom names what a file served from TorBox plays from now: its release, else its name.
+func servedFrom(release, path string) string {
+	if r := strings.TrimSpace(release); r != "" {
+		return r
+	}
+	return filepath.Base(path)
+}
+
 func epLabel(refs []series.EpisodeRef) string {
 	if len(refs) == 0 {
 		return ""
@@ -735,7 +813,7 @@ func epLabel(refs []series.EpisodeRef) string {
 	return l
 }
 
-func (c *Coordinator) pickPlanShow(ctx context.Context, pt pickTitle, p *PickPlan, title string, files []debrid.File, audio map[string][]string) {
+func (c *Coordinator) pickPlanShow(ctx context.Context, pt pickTitle, p *PickPlan, title, hash string, files []debrid.File, audio map[string][]string) {
 	s := *pt.show
 	pr := parser.Parse(title)
 	seasons := pt.scopeSeasons(pr)
@@ -779,8 +857,8 @@ func (c *Coordinator) pickPlanShow(ctx context.Context, pt pickTitle, p *PickPla
 		p.Coverage = &PickerCoverage{Covered: covered, Total: total, Label: label}
 	}
 	p.Anime = s.IsAnime()
-	// Every local file with every episode recorded at it, show-wide (a double episode goes
-	// whole or not at all).
+	// Every file, local or served, with every episode recorded at it, show-wide (a double
+	// episode goes whole or not at all).
 	type unit struct {
 		path string
 		refs []series.EpisodeRef
@@ -808,10 +886,6 @@ func (c *Coordinator) pickPlanShow(ctx context.Context, pt pickTitle, p *PickPla
 				}
 				f := mapped[k]
 				p.Fill = append(p.Fill, PickFill{Label: label, Rows: []debrid.RowRef{{Kind: debrid.RowEpisode, ID: e.ID}}, File: f.Name, Size: f.Size})
-			case debridpath.IsLink(e.FilePath):
-				if inScope[e.SeasonNumber] && (files == nil || isMapped) {
-					p.Stay = append(p.Stay, PickStay{Label: label, Reason: "already served from TorBox"})
-				}
 			default:
 				u := units[e.FilePath]
 				if u == nil {
@@ -832,8 +906,13 @@ func (c *Coordinator) pickPlanShow(ctx context.Context, pt pickTitle, p *PickPla
 			continue
 		}
 		label := epLabel(u.refs)
+		served := debridpath.IsLink(path)
+		if served && c.rowsOnRelease(ctx, u.rows, hash) {
+			p.Stay = append(p.Stay, PickStay{Label: label, Reason: pickSameRelease})
+			continue
+		}
 		size, ok := regularAt(path)
-		if !ok {
+		if !ok && !served {
 			if files == nil || anyMapped(mapped, u.refs) {
 				p.Stay = append(p.Stay, PickStay{Label: label, Reason: "the local file isn't at its recorded path"})
 			}
@@ -854,6 +933,15 @@ func (c *Coordinator) pickPlanShow(ctx context.Context, pt pickTitle, p *PickPla
 		src := title
 		if f.Name != "" {
 			src = episodeSource(f.Name, title)
+		}
+		if served {
+			sw := PickSwitch{Label: label, Rows: u.rows, From: servedFrom(cur.Release, path), File: f.Name, FileSize: f.Size}
+			sw.Compare, sw.Why = c.quality.SwapCompare(ctx, pt.profile, src, gbOf(f.Size), u.eps[0].Runtime, cur)
+			if le, re := localEdition(cur.Release, path), releaseEdition(title, f.Name); le != re {
+				sw.Edition = editionWords(le, re)
+			}
+			p.Switch = append(p.Switch, sw)
+			continue
 		}
 		sw := PickSwap{Label: label, Rows: u.rows, Local: filepath.Base(path), LocalSize: size, File: f.Name, FileSize: f.Size}
 		sw.Compare, sw.Why = c.quality.SwapCompare(ctx, pt.profile, src, gbOf(f.Size), u.eps[0].Runtime, cur)
@@ -937,7 +1025,7 @@ func (c *Coordinator) PickPlanFor(ctx context.Context, rel PickerRelease, audio 
 	if acct, err := c.debrid.AccountNow(ctx); err == nil {
 		limit = acct.MaxDownloadBytes
 	}
-	plan := c.pickPlanFor(ctx, pt, rel.Ref.Title, max(int64(rel.Ref.SizeGB*(1<<30)), cd.Size), filesOrNil(cd), audio, limit)
+	plan := c.pickPlanFor(ctx, pt, rel.Ref.Title, hash, max(int64(rel.Ref.SizeGB*(1<<30)), cd.Size), filesOrNil(cd), audio, limit)
 	plan.ReadOnly = !c.debrid.OffloadOn(ctx)
 	return plan, nil
 }
@@ -947,7 +1035,7 @@ func (c *Coordinator) PickPlanFor(ctx context.Context, rel PickerRelease, audio 
 // PickResult is one file's outcome.
 type PickResult struct {
 	Label    string   `json:"label"`
-	Action   string   `json:"action"` // linked (it had no file) | replaced (a local file)
+	Action   string   `json:"action"` // linked (it had no file) | switched (from another TorBox release) | replaced (a local file)
 	Done     bool     `json:"done"`
 	Reason   string   `json:"reason,omitempty"` // why it stayed as it was
 	Bytes    int64    `json:"bytes,omitempty"`  // freed
@@ -961,6 +1049,7 @@ type PickSummary struct {
 	Results    []PickResult `json:"results"`
 	Linked     int          `json:"linked"`
 	Replaced   int          `json:"replaced"`
+	Switched   int          `json:"switched"`
 	Stayed     int          `json:"stayed"`
 	FreedBytes int64        `json:"freed_bytes"`
 }
@@ -972,6 +1061,8 @@ func (s *PickSummary) add(r PickResult) {
 		s.Stayed++
 	case r.Action == "linked":
 		s.Linked++
+	case r.Action == "switched":
+		s.Switched++
 	default:
 		s.Replaced++
 		if r.Note == "" {
@@ -984,7 +1075,7 @@ func (s *PickSummary) add(r PickResult) {
 const PickedLine = "Deleted locally (now from TorBox, release %s, picked in Choose release)"
 
 // PickFromTorBox takes release rel from TorBox for the rows the admin confirmed in the
-// dialog (rows: the plan's fill and swap rows; anything else is left alone). Films and
+// dialog (rows: the plan's fill, switch and swap rows; anything else is left alone). Films and
 // episodes with no file are linked as a TorBox-first grab links them; local files go
 // through Delete (Locally) onto the release, file by file, each with the picker's gates
 // (see the top of this file). Admin only, only while On. One per title at a time (and
@@ -1031,7 +1122,7 @@ func (c *Coordinator) PickFromTorBox(ctx context.Context, rel PickerRelease, row
 		return sum, ErrPickerGone
 	}
 	size := max(int64(rel.Ref.SizeGB*(1<<30)), cd.Size)
-	plan := c.pickPlanFor(ctx, pt, rel.Ref.Title, size, filesOrNil(cd), nil, acct.MaxDownloadBytes)
+	plan := c.pickPlanFor(ctx, pt, rel.Ref.Title, hash, size, filesOrNil(cd), nil, acct.MaxDownloadBytes)
 	if !plan.Usable {
 		return sum, errors.New(plan.Why)
 	}
@@ -1058,6 +1149,12 @@ func (c *Coordinator) PickFromTorBox(ctx context.Context, rel PickerRelease, row
 			fills = append(fills, f)
 		}
 	}
+	// Switch: what plays from another TorBox release, linked the same way over its old link.
+	for _, s := range plan.Switch {
+		if all(s.Rows) {
+			fills = append(fills, PickFill{Label: s.Label, Rows: s.Rows, File: s.File, Size: s.FileSize, switched: true})
+		}
+	}
 	// 2. Swap: local files, each through Delete (Locally) onto the release.
 	var swaps []PickSwap
 	for _, s := range plan.Swap {
@@ -1082,13 +1179,13 @@ func (c *Coordinator) PickFromTorBox(ctx context.Context, rel PickerRelease, row
 	return sum, nil
 }
 
-// pickFill links the films and episodes with no file, the TorBox-first grab's way, and
-// reports each.
+// pickFill links the films and episodes with no file, and those switched from another
+// TorBox release, the TorBox-first grab's way, and reports each.
 func (c *Coordinator) pickFill(ctx context.Context, pt pickTitle, rel indexer.Release, p debrid.Pick, fills []PickFill, sum *PickSummary) {
 	var err error
 	if pt.movie != nil {
 		err = safego.Call(c.log, "debrid: manual pick (film)", func() error {
-			st := &pickState{}
+			st := &pickState{forceFilm: fills[0].switched}
 			var took indexer.Release
 			var ok bool
 			var ierr error
@@ -1099,16 +1196,20 @@ func (c *Coordinator) pickFill(ctx context.Context, pt pickTitle, rel indexer.Re
 			return ierr
 		})
 	} else {
-		only := map[[2]int]bool{}
+		only, force := map[[2]int]bool{}, map[[2]int]bool{}
 		for _, f := range fills {
 			for _, r := range f.Rows {
 				if e, ok := c.episodeByID(*pt.show, r.ID); ok {
-					only[[2]int{e.SeasonNumber, e.EpisodeNumber}] = true
+					k := [2]int{e.SeasonNumber, e.EpisodeNumber}
+					only[k] = true
+					if f.switched {
+						force[k] = true
+					}
 				}
 			}
 		}
 		err = safego.Call(c.log, "debrid: manual pick (episodes)", func() error {
-			st := &pickState{only: only, took: rel}
+			st := &pickState{only: only, force: force, took: rel}
 			var took indexer.Release
 			var ok bool
 			var ierr error
@@ -1120,11 +1221,16 @@ func (c *Coordinator) pickFill(ctx context.Context, pt pickTitle, rel indexer.Re
 		})
 	}
 	for _, f := range fills {
-		r := PickResult{Label: f.Label, Action: "linked"}
-		if c.rowsServed(ctx, f.Rows) {
-			r.Done = true
+		r := PickResult{Label: f.Label, Action: "linked", Reason: "couldn't be linked from TorBox"}
+		if f.switched {
+			r.Action, r.Reason = "switched", "couldn't be switched to this release"
+			r.Done = c.rowsOnRelease(ctx, f.Rows, p.Hash)
 		} else {
-			r.Reason = "couldn't be linked from TorBox"
+			r.Done = c.rowsServed(ctx, f.Rows)
+		}
+		if r.Done {
+			r.Reason = ""
+		} else {
 			if err != nil {
 				r.Reason += ": " + offloadReason(err)
 			}

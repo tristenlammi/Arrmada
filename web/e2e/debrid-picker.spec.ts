@@ -88,7 +88,7 @@ test.describe("on, admin", () => {
     await expect(swap).toContainText("Lower quality: its resolution is lower than the local file's");
     await expect(swap).toContainText("A different cut: the standard cut on TorBox, the Extended cut here");
     await expect(dialog.getByTestId("torbox-plan-fill")).toContainText("S01E03");
-    await expect(dialog.getByTestId("torbox-plan-stay")).toContainText("S01E05 — already served from TorBox");
+    await expect(dialog.getByTestId("torbox-plan-stay")).toContainText("S01E05 — already playing from this release");
     await expect(dialog.getByTestId("torbox-plan-gates")).toContainText("run within 2 minutes of your file");
     await expect(dialog).toContainText("This title is set to Keep local");
     await dialog.getByRole("button", { name: "Take from TorBox" }).click();
@@ -115,6 +115,35 @@ test.describe("on, admin", () => {
     await dialog.getByRole("button", { name: "Take from TorBox" }).click();
     await expect.poll(() => api.callsTo("POST", "/api/v1/debrid/series/1/torbox-releases/pick")[0]?.body).toEqual({
       token: "tok-fill", rows: [{ kind: "episode", id: 103 }, { kind: "episode", id: 104 }],
+    });
+  });
+
+  test("a season already on TorBox can be switched to another release; the one it plays from offers nothing", async ({ page, api }) => {
+    await debridState(page, "admin", "on");
+    const row = { quality: "1080p WEB-DL", size_bytes: 1, pack: "season", pack_label: "Season pack", coverage: { covered: 2, total: 2, label: "2/2 episodes" }, fill: 0, replace: 0 };
+    await page.route((u) => u.pathname === "/api/v1/debrid/series/1/torbox-releases", (route) =>
+      route.fulfill({ contentType: "application/json", body: JSON.stringify({ checked: 2, rows: [
+        { ...row, token: "tok-pack", title: "Harbour.Lights.S01.1080p.WEB-DL.x264-GRP", switch: 0, stays: 2, usable: false, why: "already playing from this release" },
+        { ...row, token: "tok-fill", title: "Harbour.Lights.S01.2160p.WEB-DL.x265-FILL", switch: 2, stays: 0, compare: "better", usable: true },
+      ] }) }));
+    await page.route((u) => u.pathname === "/api/v1/debrid/series/1/torbox-releases/plan", (route) =>
+      route.fulfill({ contentType: "application/json", body: JSON.stringify({
+        release: "Harbour.Lights.S01.2160p.WEB-DL.x265-FILL", quality: "2160p WEB-DL", size_bytes: 1, pack: "season", pack_label: "Season pack",
+        fill: [], swap: [], stay: [], freed_bytes: 0, usable: true, tolerance_seconds: 120,
+        switch: [101, 102].map((id, i) => ({ label: `S01E0${i + 1}`, rows: [{ kind: "episode", id }], from: "Harbour.Lights.S01.1080p.WEB-DL.x264-GRP", compare: "better" })),
+      }) }));
+    const modal = await openSeasonChoose(page);
+    const rows = modal.getByTestId("torbox-row");
+    await expect(rows.nth(0)).toContainText("already playing from this release");
+    await expect(rows.nth(0).getByRole("button")).toHaveCount(0);
+    await expect(rows.nth(1)).toContainText("switches 2");
+    await rows.nth(1).getByRole("button", { name: "Use this…" }).click();
+    const dialog = page.getByTestId("torbox-pick-dialog");
+    await expect(dialog.getByTestId("torbox-plan-line")).toHaveText("Switches 2 to this TorBox release.");
+    await expect(dialog.getByTestId("torbox-plan-switch")).toContainText("Harbour.Lights.S01.1080p.WEB-DL.x264-GRP");
+    await dialog.getByRole("button", { name: "Take from TorBox" }).click();
+    await expect.poll(() => api.callsTo("POST", "/api/v1/debrid/series/1/torbox-releases/pick")[0]?.body).toEqual({
+      token: "tok-fill", rows: [{ kind: "episode", id: 101 }, { kind: "episode", id: 102 }],
     });
   });
 

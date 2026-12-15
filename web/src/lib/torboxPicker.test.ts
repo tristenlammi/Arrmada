@@ -28,6 +28,14 @@ describe("TorBox's manual picker", () => {
     expect(planRows(p)).toEqual([{ kind: "episode", id: 3 }, { kind: "episode", id: 1 }, { kind: "episode", id: 2 }, { kind: "episode", id: 9 }]);
   });
 
+  it("switches what plays from another TorBox release", () => {
+    const p = plan({ switch: [{ label: "S01E01", rows: [{ kind: "episode", id: 1 }], from: "Show.S01.720p", compare: "better" }] });
+    expect(planLine(p)).toBe("Switches 1 to this TorBox release");
+    expect(planRows(p)).toEqual([{ kind: "episode", id: 1 }]);
+    expect(rowCounts({ fill: 0, replace: 0, switch: 8, stays: 0 } as PickerRow)).toBe("switches 8");
+    expect(pickSummaryLine({ release: "x", results: [], linked: 0, switched: 8, replaced: 0, stayed: 0, freed_bytes: 0 })).toBe("8 switched to this release.");
+  });
+
   it("sums up a finished pick", () => {
     expect(pickSummaryLine({ release: "x", results: [], linked: 2, replaced: 21, stayed: 2, freed_bytes: 48 * GB }))
       .toBe("2 linked from TorBox, 21 replaced (48 GB freed), 2 stayed as they were.");
