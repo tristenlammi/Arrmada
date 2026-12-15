@@ -253,8 +253,8 @@ func TestPickerListSeason(t *testing.T) {
 	}
 }
 
-// The whole show's section takes complete-series and multi-season packs (not one season's),
-// with coverage across every season they hold.
+// The whole show's section takes complete-series and multi-season packs, with coverage
+// across every season they hold, and one season's pack as that season.
 func TestPickerListCompleteSeries(t *testing.T) {
 	r := newEquivRig(t)
 	s := r.lightsShow(t, 2, 3)
@@ -273,10 +273,13 @@ func TestPickerListCompleteSeries(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(list.Rows) != 2 {
+	if len(list.Rows) != 3 {
 		t.Fatalf("rows %+v", list.Rows)
 	}
-	c, m := list.Rows[0], list.Rows[1]
+	c, m, sp := list.Rows[0], list.Rows[1], list.Rows[2]
+	if sp.Pack != "season" || sp.Coverage == nil || sp.Coverage.Label != "3/3 episodes" || sp.Fill != 3 || sp.Replace != 0 {
+		t.Errorf("season pack in the whole show %+v %+v", sp, sp.Coverage)
+	}
 	if c.Pack != "complete" || c.PackLabel != "S01–S02 complete" || c.Coverage == nil || c.Coverage.Label != "S01–S02: 6/6" || c.Fill != 5 || c.Replace != 1 {
 		t.Errorf("complete %+v %+v", c, c.Coverage)
 	}

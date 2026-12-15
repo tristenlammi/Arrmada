@@ -97,6 +97,19 @@ func PickerScopeOf(ref ReleaseRef) (PickerScope, error) {
 	return PickerScope{}, ErrPickerScope
 }
 
+// pickScopeOf is the scope one release is picked in: its search's scope, except that a
+// single-season pack found by a whole-show search is picked as that season.
+func pickScopeOf(ref ReleaseRef) (PickerScope, error) {
+	sc, err := PickerScopeOf(ref)
+	if err != nil || sc.Media != debrid.MediaSeries || sc.Season > 0 {
+		return sc, err
+	}
+	if pr := parser.Parse(ref.Title); seasonLevel(pr) && !pr.Complete && len(pr.Seasons) == 1 && pr.Seasons[0] > 0 {
+		sc.Season = pr.Seasons[0]
+	}
+	return sc, nil
+}
+
 // PickerRelease is one release of the search, as its token stands for it.
 type PickerRelease struct {
 	Token string
@@ -396,15 +409,31 @@ func (c *Coordinator) PickerList(ctx context.Context, rels []PickerRelease, fetc
 	out.Anime = pt.show != nil && pt.show.IsAnime()
 	type cand struct {
 		rel  PickerRelease
+		pt   pickTitle
 		hash string
 	}
 	var cands []cand
 	var hashes []string
 	seen := map[string]bool{}
 	budget := fetches
+	titles := map[PickerScope]pickTitle{sc: pt}
 	for _, r := range rels {
-		other, err := PickerScopeOf(r.Ref)
-		if err != nil || other != sc || !c.torrentRef(ctx, r.Ref) || !pt.fits(r.Ref.Title) || seen[r.Ref.Title] {
+		base, err := PickerScopeOf(r.Ref)
+		if err != nil || base != sc || !c.torrentRef(ctx, r.Ref) || seen[r.Ref.Title] {
+			continue
+		}
+		own, err := pickScopeOf(r.Ref)
+		if err != nil {
+			continue
+		}
+		rpt, ok := titles[own]
+		if !ok {
+			// A season pack in a whole-show search: the same show, scoped to its season.
+			rpt = pt
+			rpt.scope = own
+			titles[own] = rpt
+		}
+		if !rpt.fits(r.Ref.Title) {
 			continue
 		}
 		seen[r.Ref.Title] = true
@@ -416,7 +445,7 @@ func (c *Coordinator) PickerList(ctx context.Context, rels []PickerRelease, fetc
 			out.Unchecked = append(out.Unchecked, PickerUnchecked{Token: r.Token, Title: r.Ref.Title})
 			continue
 		}
-		cands = append(cands, cand{r, h})
+		cands = append(cands, cand{r, rpt, h})
 		hashes = append(hashes, h)
 	}
 	out.Checked = len(cands)
@@ -439,7 +468,7 @@ func (c *Coordinator) PickerList(ctx context.Context, rels []PickerRelease, fetc
 		}
 		shown[cd.hash] = true
 		size := max(int64(cd.rel.Ref.SizeGB*(1<<30)), got.Size)
-		plan := c.pickPlanFor(ctx, pt, cd.rel.Ref.Title, size, filesOrNil(got), audio, limit)
+		plan := c.pickPlanFor(ctx, cd.pt, cd.rel.Ref.Title, size, filesOrNil(got), audio, limit)
 		plan.ReadOnly = out.ReadOnly
 		out.Rows = append(out.Rows, plan.row(cd.rel.Token))
 	}
@@ -880,7 +909,7 @@ func (c *Coordinator) PickPlanFor(ctx context.Context, rel PickerRelease, audio 
 	if c.debrid == nil || !c.debrid.Active(ctx) {
 		return PickPlan{}, debrid.ErrOff
 	}
-	sc, err := PickerScopeOf(rel.Ref)
+	sc, err := pickScopeOf(rel.Ref)
 	if err != nil {
 		return PickPlan{}, err
 	}
@@ -965,7 +994,7 @@ func (c *Coordinator) PickFromTorBox(ctx context.Context, rel PickerRelease, row
 	if c.debrid == nil || !c.debrid.OffloadOn(ctx) {
 		return sum, debrid.ErrNotOn
 	}
-	sc, err := PickerScopeOf(rel.Ref)
+	sc, err := pickScopeOf(rel.Ref)
 	if err != nil {
 		return sum, err
 	}

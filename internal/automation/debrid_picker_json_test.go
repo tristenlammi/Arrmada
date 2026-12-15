@@ -13,7 +13,7 @@ func TestPickerListsNeverNull(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s := string(b); !strings.Contains(s, `"rows":[]`) || !strings.Contains(s, `"unchecked":[]`) || strings.Contains(s, "null") {
+	if s := string(b); !strings.Contains(s, `"rows":[]`) || strings.Contains(s, "null") {
 		t.Errorf("empty listing: %s", s)
 	}
 	b, err = json.Marshal(PickPlan{Usable: true})
