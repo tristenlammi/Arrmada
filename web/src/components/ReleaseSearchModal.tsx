@@ -44,7 +44,15 @@ const FEATURES: { key: string; label: string; re: RegExp }[] = [
   { key: "truehd", label: "TrueHD", re: /true ?hd/i },
   { key: "dts", label: "DTS", re: /\bdts(-? ?(hd|x|es|ma))?\b/i },
   { key: "hevc", label: "x265 / HEVC", re: /x265|hevc|h\.? ?265/i },
+  { key: "av1", label: "AV1", re: /\bav1\b/i },
 ];
+// A release has one video codec, so picking both means either will do.
+const CODEC_KEYS = ["hevc", "av1"];
+function hasFeats(have: Set<string>, want: Set<string>): boolean {
+  const codecs = CODEC_KEYS.filter((k) => want.has(k));
+  return (codecs.length === 0 || codecs.some((k) => have.has(k))) &&
+    [...want].every((k) => CODEC_KEYS.includes(k) || have.has(k));
+}
 function featsOf(rel: RankedRelease): Set<string> {
   const s = `${rel.summary} ${rel.title}`;
   return new Set(FEATURES.filter((f) => f.re.test(s)).map((f) => f.key));
@@ -120,7 +128,7 @@ export function ReleaseSearchModal({
     const rows = decorated.filter(
       (d) =>
         (resFilter.size === 0 || resFilter.has(d.res)) &&
-        (featFilter.size === 0 || [...featFilter].every((k) => d.feats.has(k))),
+        hasFeats(d.feats, featFilter),
     );
     const cmp: Record<SortKey, (a: typeof rows[number], b: typeof rows[number]) => number> = {
       best: (a, b) => a.i - b.i,

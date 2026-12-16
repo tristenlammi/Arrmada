@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { ReleaseSearchModal } from "./ReleaseSearchModal";
 import type { ReleaseList } from "../lib/api";
 
@@ -30,5 +30,18 @@ describe("ReleaseSearchModal explanations", () => {
     // A rejected row keeps its reject reason and nothing else.
     expect(screen.getByText("Not in profile — 720p")).toBeTruthy();
     expect(screen.queryByText(/should not show/)).toBeNull();
+  });
+
+  it("filters to AV1, and to either codec when both are picked", async () => {
+    const row = (title: string, token: string) => ({ ...list.releases[1], title, token, lost_on: undefined });
+    const mixed = { ...list, chosen_over: undefined, releases: [row("Film.2021.2160p.WEB-DL.AV1-A", "a"), row("Film.2021.1080p.WEB-DL.x265-B", "b"), row("Film.2021.1080p.WEB-DL.x264-C", "c")] };
+    render(<ReleaseSearchModal title="Film" fetchReleases={() => Promise.resolve(mixed)} onGrab={vi.fn()} onClose={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "AV1" }));
+    expect(screen.getByText(/WEB-DL\.AV1-A/)).toBeTruthy();
+    expect(screen.queryByText(/x265-B/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "x265 / HEVC" }));
+    expect(screen.getByText(/WEB-DL\.AV1-A/)).toBeTruthy();
+    expect(screen.getByText(/x265-B/)).toBeTruthy();
+    expect(screen.queryByText(/x264-C/)).toBeNull();
   });
 });
