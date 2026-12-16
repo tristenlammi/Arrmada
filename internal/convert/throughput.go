@@ -254,7 +254,7 @@ func (e *estimator) seconds(f forecastFacts) int64 {
 	if dur >= preflightMinDuration {
 		content += rehearsalContentSecs
 	}
-	if p.allowAV1 && !f.hdr10plus {
+	if p.allowAV1 && p.disc == nil && !f.hdr10plus {
 		content += trialContentSecs
 	}
 	secs := content * px / rate

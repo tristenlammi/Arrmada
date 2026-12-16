@@ -10,11 +10,14 @@ import (
 // "why won't these convert", not which line of code returned.
 const (
 	SkipHDRUnsupported = "hdr_unsupported" // this file's HDR can't be carried through a conversion
-	SkipHardlinked     = "hardlinked"      // still seeding / hardlinked, so it isn't ours to replace
-	SkipNotSmaller     = "not_smaller"     // the encode didn't save enough to be worth keeping
-	SkipQualityGate    = "quality_gate"    // the encode couldn't meet the quality threshold
-	SkipCancelled      = "cancelled"       // you cancelled it; left alone for a while
-	SkipAlreadyTarget  = "already_target"  // nothing to do; not worth recording
+	// HDR10+ found in a file that was going to AV1 (disc copies only, disc.go). Holds while
+	// that scope is chosen; changing it clears these.
+	SkipHDR10PlusAV1  = "hdr10plus_av1"
+	SkipHardlinked    = "hardlinked"     // still seeding / hardlinked, so it isn't ours to replace
+	SkipNotSmaller    = "not_smaller"    // the encode didn't save enough to be worth keeping
+	SkipQualityGate   = "quality_gate"   // the encode couldn't meet the quality threshold
+	SkipCancelled     = "cancelled"      // you cancelled it; left alone for a while
+	SkipAlreadyTarget = "already_target" // nothing to do; not worth recording
 	// The test encode put the file just short of the saving rule — close enough that its
 	// 60-second sample could be wrong. Tested again later on other scenes (preflight.go)
 	// before it's given up on.
@@ -94,7 +97,7 @@ func retryDelay(kind string, attempts int) time.Duration {
 // Overview keeps promising space that will never arrive.
 func permanentSkip(kind string) bool {
 	switch kind {
-	case SkipHDRUnsupported, SkipNotSmaller, SkipQualityGate, SkipReverted:
+	case SkipHDRUnsupported, SkipHDR10PlusAV1, SkipNotSmaller, SkipQualityGate, SkipReverted:
 		return true
 	}
 	return false

@@ -42,7 +42,7 @@ wired up.
 ## Media tools
 
 - **Subtitles** — pulls embedded subtitles out, fetches them from OpenSubtitles, or writes them with local Whisper AI (GPU-accelerated on Intel).
-- **Convert** — switch it on and it works through your library during the hours you choose, re-encoding only wasteful video to HEVC (or AV1, when a quick test shows it's clearly smaller and your devices play it). Every result is checked against the original and must look the same and save at least 20%, or the original stays. Atmos and every audio track are copied untouched, HDR10 and HDR10+ are kept, and Dolby Vision keeps its HDR10 base. Pauses while someone is watching on Plex or Jellyfin, can use the GPU, and trims audio and subtitle tracks to your languages. Originals are kept for 14 days so a conversion can be undone.
+- **Convert** — switch it on and it works through your library during the hours you choose, re-encoding only wasteful video to HEVC (or AV1, when a quick test shows it's clearly smaller and your devices play it). Or set it to take only disc copies (remuxes, high-bitrate BluRay files, uncompressed video) and turn those into AV1. Every result is checked against the original and must look the same and save at least 20%, or the original stays. Atmos and every audio track are copied untouched, HDR10 and HDR10+ are kept, and Dolby Vision keeps its HDR10 base. Pauses while someone is watching on Plex or Jellyfin, can use the GPU, and trims audio and subtitle tracks to your languages. Originals are kept for 14 days so a conversion can be undone.
 - **Insights** — Plex and Jellyfin watch history and stats, plus Plex buffering diagnostics, Tautulli-style.
 
 ## Media servers

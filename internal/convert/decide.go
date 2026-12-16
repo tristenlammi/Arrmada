@@ -93,6 +93,9 @@ type prefs struct {
 	// excl is what you told Convert to leave alone: titles, library folders, resolutions
 	// (exclusions.go).
 	excl exclusions
+	// disc is set when Convert works on disc copies only, always to AV1 (disc.go). allowAV1
+	// is then on whatever the setting says. Nil = anything wasteful.
+	disc *discScope
 }
 
 func (s *Service) prefs(ctx context.Context) prefs {
@@ -118,6 +121,9 @@ func (s *Service) prefs(ctx context.Context) prefs {
 		doviTool:       s.doviTool != "",
 		excl:           s.loadExclusions(ctx),
 	}
+	if p.disc = s.loadDiscScope(ctx); p.disc != nil {
+		p.allowAV1 = true
+	}
 	useGPU := p.useGPU
 	p.encoderFor = func(mi *MediaInfo, codec string) string { return s.encoderChoice(mi, codec, useGPU).Kind }
 	p.keepSubs = s.keepSubLangs(ctx, p.keepSubsSaved)
@@ -140,7 +146,7 @@ func (s *Service) prefs(ctx context.Context) prefs {
 // and resumable, which changes the scratch space each one needs, and the GPU switch, which
 // changes which test-encode measurements apply.
 func (p prefs) cacheKey() string {
-	return fmt.Sprintf("%v|%v|%s|%v|%s|%s|%v|%s|%s|%v|%v|%s|%v|%s", p.allowAV1, p.keepOriginal, strings.Join(p.keepAudio, ","),
+	return fmt.Sprintf("%v|%v|%v|%s|%v|%s|%s|%v|%s|%s|%v|%v|%s|%v|%s", p.disc != nil, p.allowAV1, p.keepOriginal, strings.Join(p.keepAudio, ","),
 		p.dropCommentary, strings.Join(p.keepSubs, ","), p.imageSubs, p.tidyTracks, p.dolbyVision, p.tenBit, p.resumable, p.subRules != nil, p.subKey, p.useGPU, p.excl.key)
 }
 
@@ -266,9 +272,11 @@ func needsOf(mi *MediaInfo, plan Plan) Needs {
 // basePlan is the part of every file's plan that comes from the settings alone.
 func (p prefs) basePlan() Plan {
 	return Plan{
-		Audio:            AudioPlan{KeepLangs: p.keepAudio, DropCommentary: p.dropCommentary},
-		Subs:             SubPlan{KeepLangs: p.keepSubs, ImageSubs: p.imageSubs},
-		MatchSourceDepth: p.tenBit == TenBitMatchSource,
+		Audio: AudioPlan{KeepLangs: p.keepAudio, DropCommentary: p.dropCommentary},
+		Subs:  SubPlan{KeepLangs: p.keepSubs, ImageSubs: p.imageSubs},
+		// AV1 decoders all take 10-bit, so a disc copy going to AV1 always gets it: the
+		// reason to match an 8-bit source is HEVC players that can't.
+		MatchSourceDepth: p.tenBit == TenBitMatchSource && p.disc == nil,
 	}
 }
 
@@ -291,6 +299,9 @@ func (p prefs) planForTitle(mi *MediaInfo, path string, t titleRef, dirCache map
 		plan.Subs.Rules = p.subRules(t)
 	}
 	n := needsOf(mi, plan)
+	if p.disc != nil {
+		n.Video, n.Why = p.disc.worth(mi, path)
+	}
 	if n.Video && mi.HDR == "Dolby Vision" {
 		switch p.dolbyVision {
 		case DVSkip:
@@ -301,6 +312,8 @@ func (p prefs) planForTitle(mi *MediaInfo, path string, t titleRef, dirCache map
 			// converted without it.
 			if why := dvKeepBlock(mi, p.doviTool); why != "" {
 				n.Video, n.Why = false, why
+			} else if p.disc != nil {
+				n.Video, n.Why = false, dvDiscWhy
 			} else {
 				plan.KeepDV = true
 			}
@@ -324,6 +337,11 @@ func (p prefs) planForTitle(mi *MediaInfo, path string, t titleRef, dirCache map
 				plan.VideoCodec, plan.Quality, plan.VFRToCFR, plan.KeepDV = "", 0, false, false
 			}
 		}
+	}
+	if p.disc != nil && !n.Video {
+		// Left entirely alone: no rewrite just for its tracks.
+		n.Subs, n.Audio = false, false
+		plan = Plan{Subs: SubPlan{ImageSubs: ImageSubsKeep}}
 	}
 	if n.Any() && mi.SizeBytes > 0 {
 		est, measured := p.sizeAfter(mi, path, plan)

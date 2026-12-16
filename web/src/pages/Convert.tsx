@@ -154,10 +154,11 @@ function ConvertPage() {
       <Page>
         <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
           <p className="max-w-[66ch] text-base text-ink-dim">
-            Makes your library smaller at a quality checked against the original. Wasteful video is re-encoded to HEVC
-            {settings?.allow_av1 ? " or AV1 (whichever is smaller at the same quality)" : ""} during your hours.
+            Makes your library smaller at a quality checked against the original. {settings?.scope === "disc_av1"
+              ? "Only remuxes, high-bitrate BluRay files and uncompressed video are re-encoded, to AV1; everything else is left alone."
+              : `Wasteful video is re-encoded to HEVC${settings?.allow_av1 ? " or AV1 (whichever is smaller at the same quality)" : ""} during your hours.`}
             Audio is never re-encoded: Atmos, TrueHD and DTS-HD pass through, and tracks you filter out in <Link to={LINKS.convertSettings} style={{ color: "var(--accent-text)" }}>Convert's settings</Link> are removed.
-            HDR10, HDR10+ and HLG are kept; {settings?.dolby_vision === "skip"
+            {settings?.scope === "disc_av1" ? "HDR10 and HLG are kept, and HDR10+ files are left alone" : "HDR10, HDR10+ and HLG are kept"}; {settings?.dolby_vision === "skip" || (settings?.scope === "disc_av1" && settings.dolby_vision === "keep")
               ? "Dolby Vision files are left alone, as you chose"
               : settings?.dolby_vision === "keep"
                 ? "Dolby Vision files keep their Dolby Vision layer as profile 8.1 (a preview), or are left alone where it can't be kept"
@@ -798,6 +799,7 @@ function CompareModal({ itemKey, onClose, flash }: { itemKey: string; onClose: (
 
 const SKIP_LABEL: Record<string, string> = {
   hdr_unsupported: "Their HDR can't be carried through a conversion (Dolby Vision profile 5, HDR10+ that couldn't be read, or Dolby Vision you chose to keep that didn't come through intact), so they were left as they are",
+  hdr10plus_av1: "They carry HDR10+, which AV1 conversions can't keep, so they were left as they are. Choosing to convert everything wasteful (Convert's settings) lets them go to HEVC, which keeps it",
   hardlinked: "Still seeding — Convert won't replace a file your torrent client is sharing. Tried again twice a day",
   not_smaller: "Converting them didn't save enough to be worth it, so the originals were kept. A file that's replaced (an upgrade, say) is judged afresh",
   borderline: "A test encode put them just short of the 20% saving a conversion needs — close enough that a short sample could be wrong. Each is tested again on other scenes a week later, and left alone only after three tests in a row fall short",

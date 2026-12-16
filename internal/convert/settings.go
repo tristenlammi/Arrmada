@@ -14,9 +14,12 @@ import (
 // the minimum saving, seeding safety and the failure limit are not settings: they're the
 // promise, and they're always on.
 type Settings struct {
-	Auto          bool   `json:"auto"`        // convert the library automatically
-	HoursStart    string `json:"hours_start"` // "HH:MM"; both empty = any time
-	HoursEnd      string `json:"hours_end"`
+	Auto       bool   `json:"auto"`        // convert the library automatically
+	HoursStart string `json:"hours_start"` // "HH:MM"; both empty = any time
+	HoursEnd   string `json:"hours_end"`
+	// Scope is what Convert works on: "all" (anything wasteful) or "disc_av1" (remuxes,
+	// BluRay and uncompressed files only, always to AV1; disc.go).
+	Scope         string `json:"scope"`
 	AllowAV1      bool   `json:"allow_av1"`      // my devices play AV1
 	UseGPU        bool   `json:"use_gpu"`        // faster, somewhat bigger files
 	PauseWatching bool   `json:"pause_watching"` // pause while someone is watching Plex
@@ -88,7 +91,8 @@ func (s *Service) GetSettings(ctx context.Context) Settings {
 	}
 	return Settings{
 		Auto: p.auto, HoursStart: p.start, HoursEnd: p.end,
-		AllowAV1: p.allowAV1, UseGPU: p.useGPU, PauseWatching: p.pauseWatching,
+		Scope:    scopeOf(g.Get(ctx, keyScope, "")),
+		AllowAV1: g.GetBool(ctx, keyAllowAV1, g.Get(ctx, keyLegacyTarget, "") == "av1"), UseGPU: p.useGPU, PauseWatching: p.pauseWatching,
 		KeepAudioLangs:   strings.Join(p.keepAudio, ", "),
 		KeepOriginalLang: p.keepOriginal, DropCommentary: p.dropCommentary,
 		KeepSubLangs: strings.Join(splitCSV(p.keepSubsSaved), ", "), ImageSubs: p.imageSubs, TidyTracks: p.tidyTracks, Crop: p.crop, DolbyVision: p.dolbyVision, TenBit: p.tenBit, Resumable: p.resumable,
@@ -121,6 +125,7 @@ type SettingsPatch struct {
 	Auto             *bool   `json:"auto"`
 	HoursStart       *string `json:"hours_start"`
 	HoursEnd         *string `json:"hours_end"`
+	Scope            *string `json:"scope"`
 	AllowAV1         *bool   `json:"allow_av1"`
 	UseGPU           *bool   `json:"use_gpu"`
 	PauseWatching    *bool   `json:"pause_watching"`
@@ -181,6 +186,9 @@ func (s *Service) UpdateSettings(ctx context.Context, p SettingsPatch) (Settings
 			return Settings{}, fmt.Errorf("unknown Dolby Vision choice %q", *p.DolbyVision)
 		}
 	}
+	if p.Scope != nil && *p.Scope != ScopeAll && *p.Scope != ScopeDiscAV1 {
+		return Settings{}, fmt.Errorf("unknown choice %q for what to convert", *p.Scope)
+	}
 	if p.TenBit != nil && *p.TenBit != TenBitAlways && *p.TenBit != TenBitMatchSource {
 		return Settings{}, fmt.Errorf("unknown 10-bit choice %q", *p.TenBit)
 	}
@@ -239,6 +247,10 @@ func (s *Service) UpdateSettings(ctx context.Context, p SettingsPatch) (Settings
 	setB(keyAuto, p.Auto)
 	setS(keySweepStart, p.HoursStart, trim)
 	setS(keySweepEnd, p.HoursEnd, trim)
+	if p.Scope != nil && *p.Scope != scopeOf(g.Get(ctx, keyScope, "")) {
+		setS(keyScope, p.Scope, trim)
+		s.skips.clearKind(ctx, SkipHDR10PlusAV1) // a verdict of the other scope
+	}
 	setB(keyAllowAV1, p.AllowAV1)
 	setB(keyUseGPU, p.UseGPU)
 	setB(keyPauseWatching, p.PauseWatching)

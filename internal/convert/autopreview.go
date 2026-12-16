@@ -87,7 +87,7 @@ func (s *Service) AutoPreview(ctx context.Context, f PreviewFilter) AutoPreview 
 	blocked := s.failures.blockedKeys(ctx, maxFailures)
 	p := s.prefs(ctx)
 	if p.dolbyVision == DVSkip {
-		out.DVLeftAlone = s.dvLeftAlone(ctx, f)
+		out.DVLeftAlone = s.dvLeftAlone(ctx, p, f)
 	}
 	for _, c := range s.autoCandidates(ctx, p) {
 		if permanent[c.Key] || blocked[c.Key] {
@@ -122,11 +122,11 @@ func (s *Service) AutoPreview(ctx context.Context, f PreviewFilter) AutoPreview 
 // dvLeftAlone counts the indexed Dolby Vision files (narrowed by f) whose picture would be
 // worth converting but is left alone because of the Dolby Vision choice. Profile 5 never
 // converts whatever the choice, so it isn't counted.
-func (s *Service) dvLeftAlone(ctx context.Context, f PreviewFilter) int {
+func (s *Service) dvLeftAlone(ctx context.Context, p prefs, f PreviewFilter) int {
 	if s.index == nil {
 		return 0
 	}
-	q := `SELECT info_json FROM convert_library WHERE info_json LIKE '%"hdr":"Dolby Vision"%'`
+	q := `SELECT info_json, path FROM convert_library WHERE info_json LIKE '%"hdr":"Dolby Vision"%'`
 	var args []any
 	if f.SeriesID > 0 {
 		q += ` AND media_type = 'episode' AND series_id = ?`
@@ -143,12 +143,16 @@ func (s *Service) dvLeftAlone(ctx context.Context, f PreviewFilter) int {
 	defer rows.Close()
 	n := 0
 	for rows.Next() {
-		var infoJSON string
+		var infoJSON, path string
 		var mi MediaInfo
-		if rows.Scan(&infoJSON) != nil || json.Unmarshal([]byte(infoJSON), &mi) != nil {
+		if rows.Scan(&infoJSON, &path) != nil || json.Unmarshal([]byte(infoJSON), &mi) != nil {
 			continue
 		}
-		if worth, _ := videoWorth(&mi); worth && mi.HDR == "Dolby Vision" {
+		worth, _ := videoWorth(&mi)
+		if p.disc != nil {
+			worth, _ = p.disc.worth(&mi, path)
+		}
+		if worth && mi.HDR == "Dolby Vision" {
 			n++
 		}
 	}

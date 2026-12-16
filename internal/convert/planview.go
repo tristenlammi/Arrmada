@@ -129,7 +129,9 @@ func (s *Service) planView(ctx context.Context, p prefs, r indexRow, plan Plan, 
 			v.Video.ToHDR = "Dolby Vision 8.1 (" + mi.EncodeHDR() + " base)"
 		}
 		v.Video.ToBits = outputBits(mi, plan, enc)
-		if p.allowAV1 && mi.EncodeHDR() != "HDR10+" && !plan.KeepDV {
+		if p.disc != nil {
+			v.Video.CodecNote = "a disc copy — always AV1"
+		} else if p.allowAV1 && mi.EncodeHDR() != "HDR10+" && !plan.KeepDV {
 			v.Video.CodecNote = "HEVC or AV1 — a side-by-side test of a few clips picks at conversion time"
 		}
 		switch {
@@ -143,6 +145,8 @@ func (s *Service) planView(ctx context.Context, p prefs, r indexRow, plan Plan, 
 			v.Video.CropNote = "black bars are checked at conversion time"
 		}
 		switch hdr := mi.EncodeHDR(); {
+		case p.disc != nil && hdr == "HDR10" && codecClass(mi.VideoCodec) == "hevc":
+			v.Video.HDRNote = "HDR10 is kept; if HDR10+ turns up at conversion time the file is left alone"
 		case plan.KeepDV:
 			v.Video.HDRNote = "Dolby Vision is kept as profile 8.1 (preview), over its " + hdr + " base"
 		case hdr == "HDR10+" || (hdr == "HDR10" && codecClass(mi.VideoCodec) == "hevc"):
@@ -169,7 +173,7 @@ func planViewWarnings(mi *MediaInfo, plan Plan, p prefs, vid PlanVideo) []string
 	if c := strings.ToUpper(mi.Container); c != "" && c != "MKV" {
 		w = append(w, fmt.Sprintf("the container changes from %s to MKV — the file's extension changes too", c))
 	}
-	if plan.VideoCodec != "" && vid.ToBits == 10 && !mi.TenBit {
+	if plan.VideoCodec != "" && vid.ToBits == 10 && !mi.TenBit && p.disc == nil {
 		w = append(w, "the 8-bit picture is encoded as 10-bit — smoother gradients, but a few older devices can't direct-play 10-bit")
 	}
 	if plan.VideoCodec != "" && p.crop && !keepsImageSubs(mi, plan) && !plan.KeepDV {

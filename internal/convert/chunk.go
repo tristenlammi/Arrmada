@@ -367,7 +367,8 @@ func (s *Service) validResume(dir string, job *Job, src, scratch string, mi *Med
 	// The crop setting, AV1 being allowed, and image subtitles now kept (they're placed on
 	// the full frame, so a film keeping them keeps its bars) all change what a fresh run
 	// would settle on.
-	if m.CropOn != p.crop || (m.Codec == "av1" && !p.allowAV1) || (m.Crop != nil && keepsImageSubs(mi, plan)) {
+	if m.CropOn != p.crop || (m.Codec == "av1" && !p.allowAV1) ||
+		(m.Codec != "av1" && p.disc != nil) || (m.Crop != nil && keepsImageSubs(mi, plan)) {
 		return nil, "the conversion settings have changed since"
 	}
 	enc := cpuEncoder(m.Codec)

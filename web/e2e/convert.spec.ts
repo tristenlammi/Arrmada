@@ -68,6 +68,31 @@ test.describe("manager", () => {
     await expect(page.getByRole("checkbox", { name: /My devices can play AV1/ })).toBeChecked();
   });
 
+  // Disc copies to AV1: off until chosen, asks first, and hides the choices it decides itself.
+  test("converting only disc copies to AV1 is opt-in and asks first", async ({ page }) => {
+    const puts: unknown[] = [];
+    await page.route("**/api/v1/convert/settings", (route) => {
+      if (route.request().method() === "GET") return route.fallback();
+      const body = route.request().postDataJSON() as object;
+      puts.push(body);
+      return route.fulfill({ json: { ...convertSettings, ...body } });
+    });
+    await page.goto("/settings/convert");
+    const group = page.getByRole("radiogroup", { name: "What to convert" });
+    const disc = group.getByRole("radio", { name: /Only disc copies, to AV1/ });
+    await expect(group.getByRole("radio", { name: /Anything wasteful/ })).toBeChecked();
+    await disc.click();
+    await page.getByRole("dialog").getByRole("button", { name: "Cancel" }).click();
+    await expect(disc).not.toBeChecked();
+    expect(puts).toEqual([]);
+    await disc.click();
+    await page.getByRole("dialog").getByRole("button", { name: "Use AV1 for disc copies" }).click();
+    await expect(disc).toBeChecked();
+    await expect.poll(() => puts).toEqual([{ scope: "disc_av1" }]);
+    await expect(page.getByRole("checkbox", { name: /My devices can play AV1/ })).toHaveCount(0);
+    await expect(page.getByText("Disc copies are written as 10-bit AV1.")).toBeVisible();
+  });
+
   // CONV-26: 10-bit output for 8-bit sources is a stated choice, with the devices' evidence.
   test("the 8-bit sources choice says which applies, names the devices, and saves", async ({ page }) => {
     const use = (state: "yes" | "no" | "unknown") => ({ state, direct: state === "yes" ? 1 : 0, transcoded: state === "no" ? 1 : 0 });

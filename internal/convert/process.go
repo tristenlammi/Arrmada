@@ -172,6 +172,11 @@ func (s *Service) process(ctx context.Context, job *Job) {
 				return
 			}
 			switch {
+			case found && p.disc != nil:
+				// AV1 can't hold it, and this scope never falls back to HEVC.
+				_ = os.Remove(jf)
+				s.finishSkip(job, SkipHDR10PlusAV1, hdr10PlusDiscWhy)
+				return
 			case found:
 				// The HDR10+ pipeline holds the stream twice in scratch. Check for that room
 				// before the whole-file read, not after it.
@@ -481,6 +486,7 @@ func (s *Service) resolveSource(ctx context.Context, job *Job) (src, title, orig
 //
 //   - HDR10+ → HEVC: it's the only pipeline that can carry the dynamic metadata.
 //   - Dolby Vision being kept → HEVC, for the same reason (dv.go).
+//   - Disc copies only → AV1, with no test: it's what that scope is for.
 //   - AV1 not allowed (your devices can't all play it) → HEVC.
 //   - Otherwise a side-by-side test: the same few clips encoded both ways and scored
 //     against the original. AV1 only wins when it's clearly smaller at the same quality —
@@ -489,6 +495,8 @@ func (s *Service) chooseCodec(ctx context.Context, job *Job, src string, mi *Med
 	switch {
 	case hasHDR10Plus, plan.KeepDV: // dovi_tool, like hdr10plus_tool, writes HEVC only
 		return "hevc"
+	case p.disc != nil:
+		return "av1" // disc copies only go to AV1 (disc.go); the rehearsal judges the result
 	case !p.allowAV1:
 		return "hevc"
 	case p.useGPU && !s.gpuCan("av1"):

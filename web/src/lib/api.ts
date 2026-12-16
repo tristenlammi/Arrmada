@@ -2893,6 +2893,9 @@ export interface ConvertStatus {
   backlog_sec?: number; backlog_nights?: number; in_flight_secs?: number;
 }
 export interface ConvertSettings {
+  /** What Convert works on: anything wasteful, or only remuxes, BluRay and uncompressed
+   *  files, always to AV1. Missing = "all". */
+  scope?: "all" | "disc_av1";
   auto: boolean; hours_start: string; hours_end: string; allow_av1: boolean; use_gpu: boolean; pause_watching: boolean;
   keep_audio_langs: string; keep_original_lang: boolean; drop_commentary: boolean; keep_sub_langs: string;
   image_subs: "keep" | "when_text" | "remove"; tidy_tracks: boolean; crop: boolean;

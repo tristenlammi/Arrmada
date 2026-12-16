@@ -103,6 +103,24 @@ function ConvertForm({ s, commit }: { s: Settings; commit: Commit }) {
       return av1Save.commit(v);
     },
   };
+  const discOnly = s.scope === "disc_av1";
+  const scopeSave = useAutoSave<"all" | "disc_av1">(s.scope ?? "all", put("scope"), { keepOnError: false });
+  // Choosing disc copies means AV1 whatever "My devices can play AV1" says, so it asks first,
+  // naming any device that had AV1 transcoded.
+  const chooseScope = async (v: "all" | "disc_av1") => {
+    if (v === scopeSave.value) return;
+    if (v === "disc_av1") {
+      const ok = await confirm({
+        title: "Convert only disc copies, to AV1?",
+        body: ["Remuxes, high-bitrate BluRay files and uncompressed video are converted to AV1 and replaced. Everything else is left alone.",
+          transcodedSentence(transcodingDevices(devices, "av1"), "av1") || "Players that can't decode AV1 will have it transcoded, so check every device you watch on.",
+          s.auto ? "Automatic conversion is on, so this starts working straight away (within your set hours)." : ""].filter(Boolean).join(" "),
+        confirmLabel: "Use AV1 for disc copies",
+      });
+      if (!ok) return;
+    }
+    await scopeSave.commit(v);
+  };
   const gpu = useAutoSave(s.use_gpu, put("use_gpu"));
   const crop = useAutoSave(s.crop, put("crop"));
   const tenBit = useAutoSave(s.ten_bit ?? "always", put("ten_bit"), { keepOnError: false });
@@ -175,9 +193,9 @@ function ConvertForm({ s, commit }: { s: Settings; commit: Commit }) {
   // What switching on would write, against what the players did lately (CONV-25): HEVC
   // always, 10-bit when every re-encode is, AV1 when it's allowed.
   const switchOnWarnings = [
-    transcodedSentence(transcodingDevices(devices, "hevc"), "hevc"),
-    tenBit.value === "always" ? transcodedSentence(transcodingDevices(devices, "hevc10"), "hevc10") : "",
-    s.allow_av1 ? transcodedSentence(transcodingDevices(devices, "av1"), "av1") : "",
+    discOnly ? "" : transcodedSentence(transcodingDevices(devices, "hevc"), "hevc"),
+    !discOnly && tenBit.value === "always" ? transcodedSentence(transcodingDevices(devices, "hevc10"), "hevc10") : "",
+    s.allow_av1 || discOnly ? transcodedSentence(transcodingDevices(devices, "av1"), "av1") : "",
   ].filter(Boolean);
 
   return (
@@ -190,7 +208,7 @@ function ConvertForm({ s, commit }: { s: Settings; commit: Commit }) {
           }} />
         )}
         <Toggle save={autoSwitch} label="Convert my library automatically"
-          hint="Works through everything that's worth converting, biggest savings first, one file at a time. Files you convert from the Library start within seconds either way, after any other file you asked for — an automatic conversion in progress waits for them." />
+          hint="Works through the files chosen below, biggest savings first, one file at a time. Files you convert from the Library start within seconds either way, after any other file you asked for — an automatic conversion in progress waits for them." />
         <Toggle
           save={scheduleSwitch}
           label="Only during set hours" hint={`A conversion still running when the hours end is paused and picks up again next time${s.can_pause ? "" : " (pausing needs the Linux container — elsewhere it finishes first)"}.`} />
@@ -215,7 +233,23 @@ function ConvertForm({ s, commit }: { s: Settings; commit: Commit }) {
           hint={s.plex_watching_known ? "Someone playing something on Plex or Jellyfin: nothing new starts, and a running conversion is frozen until the stream stops." : <>Needs watch monitoring turned on for your media server (<Link to={LINKS.mediaServers} className="font-semibold" style={{ color: "var(--accent-text)" }}>Settings → Media servers</Link>) — until then this does nothing.</>} />
       </Section>
 
-      <Section title="Format" desc="HEVC by default: the best quality for the size. Whether your own players take each format as it is shows under Your devices below. HDR10, HDR10+ and HLG are kept.">
+      <Section title="What to convert">
+        <div role="radiogroup" aria-label="What to convert">
+          {([
+            ["all", "Anything wasteful", "Every file that uses far more data than its picture needs. Converted to HEVC, or to AV1 where you allow it and a test picks it."],
+            ["disc_av1", "Only disc copies, to AV1", "Remuxes, high-bitrate BluRay files and uncompressed video, always to AV1. Everything else is left alone, including BluRay encodes that are already small and anything Arrmada has converted before. Files with HDR10+ are left alone too: AV1 conversions can't keep it."],
+          ] as const).map(([v, label, hint]) => (
+            <label key={v} className="flex cursor-pointer items-start gap-2 py-0.5 text-sm">
+              <input type="radio" name="convert_scope" className="mt-0.5" checked={scopeSave.value === v} onChange={() => void chooseScope(v)} />
+              <span><b className="font-semibold">{label}</b><span className="block text-xs leading-snug text-ink-faint">{hint}</span></span>
+            </label>
+          ))}
+          <SavedTick save={scopeSave} />
+        </div>
+        <p className="m-0 text-xs text-ink-faint">Either way, a conversion must pass the quality check and save at least 20%, or the original stays. {s.hold_days > 0 ? `Replaced originals are kept for ${s.hold_days} days, so you can undo one.` : "Replaced originals are deleted straight away, because you keep them for 0 days."}</p>
+      </Section>
+
+      <Section title="Format" desc={`${discOnly ? "Disc copies go to AV1. HDR10 and HLG are kept; files with HDR10+ are left alone." : "HEVC by default: the best quality for the size. HDR10, HDR10+ and HLG are kept."} Whether your own players take each format as it is shows under Your devices below.`}>
         <div role="radiogroup" aria-label="Dolby Vision files">
           <div className="flex flex-wrap items-center gap-2 text-sm font-semibold">
             Dolby Vision files{dvFiles !== null ? ` (${dvFiles.toLocaleString()} in your library)` : ""} <SavedTick save={dolbyVision} />
@@ -238,9 +272,11 @@ function ConvertForm({ s, commit }: { s: Settings; commit: Commit }) {
             </label>
           )}
         </div>
-        <Toggle save={av1} label="My devices can play AV1"
-          hint={<>Turn on only if every TV, phone and streaming box you watch on decodes AV1 — older Apple TVs, Shields and Fire Sticks don't, and Plex would transcode on the fly. When on, each file gets a quick side-by-side test and goes to AV1 only if it's clearly smaller at the same quality; otherwise HEVC. Files with HDR10+ always stay HEVC.</>} />
-        <TenBitChoice save={tenBit} transcoded={transcodingDevices(devices, "hevc10")} />
+        {!discOnly && <Toggle save={av1} label="My devices can play AV1"
+          hint={<>Turn on only if every TV, phone and streaming box you watch on decodes AV1 — older Apple TVs, Shields and Fire Sticks don't, and Plex would transcode on the fly. When on, each file gets a quick side-by-side test and goes to AV1 only if it's clearly smaller at the same quality; otherwise HEVC. Files with HDR10+ always stay HEVC.</>} />}
+        {discOnly
+          ? <p className="m-0 text-xs text-ink-faint">Disc copies are written as 10-bit AV1.</p>
+          : <TenBitChoice save={tenBit} transcoded={transcodingDevices(devices, "hevc10")} />}
         {s.has_gpu && (
           <Toggle save={gpu} label="Use my GPU"
             hint={`Many times faster, but files come out somewhat bigger for the same quality. ${gpuHdrSentence(s.gpu_hdr, s.gpu_hdr_av1, s.gpu_does_av1)}${s.gpu_does_av1 ? "" : " Your GPU has no AV1 encoder, so GPU mode converts to HEVC."}${s.gpu_ten_bit === false ? " Your GPU can't write 10-bit video, so its conversions of 8-bit files stay 8-bit even with \"Always 10-bit\" chosen above." : ""}`} />
