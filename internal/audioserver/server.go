@@ -250,7 +250,7 @@ func (s *Server) Handler() http.Handler {
 	return s.withCommon(mux)
 }
 
-// withCommon adds CORS (web clients) and recovers from panics.
+// withCommon adds CORS (web clients), conservative security headers, and recovers from panics.
 func (s *Server) withCommon(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
@@ -264,6 +264,9 @@ func (s *Server) withCommon(next http.Handler) http.Handler {
 		h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, x-refresh-token, x-return-tokens, Range")
 		h.Set("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS")
 		h.Set("Access-Control-Expose-Headers", "Content-Range, Content-Length, Accept-Ranges")
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "no-referrer")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
