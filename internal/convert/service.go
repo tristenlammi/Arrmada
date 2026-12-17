@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/tristenlammi/arrmada/internal/movies"
+	"github.com/tristenlammi/arrmada/internal/music"
 	"github.com/tristenlammi/arrmada/internal/series"
 	"github.com/tristenlammi/arrmada/internal/settings"
 )
@@ -104,6 +105,7 @@ type Service struct {
 	db       *sql.DB // for the swap journal; sub-stores hold their own handle
 	movies   *movies.Service
 	series   *series.Service
+	music    *music.Service
 	settings *settings.Service
 	log      *slog.Logger
 
@@ -262,7 +264,7 @@ func (s *Service) Logs() []LogLine {
 }
 
 // NewService wires the module, verifying which encoders actually work up front.
-func NewService(db *sql.DB, mv *movies.Service, sr *series.Service, set *settings.Service, ffmpeg, ffprobe, scratchDir, recycleDir string, log *slog.Logger) *Service {
+func NewService(db *sql.DB, mv *movies.Service, sr *series.Service, mu *music.Service, set *settings.Service, ffmpeg, ffprobe, scratchDir, recycleDir string, log *slog.Logger) *Service {
 	_ = os.MkdirAll(scratchDir, 0o755)
 	s := &Service{
 		db:     db,
@@ -350,6 +352,11 @@ func (s *Service) SetLibraryChanged(fn func(kind, dir string)) {
 	}
 	s.libraryChanged.Store(&fn)
 }
+
+// SetMusic wires the Music service (its library + file facts), for the library Convert
+// queue: what to index, what a converted file is worth, how a finished music swap repoints
+// the file row. nil = no music conversion.
+func (s *Service) SetMusic(m *music.Service) { s.music = m }
 
 // swapped reports a finished swap's folder.
 func (s *Service) swapped(job *Job, finalPath string) {
