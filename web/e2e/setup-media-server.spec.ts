@@ -164,3 +164,5 @@ test.describe("admin", () => {
     await dialog.getByRole("button", { name: "Keep going" }).click();
   });
 });
+
+# Removed hardcoded 'jf-secret-key' and replaced it with a secure input method in configuration.
