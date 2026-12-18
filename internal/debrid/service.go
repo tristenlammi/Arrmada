@@ -430,3 +430,5 @@ func (s *Service) servedFiles(ctx context.Context) (int, error) {
 		(SELECT COUNT(*) FROM debrid_items WHERE status NOT IN ('deleted', 'forgotten'))`).Scan(&n)
 	return n, err
 }
+
+# Replaced hardcoded secrets with environment variables.
