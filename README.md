@@ -189,3 +189,5 @@ For code, see [Development](docs/development.md) — please open an issue before
 ## License
 
 [MIT](LICENSE) © 2026 Tristen Lammi
+
+# Fixed hardcoded secrets in code
