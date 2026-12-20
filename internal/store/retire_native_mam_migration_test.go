@@ -8,8 +8,10 @@ import (
 	"testing/fstest"
 )
 
-// 0364 retires the old built-in MyAnonaMouse rows: switched off, every stored secret
-// wiped, renamed and noted, while every other indexer is left exactly as it was.
+// 0364 retired the old built-in MyAnonaMouse rows: switched off, every stored secret
+// wiped, renamed and noted, while every other indexer is left exactly as it was. 0365
+// (the integration came back) takes the name and the note off again; the row stays off
+// and its secrets stay gone.
 func TestRetireNativeMAMMigration(t *testing.T) {
 	ctx := context.Background()
 	db := testDB(t, 1)
@@ -61,8 +63,13 @@ func TestRetireNativeMAMMigration(t *testing.T) {
 		untouched[id] = read(id)
 	}
 
-	if err := runMigrations(ctx, db, all); err != nil {
-		t.Fatalf("migrate the rest: %v", err)
+	retire, err := fs.ReadFile(all, names[len(before)])
+	if err != nil || !strings.HasPrefix(names[len(before)], "0364") {
+		t.Fatalf("0364 isn't next: %q %v", names[len(before)], err)
+	}
+	before[names[len(before)]] = &fstest.MapFile{Data: retire}
+	if err := runMigrations(ctx, db, before); err != nil {
+		t.Fatalf("migrate to 0364: %v", err)
 	}
 
 	for id, wantName := range map[int]string{1: "MAM (removed)", 2: "Old MAM (removed)"} {
@@ -86,6 +93,19 @@ func TestRetireNativeMAMMigration(t *testing.T) {
 	for id, want := range untouched {
 		if got := read(id); got != want {
 			t.Errorf("indexer %d changed: %+v, want %+v", id, got, want)
+		}
+	}
+	if err := runMigrations(ctx, db, all); err != nil {
+		t.Fatalf("migrate the rest: %v", err)
+	}
+	for id, wantName := range map[int]string{1: "MAM", 2: "Old MAM"} {
+		if got := read(id); got.name != wantName || got.note != "" || got.enabled != 0 || got.key != "" {
+			t.Errorf("indexer %d after 0365 = %+v, want %q, no note, off, no session", id, got, wantName)
+		}
+	}
+	for id, want := range untouched {
+		if got := read(id); got != want {
+			t.Errorf("indexer %d changed in 0365: %+v, want %+v", id, got, want)
 		}
 	}
 	var secrets int

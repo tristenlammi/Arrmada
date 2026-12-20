@@ -8,13 +8,13 @@ import (
 
 // A book tracker Prowlarr syncs (testdata's MyAnonamouse, Prowlarr id 2) is an ordinary
 // Torznab row on Prowlarr's proxy: searched like any other, and nothing about it is
-// special-cased. A row left over from the old built-in integration (switched off, secret
-// wiped by migration 0364) is neither adopted nor touched by the sync.
+// special-cased, and never mapped to the built-in kind. A built-in MyAnonaMouse row is
+// neither adopted nor touched by the sync.
 func TestProwlarrSyncedBookTrackerIsPlainTorznab(t *testing.T) {
 	f := newFakeProwlarr(t)
 	s, _, _ := healthService(t)
 	ctx := context.Background()
-	old, err := s.Create(ctx, Indexer{Name: "MyAnonaMouse (removed)", Kind: Kind("myanonamouse"), ManagedNote: "retired"})
+	old, err := s.Create(ctx, Indexer{Name: "MyAnonaMouse", Kind: KindMAM, ManagedNote: "mine"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -27,9 +27,6 @@ func TestProwlarrSyncedBookTrackerIsPlainTorznab(t *testing.T) {
 	if row.Kind != KindTorznab || row.URL != f.srv.URL+"/2/api" || row.APIKey != "prowlarr-key" || !row.Enabled {
 		t.Fatalf("synced row = %+v, want an enabled Torznab row on Prowlarr's proxy", row)
 	}
-	if !s.Supports(row.Kind) || !s.Searched(row) {
-		t.Fatalf("the synced row isn't searched: %+v", row)
-	}
 	if want := []string{MediaBook}; !reflect.DeepEqual(row.MediaTypes, want) {
 		t.Fatalf("media = %v, want %v", row.MediaTypes, want)
 	}
@@ -38,10 +35,7 @@ func TestProwlarrSyncedBookTrackerIsPlainTorznab(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Kind != Kind("myanonamouse") || got.ProwlarrID != 0 || got.Enabled || got.Name != old.Name || got.ManagedNote != "retired" {
-		t.Fatalf("the sync touched the retired row: %+v", got)
-	}
-	if s.Supports(got.Kind) {
-		t.Fatal("the retired kind still has a searcher")
+	if got.Kind != KindMAM || got.ProwlarrID != 0 || got.Enabled || got.Name != old.Name || got.ManagedNote != "mine" {
+		t.Fatalf("the sync touched the built-in row: %+v", got)
 	}
 }

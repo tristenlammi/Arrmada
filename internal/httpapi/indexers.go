@@ -153,10 +153,15 @@ func (a *api) handleCreateIndexer(w http.ResponseWriter, r *http.Request) {
 			a.writeError(w, http.StatusBadRequest, "username and password are required for torrentleech")
 			return
 		}
+	case indexer.KindMAM:
+		if req.APIKey == "" {
+			a.writeError(w, http.StatusBadRequest, "mam_id session is required for myanonamouse")
+			return
+		}
 	case indexer.KindX1337:
 		// Public — no credentials; URL optional (mirror).
 	default:
-		a.writeError(w, http.StatusBadRequest, unknownKindMessage(kind, "unknown indexer kind"))
+		a.writeError(w, http.StatusBadRequest, "unknown indexer kind")
 		return
 	}
 	enabled := true
@@ -276,9 +281,9 @@ func (a *api) handleUpdateIndexer(w http.ResponseWriter, r *http.Request) {
 	}
 	kind := indexer.Kind(req.Kind)
 	switch kind {
-	case indexer.KindTorznab, indexer.KindNewznab, indexer.KindTorrentLeech, indexer.KindX1337:
+	case indexer.KindTorznab, indexer.KindNewznab, indexer.KindTorrentLeech, indexer.KindX1337, indexer.KindMAM:
 	default:
-		a.writeError(w, http.StatusBadRequest, unknownKindMessage(kind, "invalid kind"))
+		a.writeError(w, http.StatusBadRequest, "invalid kind")
 		return
 	}
 	// A blank key or password keeps the saved one, which only ever goes to the address it
@@ -447,6 +452,11 @@ func (a *api) handleTestIndexerSettings(w http.ResponseWriter, r *http.Request) 
 			}
 			if idx.APIKey == "" {
 				idx.APIKey = stored.APIKey
+				// A MyAnonaMouse session can be rotated by the site on any request; keeping
+				// the id lets the rotated one be saved instead of lost.
+				if idx.Kind == indexer.KindMAM {
+					idx.ID = stored.ID
+				}
 			}
 			if idx.Password == "" {
 				idx.Password = stored.Password
@@ -462,9 +472,9 @@ func (a *api) handleTestIndexerSettings(w http.ResponseWriter, r *http.Request) 
 			a.writeError(w, http.StatusBadRequest, "url is required for torznab/newznab indexers")
 			return
 		}
-	case indexer.KindTorrentLeech, indexer.KindX1337:
+	case indexer.KindTorrentLeech, indexer.KindMAM, indexer.KindX1337:
 	default:
-		a.writeError(w, http.StatusBadRequest, unknownKindMessage(idx.Kind, "unknown indexer kind"))
+		a.writeError(w, http.StatusBadRequest, "unknown indexer kind")
 		return
 	}
 	if idx.Name == "" {
@@ -487,8 +497,8 @@ func (a *api) handleTestIndexerSettings(w http.ResponseWriter, r *http.Request) 
 // blank:
 //   - another kind of indexer: a secret saved for one kind is never carried to another
 //     (hopping through a site-bound kind would otherwise let a key move address);
-//   - a new address. TorrentLeech always talks to its own site, so for a row that stays
-//     one the address sends nothing anywhere (and isn't kept);
+//   - a new address. TorrentLeech and MyAnonaMouse always talk to their own site, so for
+//     a row that stays one of them the address sends nothing anywhere (and isn't kept);
 //     nor does an empty address.
 func savedSecretMoves(kind indexer.Kind, newURL, apiKey, password string, stored indexer.Indexer) string {
 	keyKept := apiKey == "" && stored.APIKey != ""
@@ -513,22 +523,7 @@ func savedSecretMoves(kind indexer.Kind, newURL, apiKey, password string, stored
 
 // fixedSite: the kinds that always talk to their own site, whatever the address says.
 func fixedSite(kind indexer.Kind) bool {
-	return kind == indexer.KindTorrentLeech
-}
-
-// retiredKinds are indexer kinds Arrmada once had a built-in integration for and no longer
-// does; saying so (and where to go instead) beats a bare "unknown kind".
-var retiredKinds = map[indexer.Kind]string{
-	"myanonamouse": "The built-in MyAnonaMouse integration was removed. Add MyAnonaMouse in Prowlarr and let Prowlarr sync it to Arrmada instead.",
-}
-
-// unknownKindMessage is the refusal for a kind Arrmada can't use: the retired-kind
-// explanation when there is one, else fallback.
-func unknownKindMessage(kind indexer.Kind, fallback string) string {
-	if msg, ok := retiredKinds[kind]; ok {
-		return msg
-	}
-	return fallback
+	return kind == indexer.KindTorrentLeech || kind == indexer.KindMAM
 }
 
 const (
