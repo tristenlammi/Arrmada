@@ -340,9 +340,10 @@ func TestLissenConversation(t *testing.T) {
 	}
 }
 
-// Only the audiobook password signs in — never the Arrmada one, and nobody without an
-// audiobook password. Changing it (with sign-out) or removing it signs devices out, and
-// an admin switching a user off locks them out.
+// The Arrmada password signs in, and so does an audiobook password set before apps used
+// it. Someone with neither (a Plex sign-in account) can't connect. Changing the old
+// audiobook password (with sign-out) or removing it signs devices out, and an admin
+// switching a user off locks them out.
 func TestAudioPasswordAndAccess(t *testing.T) {
 	h := newHarness(t)
 	ctx := context.Background()
@@ -357,14 +358,40 @@ func TestAudioPasswordAndAccess(t *testing.T) {
 		return code, obj1(t, l["user"])["accessToken"].(string)
 	}
 
-	if code, _ := login("reader", "correct-horse-1"); code != 401 {
-		t.Fatalf("Arrmada password accepted: HTTP %d", code)
+	if code, _ := login("reader", "correct-horse-1"); code != 200 {
+		t.Fatalf("Arrmada password: HTTP %d", code)
+	}
+	if code, _ := login("reader", "listen-pass-1"); code != 200 {
+		t.Fatalf("the audiobook password from before: HTTP %d", code)
 	}
 	if err := h.srv.Accounts.RemovePassword(ctx, u.ID); err != nil {
 		t.Fatal(err)
 	}
 	if code, _ := login("reader", "listen-pass-1"); code != 401 {
-		t.Fatalf("login with no audiobook password set: HTTP %d", code)
+		t.Fatalf("a removed audiobook password still signs in: HTTP %d", code)
+	}
+	code, arrmadaTok := login("reader", "correct-horse-1")
+	if code != 200 {
+		t.Fatalf("Arrmada password after removing the old one: HTTP %d", code)
+	}
+	if !h.srv.Accounts.HasPassword(ctx, u.ID) || !h.srv.Accounts.HasAccountPassword(ctx, u.ID) || h.srv.Accounts.HasOldPassword(ctx, u.ID) {
+		t.Fatal("password state after removing the old one is wrong")
+	}
+
+	// A Plex sign-in account holds a random password nobody knows (password_login 0):
+	// it can't sign in, and a phone signed in before stops working.
+	if _, err := h.srv.Accounts.db.ExecContext(ctx, `UPDATE users SET password_login = 0 WHERE id = ?`, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := login("reader", "correct-horse-1"); code != 401 {
+		t.Fatalf("an account with no password of its own signed in: HTTP %d", code)
+	}
+	h.token = arrmadaTok
+	if code, _ := h.do("GET", "/api/me", nil, nil); code != 401 {
+		t.Fatalf("device kept its sign-in with no password left on the account: HTTP %d", code)
+	}
+	if h.srv.Accounts.HasPassword(ctx, u.ID) || h.srv.Accounts.PasswordsSet(ctx)[u.ID] {
+		t.Fatal("an account with no password counts as having one")
 	}
 	if err := h.srv.Accounts.SetPassword(ctx, u.ID, "short", false); err == nil {
 		t.Fatal("a too-short password was accepted")

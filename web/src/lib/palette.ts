@@ -66,7 +66,7 @@ function meItems(v: PaletteViewer): PaletteItem[] {
   out.push(
     me("account", "Password and two-factor", "password change two-factor two factor 2fa totp authenticator sign out other devices sessions security"),
     me("api-keys", "Personal API keys", "api key keys token script n8n home assistant"),
-    { id: "page:/audiobooks?tab=apps", group: "pages", label: "Audiobook apps & password", hint: "Audiobooks", keywords: "listening apps lissen audiobook password", to: "/audiobooks?tab=apps" },
+    { id: "page:/audiobooks?tab=apps", group: "pages", label: "Audiobook apps", hint: "Audiobooks", keywords: "listening apps lissen audiobook password", to: "/audiobooks?tab=apps" },
   );
   return out;
 }

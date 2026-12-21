@@ -21,7 +21,7 @@ import (
 
 // The audiobook server's pages in Arrmada: the admin panel (switch it on, who may
 // connect, devices, listening overview, Audiobookshelf import) and each user's own
-// page (address, their audiobook password, devices, places with restore, listening).
+// page (address, the password apps sign in with, devices, places with restore, listening).
 
 func (a *api) audioHostPort() string {
 	if p := strings.TrimSpace(os.Getenv("ARRMADA_AUDIOBOOK_HOST_PORT")); p != "" {
@@ -294,7 +294,12 @@ func (a *api) handleMyAudio(w http.ResponseWriter, r *http.Request) {
 	out := a.audioConnection(r)
 	out["username"] = u.Username
 	out["allowed"] = a.deps.AudioServer.Allowed(ctx, u)
+	// Apps sign in with the Arrmada password. account_password says whether this person
+	// has one (a Plex or Jellyfin sign-in account doesn't until they set it), and
+	// old_password whether a separate audiobook password from before still works too.
 	out["has_password"] = a.deps.AudioServer.Accounts.HasPassword(ctx, u.ID)
+	out["account_password"] = a.deps.AudioServer.Accounts.HasAccountPassword(ctx, u.ID)
+	out["old_password"] = a.deps.AudioServer.Accounts.HasOldPassword(ctx, u.ID)
 	out["min_password_length"] = audioserver.MinPasswordLength
 	// What setting the password will ask for (handleSetMyAudioPassword).
 	if need, err := a.keyStepUp(r, u); err == nil {

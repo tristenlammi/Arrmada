@@ -885,7 +885,9 @@ export interface AudioPlace { item_key: string; book_id: number; title: string; 
 export interface AudioOffer { history_id: number; position: number; at: number; device?: string; reason: string }
 /** A place an app removed ("discard progress"), restorable for 90 days. device is who removed it. */
 export interface AudioRemoved { item_key: string; book_id: number; title: string; author?: string; cover_url?: string; position: number; duration: number; finished: boolean; discarded_at: number; device?: string }
-export interface MyAudio extends AudioConnection { username: string; allowed: boolean; has_password: boolean; min_password_length: number; devices: AudioDevice[]; places: AudioPlace[]; removed: AudioRemoved[];
+export interface MyAudio extends AudioConnection { username: string; allowed: boolean;
+  /** has_password: an app can sign in. account_password: with their Arrmada password (a Plex or Jellyfin sign-in account has none until they set it). old_password: a separate audiobook password from before still works too. */
+  has_password: boolean; account_password?: boolean; old_password?: boolean; min_password_length: number; devices: AudioDevice[]; places: AudioPlace[]; removed: AudioRemoved[];
   /** What setting the password asks for: the account password, a two-factor code, or (no password to ask for) a recent sign-in. */
   password_required?: boolean; code_required?: boolean; reauth_required?: boolean }
 /** What a timeline row is: the place moved (applied), the place just before a change (before), a place an app sent that

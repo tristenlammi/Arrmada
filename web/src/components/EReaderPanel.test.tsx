@@ -22,8 +22,8 @@ describe("EReaderPanel", () => {
   it("shows the address, the password to use and every reader app", () => {
     show({ has: true, allowed: true });
     expect(screen.getByText(opdsAddress(window.location.origin))).toBeTruthy();
-    expect(screen.getByText(/audiobook & e-reader password/)).toBeTruthy();
-    expect(screen.getByText(/not your Arrmada password/)).toBeTruthy();
+    expect(screen.getByText("Arrmada password")).toBeTruthy();
+    expect(screen.queryByRole("link", { name: /set a password/ })).toBeNull();
     for (const a of READER_APPS) expect(screen.getByText(a.name)).toBeTruthy();
     expect(screen.getByText(/Apple Books can't open OPDS/)).toBeTruthy();
   });
@@ -39,8 +39,8 @@ describe("EReaderPanel", () => {
 
   it("points to where the password is set when there isn't one", () => {
     show({ has: false, allowed: true });
-    const link = screen.getByRole("link", { name: /set it in Audiobooks/ });
-    expect(link.getAttribute("href")).toBe("/audiobooks?tab=apps");
+    const link = screen.getByRole("link", { name: /set a password on your Me page/ });
+    expect(link.getAttribute("href")).toBe("/me");
   });
 
   it("copies the catalogue address", () => {

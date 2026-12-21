@@ -3,8 +3,7 @@
 // onto the device, the way listening apps reach the audiobooks.
 //
 // Readers sign in with HTTP Basic on every request: the person's Arrmada username and
-// their audiobook password (one password for listening and reading apps, kept by the
-// audiobook server). Their Arrmada password is never accepted here. The catalogue shows
+// password, the same sign-in listening apps use (audioserver.Accounts). The catalogue shows
 // what My shelf shows — every library book that has an ebook — minus anything the
 // always-on adult filter catches.
 //
@@ -34,7 +33,7 @@ type Library interface {
 	KeyIndex(ctx context.Context, list []books.Book) map[string]books.Book
 }
 
-// Authenticator checks a username and audiobook password (audioserver.Accounts). It
+// Authenticator checks a username and password (audioserver.Accounts). It
 // answers audioserver.ErrBadLogin for a wrong pair and audioserver.ErrNoAccess for an
 // account that may not connect.
 type Authenticator interface {
@@ -212,5 +211,5 @@ func (h *Handler) signedIn(next userHandler) http.HandlerFunc {
 
 func challenge(w http.ResponseWriter) {
 	w.Header().Set("WWW-Authenticate", realm)
-	http.Error(w, "Sign in with your username and your audiobook & e-reader password.", http.StatusUnauthorized)
+	http.Error(w, "Sign in with your Arrmada username and password.", http.StatusUnauthorized)
 }

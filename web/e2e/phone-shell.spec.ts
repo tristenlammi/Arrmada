@@ -34,7 +34,7 @@ test.describe("requester at 375px", () => {
     await bar.getByRole("link", { name: "Me" }).click();
     await expect(page.getByRole("heading", { level: 1, name: "deckhand" })).toBeVisible();
     await expect(page.getByRole("link", { name: "Calendar" })).toBeVisible();
-    await expect(page.getByRole("link", { name: "Audiobook apps & password" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "Audiobook apps", exact: true })).toBeVisible();
   });
 
   test("an old /books bookmark lands on the shelf", async ({ page, api }) => {

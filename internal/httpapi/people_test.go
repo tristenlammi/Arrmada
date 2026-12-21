@@ -134,7 +134,8 @@ func TestPeopleLastSeenFromSessionsAndAudio(t *testing.T) {
 		t.Errorf("kid audio = %+v", k)
 	}
 	q := byName["quiet"]
-	if q.Sessions != 0 || q.LastSeen != 0 || q.AudioAllowed || q.AudioEligible || q.AudioPasswordSet {
+	// quiet has an Arrmada password, which is what apps sign in with, so "password set".
+	if q.Sessions != 0 || q.LastSeen != 0 || q.AudioAllowed || q.AudioEligible || !q.AudioPasswordSet {
 		t.Errorf("quiet = %+v, want never seen, switched off, read-only", q)
 	}
 

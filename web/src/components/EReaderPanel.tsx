@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../lib/api";
 import { useMe } from "../lib/me";
@@ -7,13 +7,13 @@ import { Card } from "../pages/audiobooks/shared";
 
 // EReaderPanel is "Read on your e-reader": the OPDS catalogue's address, the sign-in, and
 // a line of setup for each reader app that speaks OPDS. Readers sign in with the person's
-// username and their audiobook & e-reader password (the same one listening apps use), so
-// the panel says whether that's set and where to set it.
+// Arrmada username and password (as listening apps do). Someone who only signs in with
+// Plex or Jellyfin has no password yet, so the panel says where to set one.
 //
 // It's a lazy chunk on My shelf and Audiobooks → Apps & devices; nothing here is on a
 // requester's first load.
 
-/** What the panel knows about the person's audiobook & e-reader password; undefined = look it up. */
+/** Whether the person has an Arrmada password and may connect; undefined = look it up. */
 export type ReaderPassword = { has: boolean; allowed: boolean } | null;
 
 /** The catalogue's address on the origin this page was opened from. */
@@ -51,9 +51,8 @@ function CopyField({ label, value, note }: { label: string; value: string; note?
   );
 }
 
-/** password: the person's password state (undefined: the panel looks it up). passwordCard: the
- *  form to set it, where the page has one (Audiobooks); elsewhere the panel links there. */
-export function EReaderPanel({ password, passwordCard }: { password?: ReaderPassword; passwordCard?: ReactNode }) {
+/** password: the person's password state (undefined: the panel looks it up). */
+export function EReaderPanel({ password }: { password?: ReaderPassword }) {
   const { user, external } = useMe();
   // The Audiobooks page already has the answer; My shelf asks for it.
   const lookup = password === undefined;
@@ -62,7 +61,7 @@ export function EReaderPanel({ password, passwordCard }: { password?: ReaderPass
     if (!lookup) return;
     let live = true;
     api.myAudio()
-      .then((d) => { if (live) setFetched({ has: d.has_password, allowed: d.allowed }); })
+      .then((d) => { if (live) setFetched({ has: d.account_password ?? d.has_password, allowed: d.allowed }); })
       .catch(() => { if (live) setFetched(null); });
     return () => { live = false; };
   }, [lookup]);
@@ -79,12 +78,9 @@ export function EReaderPanel({ password, passwordCard }: { password?: ReaderPass
           <CopyField label="Catalogue address (OPDS)" value={address} note={!https && !external ? "At home" : undefined} />
           {user?.username && <CopyField label="Username" value={user.username} />}
           <p className="m-0 mb-3 text-sm text-ink-dim">
-            Password: your <b>audiobook &amp; e-reader password</b> — not your Arrmada password.{" "}
-            {passwordCard ? null : known?.has === false
-              ? <>You haven't set one yet: <Link to="/audiobooks?tab=apps" className="font-semibold" style={{ color: "var(--accent-text)" }}>set it in Audiobooks → Apps &amp; devices</Link>.</>
-              : <>Change it in <Link to="/audiobooks?tab=apps" className="font-semibold" style={{ color: "var(--accent-text)" }}>Audiobooks → Apps &amp; devices</Link>; it's the one listening apps use too.</>}
+            Password: your <b>Arrmada password</b>, the one you use on this site.
+            {known?.has === false && <>{" "}Your account doesn't have one yet because you sign in with Plex or Jellyfin: <Link to="/me" className="font-semibold" style={{ color: "var(--accent-text)" }}>set a password on your Me page</Link>.</>}
           </p>
-          {passwordCard && <div className="mb-3">{passwordCard}</div>}
           <ul className="m-0 mb-3 flex list-none flex-col gap-1.5 p-0">
             {READER_APPS.map((a) => (
               <li key={a.name} className="rounded-lg px-3 py-2 text-sm" style={{ background: "var(--panel-2)", border: "1px solid var(--line-soft)" }}>

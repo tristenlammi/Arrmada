@@ -485,6 +485,8 @@ func (s *Service) SetPassword(ctx context.Context, id int64, password string) er
 	_, _ = s.db.ExecContext(ctx, `DELETE FROM sessions WHERE user_id = ?`, id)
 	_, _ = s.db.ExecContext(ctx, `DELETE FROM user_trusted_devices WHERE user_id = ?`, id)
 	_, _ = s.db.ExecContext(ctx, `DELETE FROM api_keys WHERE user_id = ?`, id)
+	// Listening apps sign in with this password too, so they sign in again with the new one.
+	_, _ = s.db.ExecContext(ctx, `UPDATE audio_tokens SET revoked = 1 WHERE user_id = ?`, id)
 	return nil
 }
 
@@ -531,7 +533,7 @@ func (s *Service) RevokeUserSessions(ctx context.Context, id int64) (int64, erro
 			return err
 		}
 		// "Everywhere" includes the scripts holding their personal API keys, and the
-		// listening apps signed in with the audiobook password.
+		// listening apps signed in with their password.
 		if _, err = tx.ExecContext(ctx, `DELETE FROM api_keys WHERE user_id = ?`, id); err != nil {
 			return err
 		}

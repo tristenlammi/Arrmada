@@ -20,8 +20,10 @@ import (
 	"github.com/tristenlammi/arrmada/internal/auth"
 )
 
-// Sign-in for listening apps. Each person sets an audiobook-server password in Arrmada;
-// without one they can't connect, and their Arrmada password is never accepted here.
+// Sign-in for listening apps: the person's Arrmada username and password. Someone who
+// only signs in with Plex or Jellyfin has no password anyone knows, so they set one on
+// their account first. An audiobook password set before the two were merged (the
+// audio_passwords table) still signs in, so nobody was locked out by the change.
 // A sign-in on a device is a token "family": a long-lived
 // token (older clients keep one forever), an access token and a refresh token (newer
 // Audiobookshelf clients refresh when the access token expires). Revoking a device
@@ -97,10 +99,10 @@ func newAccounts(db *sql.DB, users *auth.Service, allowed func(context.Context, 
 		logins: map[string]rememberedLogin{}, loginKey: key}
 }
 
-// Authenticate checks a username and audiobook password for a client that signs in on
-// every request instead of holding a token — e-reader apps browsing the OPDS catalogue
-// send HTTP Basic each time. Arrmada's own password is never accepted, the bcrypt timing
-// guard is the same as Login's, and the account must be allowed to connect (ErrNoAccess,
+// Authenticate checks a username and password for a client that signs in on every
+// request instead of holding a token — e-reader apps browsing the OPDS catalogue send
+// HTTP Basic each time. It takes the passwords Login takes, the bcrypt timing guard is
+// the same as Login's, and the account must be allowed to connect (ErrNoAccess,
 // said only once the password is right).
 //
 // A feed page and its fifty covers would otherwise cost fifty-one bcrypt runs, so a
@@ -117,13 +119,11 @@ func (a *Accounts) Authenticate(ctx context.Context, username, password string) 
 		var err error
 		u, err = a.users.UserByUsername(ctx, username)
 		if err == nil {
-			hash = a.passwordHash(ctx, u.ID)
-		}
-		if err != nil || hash == "" {
+			hash = a.matchPassword(ctx, u.ID, password)
+		} else {
 			_ = bcrypt.CompareHashAndPassword(dummyHash, []byte(password))
-			return nil, errBadLogin
 		}
-		if bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) != nil {
+		if hash == "" {
 			return nil, errBadLogin
 		}
 		a.remember(key, u.ID, hash)
@@ -152,7 +152,7 @@ func (a *Accounts) remembered(ctx context.Context, key, username string) (*auth.
 		return nil, false
 	}
 	u, err := a.users.UserByID(ctx, e.userID)
-	if err != nil || !strings.EqualFold(u.Username, username) || a.passwordHash(ctx, e.userID) != e.hash {
+	if err != nil || !strings.EqualFold(u.Username, username) || !a.stillValid(ctx, e.userID, e.hash) {
 		a.mu.Lock()
 		delete(a.logins, key)
 		a.mu.Unlock()
@@ -178,7 +178,7 @@ func (a *Accounts) remember(key string, userID int64, hash string) {
 	a.logins[key] = rememberedLogin{userID: userID, hash: hash, until: now.Add(rememberLogin)}
 }
 
-// Login checks a username and audiobook-server password and issues a token family.
+// Login checks a username and password and issues a token family.
 func (a *Accounts) Login(ctx context.Context, username, password, client string) (*auth.User, Tokens, error) {
 	u, err := a.verify(ctx, username, password)
 	if err != nil {
@@ -193,17 +193,13 @@ func (a *Accounts) Login(ctx context.Context, username, password, client string)
 
 func (a *Accounts) verify(ctx context.Context, username, password string) (*auth.User, error) {
 	u, err := a.users.UserByUsername(ctx, username)
-	var hash string
-	if err == nil {
-		hash = a.passwordHash(ctx, u.ID)
-	}
-	if err != nil || hash == "" || u.Disabled {
+	if err != nil || u.Disabled {
 		// Spend a real bcrypt cycle anyway, so timing doesn't reveal which usernames
 		// exist or have a password set.
 		_ = bcrypt.CompareHashAndPassword(dummyHash, []byte(password))
 		return nil, errBadLogin
 	}
-	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) != nil {
+	if a.matchPassword(ctx, u.ID, password) == "" {
 		return nil, errBadLogin
 	}
 	return u, nil
@@ -211,21 +207,67 @@ func (a *Accounts) verify(ctx context.Context, username, password string) (*auth
 
 var dummyHash, _ = bcrypt.GenerateFromPassword([]byte("arrmada-audiobook-timing-guard"), bcrypt.DefaultCost)
 
-func (a *Accounts) passwordHash(ctx context.Context, userID int64) string {
+// accountHash is the hash of the person's Arrmada password, "" when nobody knows one
+// (a Plex or Jellyfin sign-in account holds a random password, marked password_login 0).
+func (a *Accounts) accountHash(ctx context.Context, userID int64) string {
+	var h string
+	_ = a.db.QueryRowContext(ctx, `SELECT password_hash FROM users WHERE id = ? AND password_login = 1`, userID).Scan(&h)
+	return h
+}
+
+// oldHash is the hash of an audiobook password set before apps used the Arrmada one.
+func (a *Accounts) oldHash(ctx context.Context, userID int64) string {
 	var h string
 	_ = a.db.QueryRowContext(ctx, `SELECT hash FROM audio_passwords WHERE user_id = ?`, userID).Scan(&h)
 	return h
 }
 
-// HasPassword reports whether a user has set an audiobook-server password.
-func (a *Accounts) HasPassword(ctx context.Context, userID int64) bool {
-	return a.passwordHash(ctx, userID) != ""
+// matchPassword returns the stored hash password matches: the Arrmada password first,
+// then an old audiobook password. "" means neither. It always spends at least one bcrypt
+// compare, so the timing doesn't say whether the account has a password.
+func (a *Accounts) matchPassword(ctx context.Context, userID int64, password string) string {
+	tried := false
+	for _, h := range []string{a.accountHash(ctx, userID), a.oldHash(ctx, userID)} {
+		if h == "" {
+			continue
+		}
+		tried = true
+		if bcrypt.CompareHashAndPassword([]byte(h), []byte(password)) == nil {
+			return h
+		}
+	}
+	if !tried {
+		_ = bcrypt.CompareHashAndPassword(dummyHash, []byte(password))
+	}
+	return ""
 }
 
-// PasswordsSet returns the ids of users who have set a password.
+// stillValid reports whether hash is still one of the person's passwords.
+func (a *Accounts) stillValid(ctx context.Context, userID int64, hash string) bool {
+	return hash != "" && (hash == a.accountHash(ctx, userID) || hash == a.oldHash(ctx, userID))
+}
+
+// HasPassword reports whether a user has a password an app can sign in with: an
+// Arrmada password, or an old audiobook password.
+func (a *Accounts) HasPassword(ctx context.Context, userID int64) bool {
+	return a.accountHash(ctx, userID) != "" || a.oldHash(ctx, userID) != ""
+}
+
+// HasAccountPassword reports whether the person has an Arrmada password of their own.
+func (a *Accounts) HasAccountPassword(ctx context.Context, userID int64) bool {
+	return a.accountHash(ctx, userID) != ""
+}
+
+// HasOldPassword reports whether the person still has a separate audiobook password.
+func (a *Accounts) HasOldPassword(ctx context.Context, userID int64) bool {
+	return a.oldHash(ctx, userID) != ""
+}
+
+// PasswordsSet returns the ids of users who have a password an app can sign in with.
 func (a *Accounts) PasswordsSet(ctx context.Context) map[int64]bool {
 	out := map[int64]bool{}
-	rows, err := a.db.QueryContext(ctx, `SELECT user_id FROM audio_passwords`)
+	rows, err := a.db.QueryContext(ctx, `SELECT user_id FROM audio_passwords
+		UNION SELECT id FROM users WHERE password_login = 1 AND password_hash <> ''`)
 	if err != nil {
 		return out
 	}
@@ -239,11 +281,12 @@ func (a *Accounts) PasswordsSet(ctx context.Context) map[int64]bool {
 	return out
 }
 
-// MinPasswordLength is the shortest audiobook-server password accepted.
+// MinPasswordLength is the shortest separate audiobook password accepted.
 const MinPasswordLength = 8
 
-// SetPassword sets (or changes) a user's audiobook-server password. signOut also signs
-// out every device already connected — what you want after a change, not the first time.
+// SetPassword sets (or changes) a user's separate audiobook password. Arrmada's pages no
+// longer offer one (apps use the Arrmada password); the API still does. signOut also
+// signs out every device already connected.
 func (a *Accounts) SetPassword(ctx context.Context, userID int64, password string, signOut bool) error {
 	if len([]rune(password)) < MinPasswordLength {
 		return fmt.Errorf("use at least %d characters", MinPasswordLength)
@@ -267,7 +310,8 @@ func (a *Accounts) SetPassword(ctx context.Context, userID int64, password strin
 	return err
 }
 
-// RemovePassword removes a user's password and signs out all their devices.
+// RemovePassword removes a user's separate audiobook password and signs out all their
+// devices, which then sign in again with the Arrmada password.
 func (a *Accounts) RemovePassword(ctx context.Context, userID int64) error {
 	if _, err := a.db.ExecContext(ctx, `DELETE FROM audio_passwords WHERE user_id = ?`, userID); err != nil {
 		return err

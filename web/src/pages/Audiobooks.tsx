@@ -5,7 +5,6 @@ import { appsFor, devicePlatform, newDevice, type AudioApp, type DevicePlatform 
 import { usePoll } from "../lib/usePoll";
 import { ApiError, api, type AudioListening, type AudioPlace, type AudioRemoved, type AudioShelf, type MyAudio } from "../lib/api";
 import { useMe } from "../lib/me";
-import { signOut as signOutNow } from "../lib/session";
 import { posterThumb } from "../lib/img";
 import { lazyPage } from "../lib/lazyPage";
 import { useTabParam } from "../lib/useTabParam";
@@ -16,7 +15,7 @@ import { ShelfRow } from "../components/audiobooks/ShelfRow";
 import { AllAudiobooks } from "../components/audiobooks/AllAudiobooks";
 import { BookSheet } from "../components/audiobooks/BookSheet";
 import { Cover } from "../components/audiobooks/BookCard";
-import { Card, DailyBars, DaysPicker, Field, Loading, Sessions, Totals, addresses, danger, fmtAgo, fmtClock, ghost, inputStyle, primary } from "./audiobooks/shared";
+import { Card, DailyBars, DaysPicker, Field, Loading, Sessions, Totals, addresses, danger, fmtAgo, fmtClock, ghost, primary } from "./audiobooks/shared";
 import { Page } from "../ui/Page";
 
 // The admin tabs are their own chunk: requesters never download them.
@@ -27,7 +26,7 @@ const EReaderPanel = lazyPage(() => import("../components/EReaderPanel"), "ERead
 // Audiobooks is where people listen. Everyone gets Listen — their shelves, the whole
 // library and a sheet for each book, played right here in the mini-player — and Apps &
 // devices: how to connect a listening app (Lissen, or anything that speaks
-// Audiobookshelf), their audiobook password and their devices. Admins also get who may
+// Audiobookshelf), the password it takes and their devices. Admins also get who may
 // connect and everyone's listening (how much and when — never what); the server's own
 // settings are in Settings → Book server, and the Audiobookshelf import in Settings →
 // Import & migrate. Nobody sees anyone else's places.
@@ -174,12 +173,7 @@ function AppsView() {
   const { external, booksEnabled } = useMe();
   const [data, setData] = useState<MyAudio | null>(null);
   const [error, setError] = useState<string | null>(null);
-  // The app picked in the listening setup lives here, not in AppSetup: while the setup
-  // shows its password step, the e-reader box points there rather than showing the same
-  // form twice, and deciding both in one render means the two forms are never on screen
-  // together (an effect syncing it up afterwards left both for a frame).
   const [pick, setPick] = useState<AudioApp["id"] | null>(null);
-  const setupAsks = pick !== null && pick !== "web";
   const load = () => api.myAudio().then(setData).catch((e) => setError((e as Error).message));
   useEffect(() => { load(); }, []);
   if (!data) return <Loading error={error} />;
@@ -195,9 +189,7 @@ function AppsView() {
       {data.devices.length > 0 && <DevicesCard data={data} onChange={load} />}
       {booksEnabled && (
         <Suspense fallback={null}>
-          <EReaderPanel password={{ has: data.has_password, allowed: data.allowed }} passwordCard={setupAsks
-            ? <span className="text-sm text-ink-dim">Set or change it in step 2 of Set up listening, above.</span>
-            : <PasswordCard data={data} onSaved={setData} />} />
+          <EReaderPanel password={{ has: hasAccountPassword(data), allowed: data.allowed }} />
         </Suspense>
       )}
       <div className="rounded-xl px-4 py-2.5 text-sm text-ink-dim" style={{ background: "var(--panel-2)", border: "1px solid var(--line-soft)" }}>
@@ -208,8 +200,8 @@ function AppsView() {
 }
 
 // AppSetup walks someone through listening: pick how (this page, or an app for their
-// phone — only apps actually tried with Arrmada are called working), then for an app set
-// the audiobook password, type in the exact fields, and wait for the phone to sign in,
+// phone — only apps actually tried with Arrmada are called working), then for an app the
+// password it takes, the exact fields to type in, and a wait for the phone to sign in,
 // which ticks green on its own.
 function AppSetup({ data, external, onData, pick, onPick }: {
   data: MyAudio; external: boolean; onData: (d: MyAudio) => void; pick: AudioApp["id"] | null; onPick: (id: AudioApp["id"] | null) => void;
@@ -269,8 +261,8 @@ function AppSetup({ data, external, onData, pick, onPick }: {
                 {platform === "ios" && <> Listening right here works on an iPhone today.</>}
               </li>
             )}
-            <Step n={2} title="Set your audiobook & e-reader password" done={data.has_password}>
-              <PasswordCard data={data} onSaved={onData} />
+            <Step n={2} title="Your password" done={data.has_password}>
+              <PasswordNote data={data} onSaved={onData} />
             </Step>
             <Step n={3} title={`Enter these in ${chosen.name}`} done={false}>
               {!data.enabled && <div className="mb-2 text-sm" style={{ color: "var(--avoid-text)" }}>The audiobook server is switched off at the moment, so apps can't connect yet.</div>}
@@ -280,7 +272,7 @@ function AppSetup({ data, external, onData, pick, onPick }: {
               {servers.map((s, i) => <Field key={i} label={s.label} value={s.value} note={s.note} />)}
               {external && !data.public_url && <div className="mb-2 text-sm text-ink-dim">The server address works on the home network. Open this page at home to see it.</div>}
               <Field label="Username" value={data.username} />
-              <div className="text-sm text-ink-faint">Password: your audiobook &amp; e-reader password from step 2 — not your Arrmada password.</div>
+              <div className="text-sm text-ink-faint">Password: {hasAccountPassword(data) ? "your Arrmada password." : "the Arrmada password you set in step 2."}</div>
             </Step>
             {data.has_password && <WaitForDevice data={data} onData={onData} />}
           </>
@@ -352,87 +344,43 @@ function DevicesCard({ data, onChange }: { data: MyAudio; onChange: () => void }
   );
 }
 
-function PasswordCard({ data, onSaved }: { data: MyAudio; onSaved: (d: MyAudio) => void }) {
+// PasswordNote says which password apps take: the Arrmada one. Someone who only signs in
+// with Plex or Jellyfin has none yet and is sent to Me to set it. An audiobook password
+// set before apps used the Arrmada one still works, and can be removed here.
+function PasswordNote({ data, onSaved }: { data: MyAudio; onSaved: (d: MyAudio) => void }) {
   const confirm = useConfirm();
-  const [open, setOpen] = useState(!data.has_password);
-  const [pw, setPw] = useState("");
-  const [again, setAgain] = useState("");
-  const [signOut, setSignOut] = useState(true);
-  // Proof it's you, as making an API key asks: your Arrmada password, a two-factor code
-  // when that's on, or (no password to ask for) a recent sign-in.
-  const [current, setCurrent] = useState("");
-  const [code, setCode] = useState("");
-  const [reauth, setReauth] = useState(!!data.reauth_required);
   const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
-  const min = data.min_password_length || 8;
-  const problem = pw.length > 0 && pw.length < min ? `At least ${min} characters.` : again.length > 0 && pw !== again ? "The passwords don't match." : null;
-  const proofMissing = (data.password_required && !current) || (data.code_required && !code.trim());
-  const save = async () => {
-    setBusy(true); setMsg(null);
-    try {
-      const d = await api.setAudioPassword(pw, data.has_password && signOut, {
-        ...(data.password_required ? { current_password: current } : {}),
-        ...(data.code_required ? { code: code.trim() } : {}),
-      });
-      onSaved(d); setPw(""); setAgain(""); setCurrent(""); setCode(""); setOpen(false);
-      setMsg({ ok: true, text: data.has_password ? "Password changed." : "Password set — you can sign in from an app now." });
-    } catch (e) {
-      if (e instanceof ApiError && e.body?.code === "reauth") setReauth(true);
-      setMsg({ ok: false, text: (e as Error).message });
-    } finally { setBusy(false); }
-  };
+  const [error, setError] = useState<string | null>(null);
   const remove = async () => {
-    const ok = await confirm({ title: "Remove your audiobook & e-reader password?", body: "Your listening apps will be signed out, and neither they nor your e-reader apps can connect until you set a new one.", confirmLabel: "Remove", tone: "danger" });
+    const ok = await confirm({ title: "Remove your old audiobook password?", body: "Your listening apps will be signed out. Sign them in again with your Arrmada password.", confirmLabel: "Remove", tone: "danger" });
     if (!ok) return;
-    setBusy(true); setMsg(null);
-    try { onSaved(await api.removeAudioPassword()); setOpen(true); } catch (e) { setMsg({ ok: false, text: (e as Error).message }); } finally { setBusy(false); }
+    setBusy(true); setError(null);
+    try { onSaved(await api.removeAudioPassword()); } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   };
   return (
-    <Card
-      title="Audiobook & e-reader password"
-      note={data.has_password
-        ? "Set. Listening apps and e-reader apps sign in with your username and this password — it unlocks both."
-        : "Not set yet — set one to connect a listening or e-reader app. It's separate from your Arrmada password."}
-      right={data.has_password && !open ? (
-        <div className="flex flex-none gap-2">
-          <button onClick={() => setOpen(true)} className="rounded-lg px-2.5 py-1 text-sm font-semibold" style={ghost}>Change</button>
-          <button onClick={remove} disabled={busy} className="rounded-lg px-2.5 py-1 text-sm font-semibold disabled:opacity-60" style={danger}>Remove</button>
-        </div>
-      ) : undefined}
-    >
-      {open && reauth && (
-        <div className="flex max-w-[420px] flex-col gap-2">
-          <p className="m-0 text-sm text-ink-dim">For your safety, this password can only be set within 15 minutes of signing in. Sign out and sign in again, then set it.</p>
-          <div><button type="button" onClick={() => { void signOutNow(); }} className="rounded-lg px-3 py-1.5 text-base font-semibold" style={ghost}>Sign out to sign in again</button></div>
-        </div>
+    <div className="flex flex-col gap-1.5 text-sm text-ink-dim">
+      {hasAccountPassword(data) ? (
+        <p className="m-0">Apps sign in with your <b>Arrmada username and password</b>, the ones you use on this site.</p>
+      ) : (
+        <p className="m-0">
+          Apps sign in with an Arrmada password, and your account doesn't have one yet because you sign in with Plex or Jellyfin.{" "}
+          <Link to="/me" className="font-semibold" style={{ color: "var(--accent-text)" }}>Set a password on your Me page</Link>, then use it in the app. You can keep signing in here the way you do now.
+        </p>
       )}
-      {open && !reauth && (
-        <form onSubmit={(e) => { e.preventDefault(); if (!problem && !proofMissing && pw && pw === again) save(); }} className="flex max-w-[420px] flex-col gap-2">
-          <input type="password" autoComplete="new-password" value={pw} onChange={(e) => setPw(e.target.value)} placeholder={data.has_password ? "New password" : "Password"} aria-label={data.has_password ? "New password" : "Password"} className="rounded-lg px-3 py-1.5 text-base" style={inputStyle} />
-          <input type="password" autoComplete="new-password" value={again} onChange={(e) => setAgain(e.target.value)} placeholder="Type it again" aria-label="Password again" className="rounded-lg px-3 py-1.5 text-base" style={inputStyle} />
-          {data.has_password && (
-            <label className="flex items-center gap-2 text-sm text-ink-dim">
-              <input type="checkbox" checked={signOut} onChange={(e) => setSignOut(e.target.checked)} />
-              Sign out my apps (they'll need the new password)
-            </label>
-          )}
-          {data.password_required && (
-            <input type="password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} placeholder="Your Arrmada password" aria-label="Your Arrmada password, to make sure it's you" className="rounded-lg px-3 py-1.5 text-base" style={inputStyle} />
-          )}
-          {data.code_required && (
-            <input value={code} onChange={(e) => setCode(e.target.value)} inputMode="numeric" autoComplete="one-time-code" placeholder="Two-factor code" aria-label="Two-factor code, from your authenticator app or a recovery code" className="rounded-lg px-3 py-1.5 text-base" style={inputStyle} />
-          )}
-          {problem && <div className="text-sm" style={{ color: "var(--avoid-text)" }}>{problem}</div>}
-          <div className="flex gap-2">
-            <button type="submit" disabled={busy || !!problem || !!proofMissing || !pw || pw !== again} className="rounded-lg px-3.5 py-1.5 text-base font-semibold disabled:opacity-50" style={primary}>{data.has_password ? "Change password" : "Set password"}</button>
-            {data.has_password && <button type="button" onClick={() => { setOpen(false); setPw(""); setAgain(""); }} className="rounded-lg px-3 py-1.5 text-base font-semibold" style={ghost}>Cancel</button>}
-          </div>
-        </form>
+      {data.old_password && (
+        <p className="m-0">
+          Your old audiobook password still works too.{" "}
+          <button type="button" onClick={remove} disabled={busy} className="font-semibold disabled:opacity-60" style={{ color: "var(--reject-text)" }}>Remove it</button>
+        </p>
       )}
-      {msg && <div className="mt-2 text-sm" style={{ color: msg.ok ? "var(--good-text)" : "var(--reject-text)" }}>{msg.text}</div>}
-    </Card>
+      {error && <div style={{ color: "var(--reject-text)" }}>{error}</div>}
+    </div>
   );
+}
+
+/** Whether the person has an Arrmada password of their own (older servers only say has_password). */
+function hasAccountPassword(d: MyAudio): boolean {
+  return d.account_password ?? d.has_password;
 }
 
 // RemovedCard lists places an app removed ("discard progress" in the app). They're kept

@@ -73,7 +73,7 @@ func (s *Service) ChangePassword(ctx context.Context, id int64, newPw, keepRaw s
 		if _, err = tx.ExecContext(ctx, `DELETE FROM api_keys WHERE user_id = ?`, id); err != nil {
 			return err
 		}
-		// And the listening apps' sign-ins: they sign in again with the audiobook password.
+		// And the listening apps' sign-ins: they sign in again with the new password.
 		_, err = tx.ExecContext(ctx, `UPDATE audio_tokens SET revoked = 1 WHERE user_id = ?`, id)
 		return err
 	})

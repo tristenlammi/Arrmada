@@ -203,19 +203,14 @@ test.describe("audiobook player at 375px", () => {
 
   test("Apps & devices: Android setup ticks green when the phone signs in (APP-12)", async ({ page, api }) => {
     let mine = myAudio(personas.requester);
-    await page.route((u) => u.pathname === "/api/v1/me/audio" || u.pathname === "/api/v1/me/audio/password", async (route) => {
-      const req = route.request();
-      const path = new URL(req.url()).pathname;
-      let body: unknown;
-      try { body = req.postDataJSON(); } catch { body = req.postData(); }
-      api.calls.push({ method: req.method(), path, body });
-      if (path.endsWith("/password")) mine = { ...mine, has_password: true };
+    await page.route((u) => u.pathname === "/api/v1/me/audio", async (route) => {
+      api.calls.push({ method: route.request().method(), path: "/api/v1/me/audio", body: null });
       return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(mine) });
     });
     await page.clock.install({ time: NOW });
     // The Me page's link (the account menu's too) opens the tab directly.
     await page.goto("/me");
-    await page.getByRole("link", { name: "Audiobook apps & password" }).tap();
+    await page.getByRole("link", { name: "Audiobook apps", exact: true }).tap();
     await expect(page).toHaveURL(/\/audiobooks\?tab=apps/);
 
     const how = page.getByRole("radiogroup", { name: "How you'll listen" });
@@ -223,13 +218,11 @@ test.describe("audiobook player at 375px", () => {
     await expect(options.first()).toContainText("Lissen");
     await expect(options.first()).toContainText("Works");
     await how.getByRole("radio", { name: /Lissen/ }).tap();
-    // No password yet: step 2 is the form.
-    await page.getByPlaceholder("Password", { exact: true }).fill("listening-time");
-    await page.getByPlaceholder("Type it again").fill("listening-time");
-    // Enter submits (a tap here races the tab bar coming back as the keyboard closes).
-    await page.getByPlaceholder("Type it again").press("Enter");
-    await expect.poll(() => api.callsTo("PUT", "/api/v1/me/audio/password").length).toBe(1);
+    // Nothing to set: apps take the Arrmada password.
+    await expect(page.getByText("Apps sign in with your Arrmada username and password")).toBeVisible();
+    await expect(page.getByPlaceholder("Password", { exact: true })).toHaveCount(0);
     await expect(page.getByText("Enter these in Lissen")).toBeVisible();
+    await expect(page.getByText("Password: your Arrmada password.")).toBeVisible();
     await expect(page.getByText("Server type")).toBeVisible();
     await expect(page.getByText("Waiting for your phone…")).toBeVisible();
 
@@ -241,29 +234,36 @@ test.describe("audiobook player at 375px", () => {
     expect(w.doc).toBeLessThanOrEqual(w.vp);
   });
 
-  // SEC-A6: setting the password asks for your Arrmada password (and a code with
-  // two-factor on), like making an API key.
-  test("Apps & devices: setting the password asks for your Arrmada password and code", async ({ page, api }) => {
-    const mine = { ...myAudio(personas.requester), password_required: true, code_required: true };
+  // Someone who only signs in with Plex or Jellyfin has no password an app can use:
+  // the setup sends them to Me to set one, and doesn't wait for a phone that can't sign in.
+  test("Apps & devices: a Plex sign-in account is sent to set a password first", async ({ page }) => {
+    const mine = { ...myAudio(personas.requester), has_password: false, account_password: false };
+    await page.route((u) => u.pathname === "/api/v1/me/audio", (route) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(mine) }));
+    await page.goto("/audiobooks?tab=apps");
+    await page.getByRole("radiogroup", { name: "How you'll listen" }).getByRole("radio", { name: /Lissen/ }).tap();
+    await expect(page.getByText(/your account doesn't have one yet because you sign in with Plex or Jellyfin/).first()).toBeVisible();
+    await expect(page.getByRole("link", { name: "Set a password on your Me page", exact: true })).toHaveAttribute("href", "/me");
+    await expect(page.getByText("Waiting for your phone…")).toHaveCount(0);
+  });
+
+  // An audiobook password from before apps took the Arrmada one still works, and can go.
+  test("Apps & devices: an old audiobook password can be removed", async ({ page, api }) => {
+    let mine = { ...myAudio(personas.requester), old_password: true };
     await page.route((u) => u.pathname === "/api/v1/me/audio" || u.pathname === "/api/v1/me/audio/password", async (route) => {
       const req = route.request();
       const path = new URL(req.url()).pathname;
-      let body: unknown;
-      try { body = req.postDataJSON(); } catch { body = req.postData(); }
-      api.calls.push({ method: req.method(), path, body });
-      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(path.endsWith("/password") ? { ...mine, has_password: true } : mine) });
+      api.calls.push({ method: req.method(), path, body: null });
+      if (req.method() === "DELETE") mine = { ...mine, old_password: false };
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(mine) });
     });
     await page.goto("/audiobooks?tab=apps");
     await page.getByRole("radiogroup", { name: "How you'll listen" }).getByRole("radio", { name: /Lissen/ }).tap();
-    await page.getByPlaceholder("Password", { exact: true }).fill("listening-time");
-    await page.getByPlaceholder("Type it again").fill("listening-time");
-    const set = page.getByRole("button", { name: "Set password" });
-    await expect(set).toBeDisabled();
-    await page.getByPlaceholder("Your Arrmada password").fill("correct horse");
-    await page.getByPlaceholder("Two-factor code").fill("123456");
-    await page.getByPlaceholder("Two-factor code").press("Enter");
-    await expect.poll(() => api.callsTo("PUT", "/api/v1/me/audio/password").length).toBe(1);
-    expect(api.callsTo("PUT", "/api/v1/me/audio/password")[0].body).toEqual({ password: "listening-time", sign_out_devices: false, current_password: "correct horse", code: "123456" });
+    await expect(page.getByText("Your old audiobook password still works too.")).toBeVisible();
+    await page.getByRole("button", { name: "Remove it" }).tap();
+    await page.getByRole("dialog").getByRole("button", { name: "Remove" }).tap();
+    await expect.poll(() => api.callsTo("DELETE", "/api/v1/me/audio/password").length).toBe(1);
+    await expect(page.getByText("Your old audiobook password still works too.")).toHaveCount(0);
   });
 
   test("a held jump back says so", async ({ page, api }) => {

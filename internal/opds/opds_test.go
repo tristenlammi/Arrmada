@@ -650,7 +650,8 @@ func TestFileAndCover(t *testing.T) {
 	}
 }
 
-// Sign-in: Basic with the username and the audiobook password, nothing else.
+// Sign-in: Basic with the username and the Arrmada password, or an audiobook password
+// set before apps used it. An account with neither (a Plex sign-in) can't.
 func TestBasicAuth(t *testing.T) {
 	x := newHarness(t)
 	x.user("viewer", auth.RoleReadonly, "viewer-pass-1")
@@ -663,6 +664,10 @@ func TestBasicAuth(t *testing.T) {
 		t.Fatal(err)
 	}
 	x.user("nopass", auth.RoleRequester, "")
+	plex := x.user("plexonly", auth.RoleRequester, "")
+	if _, err := x.db.ExecContext(x.ctx, `UPDATE users SET password_login = 0 WHERE id = ?`, plex.ID); err != nil {
+		t.Fatal(err)
+	}
 	x.user("boss", auth.RoleAdmin, "boss-pass-1")
 
 	for _, c := range []struct {
@@ -672,10 +677,11 @@ func TestBasicAuth(t *testing.T) {
 	}{
 		{"no credentials", "", "", 401, false},
 		{"wrong password", "reader", "nope-nope-nope", 401, true},
-		{"the Arrmada password", "reader", "arrmada-reader", 401, true},
+		{"the Arrmada password", "reader", "arrmada-reader", 200, false},
 		{"unknown user", "stranger", "reader-pass-1", 401, true},
-		{"no audiobook password set", "nopass", "arrmada-nopass", 401, true},
-		{"audiobook password", "reader", "reader-pass-1", 200, false},
+		{"the Arrmada password, no audiobook password", "nopass", "arrmada-nopass", 200, false},
+		{"a Plex sign-in account has no password", "plexonly", "arrmada-plexonly", 401, true},
+		{"audiobook password from before", "reader", "reader-pass-1", 200, false},
 		{"username in other case", "READER", "reader-pass-1", 200, false},
 		{"admin", "boss", "boss-pass-1", 200, false},
 		{"read-only role", "viewer", "viewer-pass-1", 403, false},

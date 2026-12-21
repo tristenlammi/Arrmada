@@ -118,7 +118,7 @@ test.describe("Me page", () => {
     await page.goto("/me");
     const card = page.locator("#two-factor");
     await expect(card.getByRole("heading", { name: /Two-factor sign-in/ })).toContainText("Off");
-    await expect(card).toContainText("audiobook apps keep using your audiobook password");
+    await expect(card).toContainText("audiobook and e-reader apps sign in with your password alone");
 
     await card.getByRole("button", { name: "Set up" }).click();
     await card.getByLabel("Your password", { exact: true }).fill("wrong");
@@ -300,7 +300,7 @@ test.describe("People & access", () => {
     await expect(grandad.getByText("2FA", { exact: true })).toHaveCount(0);
 
     const policy = page.locator("#two-factor");
-    await expect(policy).toContainText("audiobook apps keep their own audiobook password");
+    await expect(policy).toContainText("audiobook and e-reader apps sign in with the password alone");
     await policy.getByRole("switch", { name: /Require two-factor for admins/ }).click();
     await expect.poll(() => api.callsTo("PUT", "/api/v1/settings").map((c) => c.body)).toEqual([{ two_factor_admins: true }]);
   });

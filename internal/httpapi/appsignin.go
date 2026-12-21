@@ -8,11 +8,11 @@ import (
 	"github.com/tristenlammi/arrmada/internal/netutil"
 )
 
-// appSignIn applies Arrmada's sign-in limits to the apps that sign in with the audiobook
+// appSignIn applies Arrmada's sign-in limits to the apps that sign in with a username and
 // password: e-readers on the OPDS catalogue and listening apps on the audiobook server.
 // Both use one set of keys, so a guesser gets no extra tries by switching between them,
-// and a right audiobook password never clears failures recorded against someone's
-// Arrmada password (those keys are the main sign-in's own). An IPv6 address counts by its
+// and a right password here never clears failures recorded at Arrmada's own sign-in
+// (those keys are the main sign-in's own). An IPv6 address counts by its
 // /64 (addrKey).
 //
 //   - One password check at a time per address and per username (turnGate), so guesses

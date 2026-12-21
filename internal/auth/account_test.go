@@ -135,4 +135,12 @@ func TestPasswordChangeAndRevokeEndListeningApps(t *testing.T) {
 	if live(u.ID) != 0 || live(other.ID) != 1 {
 		t.Errorf("after sign out everywhere: %d of theirs, %d of someone else's still live; want 0 and 1", live(u.ID), live(other.ID))
 	}
+	// An admin's reset: the apps sign in with this password, so they sign in again.
+	token(u.ID)
+	if err := s.SetPassword(ctx, u.ID, "resetpassword"); err != nil {
+		t.Fatal(err)
+	}
+	if live(u.ID) != 0 || live(other.ID) != 1 {
+		t.Errorf("after an admin reset: %d of theirs, %d of someone else's still live; want 0 and 1", live(u.ID), live(other.ID))
+	}
 }

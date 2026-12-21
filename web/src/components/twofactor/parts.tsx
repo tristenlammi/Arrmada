@@ -113,4 +113,4 @@ export function RecoveryCodes({ codes, username, onDone, doneLabel = "I’ve sav
 }
 
 // WHAT_IT_COVERS is the plain answer to "does this protect X?".
-export const WHAT_IT_COVERS = "It covers signing in with your email and password. Sign in with Plex or Jellyfin is checked by that server instead, API keys are separate, and audiobook apps keep using your audiobook password — they can’t ask for a code.";
+export const WHAT_IT_COVERS = "It covers signing in with your email and password. Sign in with Plex or Jellyfin is checked by that server instead, API keys are separate, and audiobook and e-reader apps sign in with your password alone — they can’t ask for a code.";

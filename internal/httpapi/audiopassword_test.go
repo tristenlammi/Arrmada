@@ -11,7 +11,7 @@ import (
 	"github.com/tristenlammi/arrmada/internal/auth"
 )
 
-// Setting the audiobook password asks for what making an API key asks for: the account
+// Setting a separate audiobook password (the API still takes one) asks for what making an API key asks for: the account
 // password, a two-factor code when that's on, and (no password to ask for) a recent
 // sign-in. A browser left signed in isn't enough to hand someone a lasting way in.
 func TestAudioPasswordNeedsStepUp(t *testing.T) {
@@ -34,13 +34,13 @@ func TestAudioPasswordNeedsStepUp(t *testing.T) {
 	if res := put(`{"password":"listen-long-1","current_password":"nope-nope"}`); res.StatusCode != http.StatusBadRequest {
 		t.Errorf("wrong account password: HTTP %d, want 400", res.StatusCode)
 	}
-	if s.deps.AudioServer.Accounts.HasPassword(ctx, u.ID) {
+	if s.deps.AudioServer.Accounts.HasOldPassword(ctx, u.ID) {
 		t.Fatal("audiobook password set without the account password")
 	}
 	if res := put(`{"password":"listen-long-1","current_password":"password123"}`); res.StatusCode != http.StatusOK {
 		t.Fatalf("right account password: HTTP %d", res.StatusCode)
 	}
-	if !s.deps.AudioServer.Accounts.HasPassword(ctx, u.ID) {
+	if !s.deps.AudioServer.Accounts.HasOldPassword(ctx, u.ID) {
 		t.Fatal("audiobook password not set")
 	}
 

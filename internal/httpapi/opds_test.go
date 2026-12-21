@@ -108,12 +108,16 @@ func TestOPDSEndToEndLogsNoBooks(t *testing.T) {
 	if err := h.rs.deps.AudioServer.Accounts.SetPassword(context.Background(), u.ID, "kid-reads-1", false); err != nil {
 		t.Fatal(err)
 	}
-	// An Arrmada session alone doesn't open the catalogue, nor does the Arrmada password.
+	// An Arrmada session alone doesn't open the catalogue; the Arrmada password does, and
+	// so does an audiobook password set before apps used it (the rest of this test).
 	if rec := h.get("/opds", "", "", internetAddr, cookie); rec.Code != http.StatusUnauthorized || rec.Header().Get("WWW-Authenticate") == "" {
 		t.Errorf("session cookie only: HTTP %d, want a Basic challenge", rec.Code)
 	}
-	if rec := h.get("/opds", "kid", "password123", internetAddr, nil); rec.Code != http.StatusUnauthorized {
-		t.Errorf("Arrmada password: HTTP %d, want 401", rec.Code)
+	if rec := h.get("/opds", "kid", "password123", internetAddr, nil); rec.Code != http.StatusOK {
+		t.Errorf("Arrmada password: HTTP %d, want 200", rec.Code)
+	}
+	if rec := h.get("/opds", "kid", "not-the-password", internetAddr, nil); rec.Code != http.StatusUnauthorized {
+		t.Errorf("wrong password: HTTP %d, want 401", rec.Code)
 	}
 	before := len(h.logs.String())
 

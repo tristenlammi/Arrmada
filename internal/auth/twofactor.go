@@ -17,8 +17,8 @@ import (
 // Two-factor sign-in: after the right password, a six-digit code from an authenticator
 // app (or a one-time recovery code). It's optional and per account, and it guards only
 // Arrmada's own password sign-in: Plex and Jellyfin sign-in are checked by those servers
-// (their sign-in is the factor), API keys are separate credentials, and audiobook apps use
-// their own audiobook password because Audiobookshelf apps can't ask for a code.
+// (their sign-in is the factor), API keys are separate credentials, and audiobook and
+// e-reader apps sign in with the password alone because they can't ask for a code.
 //
 // The shared secret is stored as the app stores its other credentials (there is no
 // app-wide key to encrypt it with). It is shown once, while setting up, and never again:
