@@ -16,6 +16,7 @@ import (
 	"github.com/tristenlammi/arrmada/internal/health"
 	"github.com/tristenlammi/arrmada/internal/jobs"
 	"github.com/tristenlammi/arrmada/internal/libroots"
+	"github.com/tristenlammi/arrmada/internal/pathguard"
 )
 
 // Settings keys for the in-app library folder config (libroots owns them). Each falls
@@ -371,10 +372,18 @@ func (a *api) handleBrowse(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	p = filepath.Clean("/" + strings.TrimPrefix(filepath.ToSlash(p), "/"))
+	// Resolve so a symlink can't point the listing into Arrmada's data folder.
+	if rp, err := pathguard.Resolve(p); err == nil {
+		p = rp
+	}
+	if libroots.InDataDir(p, a.deps.Config.DataDir) {
+		a.writeError(w, http.StatusBadRequest, "that folder isn't available")
+		return
+	}
 
 	entries, err := os.ReadDir(p)
 	if err != nil {
-		a.writeError(w, http.StatusBadRequest, "cannot open "+p+": "+err.Error())
+		a.writeError(w, http.StatusBadRequest, "cannot open that folder")
 		return
 	}
 	type entry struct {
