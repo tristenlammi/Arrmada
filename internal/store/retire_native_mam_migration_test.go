@@ -2,117 +2,106 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"io/fs"
-	"strings"
 	"testing"
 	"testing/fstest"
 )
 
-// 0364 retired the old built-in MyAnonaMouse rows: switched off, every stored secret
-// wiped, renamed and noted, while every other indexer is left exactly as it was. 0365
-// (the integration came back) takes the name and the note off again; the row stays off
-// and its secrets stay gone.
-func TestRetireNativeMAMMigration(t *testing.T) {
-	ctx := context.Background()
-	db := testDB(t, 1)
+type mamRow struct {
+	name, kind, key, user, pass, cats, caps, by, note string
+	enabled                                           int
+}
+
+func readMAMRow(t *testing.T, db *sql.DB, id int) mamRow {
+	t.Helper()
+	var r mamRow
+	if err := db.QueryRow(`SELECT name, kind, api_key, username, password, categories, caps_json, disabled_by, managed_note, enabled FROM indexers WHERE id = ?`, id).
+		Scan(&r.name, &r.kind, &r.key, &r.user, &r.pass, &r.cats, &r.caps, &r.by, &r.note, &r.enabled); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+// migrateBelow applies the shipped migrations numbered below limit.
+func migrateBelow(t *testing.T, db *sql.DB, limit string) {
+	t.Helper()
 	all := embeddedMigrations()
 	names, err := listMigrations(all)
 	if err != nil {
 		t.Fatal(err)
 	}
-	before := fstest.MapFS{}
+	some := fstest.MapFS{}
 	for _, n := range names {
-		if n >= "0364" {
+		if n >= limit {
 			break
 		}
 		body, err := fs.ReadFile(all, n)
 		if err != nil {
 			t.Fatal(err)
 		}
-		before[n] = &fstest.MapFile{Data: body}
+		some[n] = &fstest.MapFile{Data: body}
 	}
-	if err := runMigrations(ctx, db, before); err != nil {
-		t.Fatalf("migrate to 0363: %v", err)
+	if err := runMigrations(context.Background(), db, some); err != nil {
+		t.Fatalf("migrate below %s: %v", limit, err)
 	}
-	for _, q := range []string{
-		`INSERT INTO indexers (id, name, kind, url, api_key, username, password, categories, enabled, caps_json) VALUES (1, 'MAM', 'myanonamouse', '', 'session-secret', 'u', 'p', '13,14', 1, '{"x":1}')`,
-		`INSERT INTO indexers (id, name, kind, url, api_key, enabled) VALUES (2, 'Old MAM', 'myanonamouse', '', 'other-secret', 0)`,
-		`INSERT INTO indexers (id, name, kind, url, api_key, enabled) VALUES (3, 'Prowlarr · MyAnonamouse', 'torznab', 'http://prowlarr:9696/2/api', 'prowlarr-key', 1)`,
-		`INSERT INTO indexers (id, name, kind, url, username, password, enabled) VALUES (4, 'TL', 'torrentleech', '', 'tl-user', 'tl-pass', 1)`,
-		`INSERT INTO indexers (id, name, kind, url, api_key, enabled) VALUES (5, 'Usenet', 'newznab', 'http://nzb', 'nzb-key', 1)`,
-	} {
+}
+
+func execAll(t *testing.T, db *sql.DB, qs ...string) {
+	t.Helper()
+	for _, q := range qs {
 		if _, err := db.Exec(q); err != nil {
 			t.Fatalf("%s: %v", q, err)
 		}
 	}
-	type row struct {
-		name, kind, key, user, pass, cats, caps, by, note string
-		enabled                                           int
-	}
-	read := func(id int) row {
-		t.Helper()
-		var r row
-		if err := db.QueryRow(`SELECT name, kind, api_key, username, password, categories, caps_json, disabled_by, managed_note, enabled FROM indexers WHERE id = ?`, id).
-			Scan(&r.name, &r.kind, &r.key, &r.user, &r.pass, &r.cats, &r.caps, &r.by, &r.note, &r.enabled); err != nil {
-			t.Fatal(err)
-		}
-		return r
-	}
-	untouched := map[int]row{}
-	for _, id := range []int{3, 4, 5} {
-		untouched[id] = read(id)
-	}
+}
 
-	retire, err := fs.ReadFile(all, names[len(before)])
-	if err != nil || !strings.HasPrefix(names[len(before)], "0364") {
-		t.Fatalf("0364 isn't next: %q %v", names[len(before)], err)
+// Someone updating from v0.6.0 (which has the built-in MyAnonaMouse integration) keeps
+// their indexer exactly as it was: switched on, session and all. v0.6.0 ends at 0355.
+func TestUpdateFromReleaseKeepsNativeMAM(t *testing.T) {
+	db := testDB(t, 1)
+	migrateBelow(t, db, "0356")
+	execAll(t, db,
+		`INSERT INTO indexers (id, name, kind, url, api_key, username, password, categories, enabled) VALUES (1, 'MAM', 'myanonamouse', '', 'session-secret', 'u', 'p', '13,14', 1)`,
+		`INSERT INTO indexers (id, name, kind, url, api_key, enabled) VALUES (2, 'Off MAM', 'myanonamouse', '', 'other-secret', 0)`,
+		// A name someone chose themselves, with no note from 0364, isn't touched either.
+		`INSERT INTO indexers (id, name, kind, url, api_key, enabled) VALUES (3, 'Mine (removed)', 'myanonamouse', '', 'third-secret', 1)`,
+		`INSERT INTO indexers (id, name, kind, url, api_key, enabled) VALUES (4, 'Usenet', 'newznab', 'http://nzb', 'nzb-key', 1)`,
+	)
+	before := map[int]mamRow{}
+	for id := 1; id <= 4; id++ {
+		before[id] = readMAMRow(t, db, id)
 	}
-	before[names[len(before)]] = &fstest.MapFile{Data: retire}
-	if err := runMigrations(ctx, db, before); err != nil {
-		t.Fatalf("migrate to 0364: %v", err)
-	}
-
-	for id, wantName := range map[int]string{1: "MAM (removed)", 2: "Old MAM (removed)"} {
-		got := read(id)
-		if got.enabled != 0 {
-			t.Errorf("indexer %d is still enabled", id)
-		}
-		if got.key != "" || got.user != "" || got.pass != "" {
-			t.Errorf("indexer %d kept a secret: key %q user %q password %q", id, got.key, got.user, got.pass)
-		}
-		if got.caps != "" {
-			t.Errorf("indexer %d kept its caps: %q", id, got.caps)
-		}
-		if got.name != wantName {
-			t.Errorf("indexer %d name = %q, want %q", id, got.name, wantName)
-		}
-		if !strings.Contains(got.note, "Prowlarr") || !strings.Contains(got.note, "saved session was deleted") {
-			t.Errorf("indexer %d note = %q", id, got.note)
-		}
-	}
-	for id, want := range untouched {
-		if got := read(id); got != want {
-			t.Errorf("indexer %d changed: %+v, want %+v", id, got, want)
-		}
-	}
-	if err := runMigrations(ctx, db, all); err != nil {
-		t.Fatalf("migrate the rest: %v", err)
-	}
-	for id, wantName := range map[int]string{1: "MAM", 2: "Old MAM"} {
-		if got := read(id); got.name != wantName || got.note != "" || got.enabled != 0 || got.key != "" {
-			t.Errorf("indexer %d after 0365 = %+v, want %q, no note, off, no session", id, got, wantName)
-		}
-	}
-	for id, want := range untouched {
-		if got := read(id); got != want {
-			t.Errorf("indexer %d changed in 0365: %+v, want %+v", id, got, want)
-		}
-	}
-	var secrets int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM indexers WHERE kind = 'myanonamouse' AND (api_key <> '' OR password <> '' OR username <> '' OR enabled <> 0)`).Scan(&secrets); err != nil {
+	if err := runMigrations(context.Background(), db, embeddedMigrations()); err != nil {
 		t.Fatal(err)
 	}
-	if secrets != 0 {
-		t.Errorf("%d old MyAnonaMouse rows still hold a secret or are enabled", secrets)
+	for id, want := range before {
+		if got := readMAMRow(t, db, id); got != want {
+			t.Errorf("indexer %d changed in the update: %+v, want %+v", id, got, want)
+		}
+	}
+}
+
+// A database updated from main while the integration was gone ran the old 0364, which
+// switched the row off, wiped its session and labelled it. 0365 takes the label and the
+// note off; the row stays off and its session stays gone.
+func TestRestoreRetiredNativeMAM(t *testing.T) {
+	db := testDB(t, 1)
+	migrateBelow(t, db, "0365")
+	execAll(t, db,
+		`INSERT INTO indexers (id, name, kind, url, api_key, categories, enabled, disabled_by, managed_note) VALUES (1, 'MAM (removed)', 'myanonamouse', '', '', '13,14', 0, 'user', 'The built-in MyAnonaMouse integration was removed, and this indexer''s saved session was deleted from Arrmada. To keep using MyAnonaMouse, add it in Prowlarr and let Prowlarr sync it to Arrmada, then delete this entry.')`,
+		`INSERT INTO indexers (id, name, kind, url, api_key, enabled) VALUES (2, 'Prowlarr · MyAnonamouse', 'torznab', 'http://prowlarr:9696/2/api', 'prowlarr-key', 1)`,
+	)
+	want := readMAMRow(t, db, 1)
+	want.name, want.note = "MAM", ""
+	other := readMAMRow(t, db, 2)
+	if err := runMigrations(context.Background(), db, embeddedMigrations()); err != nil {
+		t.Fatal(err)
+	}
+	if got := readMAMRow(t, db, 1); got != want {
+		t.Errorf("retired indexer after 0365 = %+v, want %+v", got, want)
+	}
+	if got := readMAMRow(t, db, 2); got != other {
+		t.Errorf("the Prowlarr indexer changed: %+v, want %+v", got, other)
 	}
 }
