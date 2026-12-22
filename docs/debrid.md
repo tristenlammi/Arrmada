@@ -79,7 +79,7 @@ for remote in torbox arrmada; do
     --dir-cache-time 30s \
     --vfs-cache-mode full --vfs-cache-max-size 50G --vfs-cache-max-age 24h \
     --cache-dir "/mnt/user/appdata/rclone-cache/$remote" \
-    --vfs-read-chunk-size 16M --vfs-read-chunk-streams 4 \
+    --vfs-read-chunk-size 16M --vfs-read-chunk-streams 0 \
     --buffer-size 64M \
     --timeout 60s --contimeout 15s --low-level-retries 3 \
     --log-file "/mnt/user/appdata/rclone-cache/$remote.log" \
@@ -107,9 +107,13 @@ What the flags do, and why (measured with Big Buck Bunny on TorBox, from Austral
 - `--vfs-cache-mode full` with `--vfs-cache-max-size` and `--vfs-cache-max-age`: seeks
   work like a local file, and the cache can't fill the disk. Put the cache on a pool,
   not the array.
-- `--vfs-read-chunk-size 16M --vfs-read-chunk-streams 4`: TorBox limits each connection
-  (about 50–75 Mb/s); four streams gave about 280 Mb/s and cut cold seeks from about
-  930 ms to about 390 ms.
+- `--vfs-read-chunk-size 16M --vfs-read-chunk-streams 0`: read each file over one
+  connection. This guide used to say `4`, which is faster (TorBox limits each connection to
+  about 50–75 Mb/s; four gave about 280 Mb/s, and cold seeks took about 390 ms instead of
+  930 ms). But parallel streams have an open rclone bug
+  ([rclone #9900](https://github.com/rclone/rclone/issues/9900)) that can leave a read
+  waiting for ever, and the `--timeout` flags below don't end it. One connection is enough
+  for most films and episodes; a very high-bitrate 4K remux may buffer.
 - `--buffer-size 64M`: smooth playback.
 - `--timeout 60s --contimeout 15s --low-level-retries 3`: a read that stalls fails instead
   of hanging. `--timeout` is rclone's idle timeout: a connection that moves no data for
@@ -121,9 +125,10 @@ What the flags do, and why (measured with Big Buck Bunny on TorBox, from Austral
   in it can't be stopped, so `./update.sh` can't replace Arrmada. (A healthy mount is
   never near these limits: TorBox answers in under a second.)
 
-**Already using the mount?** Add the `--timeout 60s --contimeout 15s --low-level-retries 3`
-line to your startup script, then run debrid-unmount and debrid-mount once (or restart the
-array) so the mounts pick it up.
+**Already using the mount?** In your startup script, change `--vfs-read-chunk-streams 4` to
+`0`, and add the `--timeout 60s --contimeout 15s --low-level-retries 3` line if it isn't
+there. Then, with nothing playing from TorBox, run debrid-unmount and debrid-mount once (or
+restart the array) so the mounts pick it up, and restart your media server's container.
 
 Arrmada's mount only starts working once TorBox is On in Arrmada (before that its WebDAV
 answers "not found"). Run debrid-mount again after turning it on, or restart the
@@ -156,23 +161,25 @@ autostart delay).
 
 ## 5. Media server settings
 
-Plex and Jellyfin would otherwise read whole files over the network to make thumbnails or
-find intros. Turn these off for libraries that have files served from TorBox:
+Plex and Jellyfin would otherwise read whole files over the network to make thumbnails.
+Turn these off for libraries that have files served from TorBox:
 
 **Plex** (Settings → Library, and each library's Advanced settings):
 
 - Generate video preview thumbnails: **Never**
-- Generate intro video markers: **Never**
-- Generate credits video markers: **Never**
 - Generate chapter thumbnails: **Never**
 - Analyze audio tracks for loudness: **Never**
 - Perform extensive media analysis during maintenance: **off**
+- Generate intro video markers, and credits video markers: **as a scheduled task** if you
+  want Skip Intro and Skip Credits, or **Never** for the least traffic. Finding them reads a
+  good part of each file from TorBox once, so keep it to the maintenance hours.
 
 **Jellyfin** (Dashboard → Libraries → each library):
 
 - Enable trickplay image extraction: **off**
 - Extract chapter images during the library scan: **off**
-- Media segment providers (intro and credit detection, e.g. Intro Skipper): **off**
+- Media segment providers (intro and credit detection, e.g. Intro Skipper): **off**, or run
+  them as a scheduled task overnight if you want intro skipping
 - Enable real-time monitoring: **off** (a network mount sends no change events)
 
 Arrmada already leaves files served from TorBox alone in Convert, in subtitle extraction and
@@ -306,13 +313,17 @@ release** of the film or season that TorBox has cached and your quality profile 
   2. Run debrid-unmount, then debrid-mount (from User Scripts, or
      `bash /boot/config/plugins/user.scripts/scripts/debrid-unmount/script` and the same for
      debrid-mount). If a process is still listed in step 1, end the stuck mount's rclone:
-     `pkill -f 'rclone mount arrmada:'` (or `torbox:`), then run debrid-mount again.
+     `pkill -f 'rclone.* mount arrmada:'` (or `torbox:`), then run debrid-mount again. (On
+     Unraid the program is called `rcloneorig`, which this pattern also matches.)
   3. `docker rm -f Arrmada-app`, then `./update.sh` again (or
      `docker compose up -d --no-build --no-deps arrmada-app` to start the version that's
      already built).
 
-  The `--timeout` flags in step 3 make this much rarer; make sure your startup script has
-  them.
+  The usual cause is `--vfs-read-chunk-streams 4`, which this guide used to recommend: set
+  it to `0` (step 3), and make sure your startup script has the `--timeout` flags too.
+- One CPU core sits at 100% "iowait" for hours, or Plex keeps a `Plex Transcoder` running
+  with nobody watching: the same stuck read. Clear it with the steps above, then restart your
+  media server's container.
 - Arrmada's mount is empty: nothing is linked yet, or TorBox is Off in Arrmada, or the
   login is wrong. `rclone lsd arrmada:` on the host shows the error.
 - A file plays in Arrmada's container but not Plex's: the container path isn't
