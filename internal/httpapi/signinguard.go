@@ -30,8 +30,9 @@ type turnSlot struct {
 	refs int
 }
 
-// turnWait is the longest a check waits for its turn before it's answered 429.
-const turnWait = 10 * time.Second
+// turnWait is the longest a check waits for its turn before it's answered 429. A variable
+// only so a test that counts guesses isn't also timing how fast the machine runs bcrypt.
+var turnWait = 10 * time.Second
 
 func newTurnGate() *turnGate { return &turnGate{slots: map[string]*turnSlot{}} }
 

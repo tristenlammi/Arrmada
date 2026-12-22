@@ -158,6 +158,11 @@ func parallelBurst(n int, send func(i int) int) map[int]int {
 // Wrong passwords sent all at once from one address (on the LAN, so only the address's
 // limit applies) are held to the same ten as sequential ones: Arrmada's own sign-in, the audiobook server and the OPDS catalogue.
 func TestParallelGuessesAreCounted(t *testing.T) {
+	// Under the race detector on a busy machine ten checks can outlast the usual wait, and
+	// the guesses that give up queueing are refused unchecked, which isn't what's counted.
+	usual := turnWait
+	turnWait = 2 * time.Minute
+	t.Cleanup(func() { turnWait = usual })
 	const burst = 60
 	h := newOPDSHarness(t)
 	s := h.rs

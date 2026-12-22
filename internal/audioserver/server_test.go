@@ -439,6 +439,32 @@ func TestAudioPasswordAndAccess(t *testing.T) {
 	}
 }
 
+// Every sign-in costs the same two password checks, whichever passwords the account has
+// and whether it exists at all, so the time an answer takes gives neither away.
+func TestMatchPasswordWhicheverIsSet(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	u, _ := h.users.UserByUsername(ctx, "reader") // has both
+	a := h.srv.Accounts
+	if got := a.matchPassword(ctx, u, "correct-horse-1"); got == "" || got != a.accountHash(ctx, u.ID) {
+		t.Error("the Arrmada password didn't match its own hash")
+	}
+	if got := a.matchPassword(ctx, u, "listen-pass-1"); got == "" || got != a.oldHash(ctx, u.ID) {
+		t.Error("the old audiobook password didn't match its own hash")
+	}
+	// The stand-in used where there's no hash never counts as a match.
+	const standIn = "arrmada-audiobook-timing-guard"
+	if a.matchPassword(ctx, nil, standIn) != "" {
+		t.Error("nobody's account matched the stand-in password")
+	}
+	if err := a.RemovePassword(ctx, u.ID); err != nil {
+		t.Fatal(err)
+	}
+	if a.matchPassword(ctx, u, standIn) != "" || a.matchPassword(ctx, u, "listen-pass-1") != "" {
+		t.Error("a missing password matched")
+	}
+}
+
 // Proxy headers only count from a local proxy (the Cloudflare tunnel); from anywhere
 // else they could be forged to dodge the login limit.
 func TestClientIP(t *testing.T) {

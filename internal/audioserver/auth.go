@@ -115,14 +115,11 @@ func (a *Accounts) Authenticate(ctx context.Context, username, password string) 
 	key := a.credKey(username, password)
 	u, ok := a.remembered(ctx, key, username)
 	if !ok {
-		var hash string
 		var err error
-		u, err = a.users.UserByUsername(ctx, username)
-		if err == nil {
-			hash = a.matchPassword(ctx, u.ID, password)
-		} else {
-			_ = bcrypt.CompareHashAndPassword(dummyHash, []byte(password))
+		if u, err = a.users.UserByUsername(ctx, username); err != nil {
+			u = nil
 		}
+		hash := a.matchPassword(ctx, u, password)
 		if hash == "" {
 			return nil, errBadLogin
 		}
@@ -194,12 +191,9 @@ func (a *Accounts) Login(ctx context.Context, username, password, client string)
 func (a *Accounts) verify(ctx context.Context, username, password string) (*auth.User, error) {
 	u, err := a.users.UserByUsername(ctx, username)
 	if err != nil || u.Disabled {
-		// Spend a real bcrypt cycle anyway, so timing doesn't reveal which usernames
-		// exist or have a password set.
-		_ = bcrypt.CompareHashAndPassword(dummyHash, []byte(password))
-		return nil, errBadLogin
+		u = nil // still spends the compares, so the timing doesn't say so
 	}
-	if a.matchPassword(ctx, u.ID, password) == "" {
+	if a.matchPassword(ctx, u, password) == "" {
 		return nil, errBadLogin
 	}
 	return u, nil
@@ -222,22 +216,34 @@ func (a *Accounts) oldHash(ctx context.Context, userID int64) string {
 	return h
 }
 
-// matchPassword returns the stored hash password matches: the Arrmada password first,
-// then an old audiobook password. "" means neither. It always spends at least one bcrypt
-// compare, so the timing doesn't say whether the account has a password.
-func (a *Accounts) matchPassword(ctx context.Context, userID int64, password string) string {
-	tried := false
-	for _, h := range []string{a.accountHash(ctx, userID), a.oldHash(ctx, userID)} {
-		if h == "" {
-			continue
-		}
-		tried = true
-		if bcrypt.CompareHashAndPassword([]byte(h), []byte(password)) == nil {
-			return h
-		}
+// matchPassword returns the stored hash password matches: the Arrmada password, or an old
+// audiobook password. "" means neither. u is nil for a username nobody has. It always
+// spends two bcrypt compares, side by side, against a dummy where there's no hash: the
+// timing doesn't say whether the account exists or which passwords it has, and two
+// passwords take no longer to check than one.
+func (a *Accounts) matchPassword(ctx context.Context, u *auth.User, password string) string {
+	var hashes [2]string
+	if u != nil {
+		hashes = [2]string{a.accountHash(ctx, u.ID), a.oldHash(ctx, u.ID)}
 	}
-	if !tried {
-		_ = bcrypt.CompareHashAndPassword(dummyHash, []byte(password))
+	var match [2]bool
+	var wg sync.WaitGroup
+	for i, h := range hashes {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			against := dummyHash
+			if h != "" {
+				against = []byte(h)
+			}
+			match[i] = bcrypt.CompareHashAndPassword(against, []byte(password)) == nil && h != ""
+		}()
+	}
+	wg.Wait()
+	for i, ok := range match {
+		if ok {
+			return hashes[i]
+		}
 	}
 	return ""
 }
