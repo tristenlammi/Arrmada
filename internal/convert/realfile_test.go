@@ -37,7 +37,7 @@ func TestRealFile(t *testing.T) {
 	must(t, err)
 	defer st.Close()
 	scratch := filepath.Join(dir, "scratch")
-	s := NewService(st.DB(), nil, nil, settings.NewService(st.DB()), "ffmpeg", "ffprobe", scratch, filepath.Join(dir, "recycle"), testLogger())
+	s := NewService(st.DB(), nil, nil, nil, settings.NewService(st.DB()), "ffmpeg", "ffprobe", scratch, filepath.Join(dir, "recycle"), testLogger())
 
 	mi, err := probe(ctx, s.ffprobe, src)
 	must(t, err)
