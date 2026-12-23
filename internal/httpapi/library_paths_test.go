@@ -169,6 +169,32 @@ func TestSetLibraryPathsRefusesDataDir(t *testing.T) {
 	}
 }
 
+// Browsing the data folder itself is refused (not just hidden from the list).
+func TestBrowseRefusesDataDir(t *testing.T) {
+	a, base := folderTestAPI(t)
+	data := filepath.Join(base, "data")
+	w := httptest.NewRecorder()
+	a.handleBrowse(w, httptest.NewRequest(http.MethodGet, "/?path="+url.QueryEscape(data), nil))
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("browse data dir: HTTP %d %s", w.Code, w.Body.String())
+	}
+	var body map[string]string
+	_ = json.Unmarshal(w.Body.Bytes(), &body)
+	if body["message"] == "" {
+		t.Errorf("expected error message, got %+v", body)
+	}
+	// A symlink that resolves into the data folder is also refused.
+	link := filepath.Join(base, "media", "sneaky")
+	if err := os.Symlink(data, link); err != nil {
+		t.Skipf("symlink not supported: %v", err)
+	}
+	w2 := httptest.NewRecorder()
+	a.handleBrowse(w2, httptest.NewRequest(http.MethodGet, "/?path="+url.QueryEscape(link), nil))
+	if w2.Code != http.StatusBadRequest {
+		t.Fatalf("browse symlink into data dir: HTTP %d %s", w2.Code, w2.Body.String())
+	}
+}
+
 // The picker never offers the data folder.
 func TestBrowseSkipsDataDir(t *testing.T) {
 	a, base := folderTestAPI(t)
