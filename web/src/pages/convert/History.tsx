@@ -57,9 +57,9 @@ function savedPct(e: ConvertHistoryEntry): number | null {
   return e.outcome === "done" && e.src_size > 0 && e.out_size > 0 ? Math.round((1 - e.out_size / e.src_size) * 100) : null;
 }
 
-function Pill({ active, onClick, children }: { active: boolean; onClick: () => void; children: ReactNode }) {
+function Pill({ active, onClick, children, ariaLabel }: { active: boolean; onClick: () => void; children: ReactNode; ariaLabel?: string }) {
   return (
-    <button type="button" onClick={onClick} aria-pressed={active} className="rounded-full px-2.5 py-1 text-xs font-semibold transition-colors"
+    <button type="button" aria-pressed={active} aria-label={ariaLabel} onClick={onClick} className="rounded-full px-2.5 py-1 text-xs font-semibold transition-colors"
       style={{ border: `1px solid ${active ? "var(--accent)" : "var(--line)"}`, background: active ? "var(--accent-soft)" : "transparent", color: active ? "var(--accent-text)" : "var(--ink-dim)" }}>
       {children}
     </button>
@@ -124,9 +124,9 @@ export function HistoryTab({ reload, flash }: { reload: number; flash: (m: strin
         <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search titles" aria-label="Search titles" className={`${inp} w-[180px]`} style={inpStyle} />
       </div>
       <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-        {OUTCOME_FILTERS.map((f) => <Pill key={f.key || "all"} active={outcome === f.key} onClick={() => setOutcome(f.key)}>{f.label}</Pill>)}
+        {OUTCOME_FILTERS.map((f) => <Pill key={f.key || "all"} active={outcome === f.key} onClick={() => setOutcome(f.key)} ariaLabel={`Filter by ${f.label}`}>{f.label}</Pill>)}
         <span className="mx-1 h-4 w-px" style={{ background: "var(--line)" }} aria-hidden />
-        {MEDIA_FILTERS.map((f) => <Pill key={f.key || "both"} active={media === f.key} onClick={() => setMedia(f.key)}>{f.label}</Pill>)}
+        {MEDIA_FILTERS.map((f) => <Pill key={f.key || "both"} active={media === f.key} onClick={() => setMedia(f.key)} ariaLabel={`Filter by ${f.label}`}>{f.label}</Pill>)}
       </div>
       <div className="mt-3 flex flex-col">
         {items === null ? <div className="text-sm text-ink-faint">Loading…</div>
