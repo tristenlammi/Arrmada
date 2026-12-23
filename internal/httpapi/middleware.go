@@ -61,6 +61,10 @@ func (a *api) securityHeaders(next http.Handler) http.Handler {
 		// popup reached plex.tv, so Sign in with Plex couldn't tell a closed window from
 		// one still open, nor close it when done.
 		h.Set("Cross-Origin-Opener-Policy", "same-origin-allow-popups")
+		// Permissions-Policy: the UI doesn't use camera, microphone, geolocation, USB,
+		// payment or motion sensors, so the page and its iframes can't access them.
+		// A visitor can't turn these on, and a compromised subresource can't either.
+		h.Set("Permissions-Policy", "accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()")
 		// HSTS only when the client actually reached us over HTTPS, so a plain-HTTP
 		// LAN setup isn't pinned to a scheme it doesn't serve.
 		if requestIsHTTPS(r) {

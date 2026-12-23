@@ -3,10 +3,41 @@ package httpapi
 import (
 	"bytes"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 )
+
+// securityHeaders sets the response headers that defend the UI: no MIME sniffing,
+// no framing, no referrer leakage, and none of the powerful device features the
+// page doesn't use.
+func TestSecurityHeaders(t *testing.T) {
+	a := &api{}
+	h := a.securityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	rec := httptest.NewRecorder()
+	r := httptest.NewRequest("GET", "/api/v1/books/1", nil)
+	h.ServeHTTP(rec, r)
+
+	want := map[string]string{
+		"X-Content-Type-Options":    "nosniff",
+		"X-Frame-Options":           "SAMEORIGIN",
+		"Referrer-Policy":           "strict-origin-when-cross-origin",
+		"Cross-Origin-Opener-Policy": "same-origin-allow-popups",
+		"Permissions-Policy":        `accelerometer=(), camera=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), payment=(), usb=()`,
+	}
+	for k, v := range want {
+		if got := rec.Header().Get(k); got != v {
+			t.Errorf("securityHeaders: %s = %q, want %q", k, got, v)
+		}
+	}
+	// HSTS only applies over HTTPS; a plain-HTTP request must not carry it.
+	if rec.Header().Get("Strict-Transport-Security") != "" {
+		t.Errorf("securityHeaders set HSTS over plain HTTP")
+	}
+}
 
 // The request log names the route, not the path: /api/v1/books/12/audiobook says which
 // book was downloaded.
