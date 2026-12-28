@@ -39,3 +39,15 @@ func TestRequestLogUsesRoutePattern(t *testing.T) {
 		t.Errorf("status missing:\n%s", logged)
 	}
 }
+
+func TestSecurityHeadersIncludePermissionsPolicy(t *testing.T) {
+	var buf bytes.Buffer
+	srv := New(Deps{Log: slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))})
+	r := httptest.NewRequest("GET", "/", nil)
+	w := httptest.NewRecorder()
+	srv.Handler.ServeHTTP(w, r)
+
+	if got := w.Header().Get("Permissions-Policy"); got != "camera=(), microphone=(), geolocation=()" {
+		t.Errorf("Permissions-Policy header mismatch: %q", got)
+	}
+}

@@ -55,6 +55,7 @@ func (a *api) securityHeaders(next http.Handler) http.Handler {
 		h.Set("X-Content-Type-Options", "nosniff") // no MIME sniffing
 		h.Set("X-Frame-Options", "SAMEORIGIN")     // clickjacking: no foreign framing
 		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
+		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()") // restrict invasive browser features
 		// same-origin-allow-popups, not same-origin: a cross-origin page that opens
 		// Arrmada still gets no handle to it, but Arrmada keeps the handle to the Plex
 		// sign-in popup it opens. Plain same-origin severed that handle the moment the
