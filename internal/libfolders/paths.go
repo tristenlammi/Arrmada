@@ -81,6 +81,7 @@ var ignoredPathColumns = map[string]string{
 	"convert_history.hold_path":            "the original stays in its folder's hold until the undo window ends",
 	"convert_swaps.hold_path":              "a move is refused while a Convert swap is open",
 	"library_unmatched.folder":             "a scan's needs-review list, relative to its root",
+	"series_folder_picks.folder":           "the show picked for such a folder, relative to its root; a moved show's files are recorded, which settles its new folder",
 	"library_folders.path":                 "the library folders themselves",
 	// A folder's own downloads folder: where its torrents save, never a library file. A
 	// move leaves a seeding download where it is.

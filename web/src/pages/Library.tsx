@@ -218,7 +218,10 @@ export function UnmatchedReview({ media, reloadKey }: { media: "movie" | "series
       await foldersApi.importFolder(media, folder, tmdb_id, root);
       setItems((xs) => (xs ?? []).filter((u) => u.folder !== folder || u.root !== root));
       toast(`Imported “${folder}”.`, { tone: "good" });
-    } catch (e) { toast((e as Error).message, { tone: "error", ms: 6000 }); } finally { setBusy(false); }
+    } catch (e) {
+      toast((e as Error).message, { tone: "error", ms: 6000 });
+      void load(); // the folder may be settled all the same
+    } finally { setBusy(false); }
   };
 
   if (items === null || items.length === 0) return null;

@@ -792,7 +792,10 @@ func (a *api) handleSeriesImportFolder(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
 	defer cancel()
-	if err := a.deps.Series.ImportFolderAs(ctx, root, req.Folder, req.TMDBID); err != nil {
+	if err := a.deps.Series.ImportFolderAs(ctx, root, req.Folder, req.TMDBID); errors.Is(err, series.ErrFolderNotAttached) {
+		a.writeError(w, http.StatusConflict, err.Error()+" Arrmada won't ask about this folder again.")
+		return
+	} else if err != nil {
 		a.writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}

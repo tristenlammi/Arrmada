@@ -1904,6 +1904,7 @@ func (s *Service) ScanLibrary(ctx context.Context, rootOverride string, progress
 	for _, sr := range existing {
 		have[sr.TMDBID] = true
 	}
+	settled := s.readSettledFolders(ctx)
 	type showDir struct {
 		root string
 		os.DirEntry
@@ -1964,6 +1965,10 @@ func (s *Service) ScanLibrary(ctx context.Context, rootOverride string, progress
 		if rel.Title == "" {
 			continue
 		}
+		if settled.picked(folder, have) {
+			res.Skipped++ // matched by hand before (#158)
+			continue
+		}
 		results, err := s.meta.SearchSeries(ctx, rel.Title)
 		match, ok := metadata.SeriesResult{}, false
 		if err == nil && len(results) > 0 {
@@ -1980,6 +1985,10 @@ func (s *Service) ScanLibrary(ctx context.Context, rootOverride string, progress
 			// The lookup was cut short, which says nothing about the folder: stop here
 			// rather than file it as needing review.
 			return res, fmt.Errorf("the scan stopped after %d of %d show folders: %w", i, len(shows), err)
+		}
+		if !ok && settled.mostlyRecorded(videos) {
+			res.Skipped++ // its name matches nothing, but its files are a show's already (#158)
+			continue
 		}
 		if !ok && (err != nil || len(results) == 0) {
 			res.Unmatched = append(res.Unmatched, UnmatchedFolder{Folder: e.Name(), Root: root, Title: rel.Title, Year: rel.Year})
@@ -2040,8 +2049,20 @@ func (s *Service) importSeriesFolder(ctx context.Context, dir string, videos []l
 	if err != nil {
 		return err
 	}
+	marked := s.markFolderFiles(ctx, added.ID, dir, videos, func(ref EpisodeRef, v library.FoundVideo) bool {
+		return s.repo.SetEpisodeFile(ctx, added.ID, ref.Season, ref.Episode, v.Path, v.Size) == nil
+	})
+	s.AddEvent(ctx, added.ID, "imported", fmt.Sprintf("Found during library scan: %d episode files", marked))
+	s.log.Info("series scan: imported", "title", added.Title, "episodes", marked)
+	return nil
+}
+
+// markFolderFiles reads a show folder's videos and calls set for each episode one is for,
+// returning how many set took. Only files a rescan would read are used (see
+// importSeriesFolder).
+func (s *Service) markFolderFiles(ctx context.Context, seriesID int64, dir string, videos []library.FoundVideo, set func(EpisodeRef, library.FoundVideo) bool) int {
 	keep := func(string) bool { return true }
-	if full, err := s.Get(ctx, added.ID); err == nil {
+	if full, err := s.Get(ctx, seriesID); err == nil {
 		keep = s.EpisodeFileFilter(ctx, full, dir)
 	}
 	marked := 0
@@ -2056,24 +2077,25 @@ func (s *Service) importSeriesFolder(ctx context.Context, dir string, videos []l
 			p := library.ParseEpisodeFile(v.Path)
 			// ResolveEpisodes handles multi-episode files, and — for anime — absolute
 			// numbering and the per-cour positional fallback.
-			for _, ref := range s.ResolveEpisodes(ctx, added.ID, p) {
+			for _, ref := range s.ResolveEpisodes(ctx, seriesID, p) {
 				if onDiskOnly && claimed[ref] {
 					continue
 				}
 				claimed[ref] = true
-				if s.repo.SetEpisodeFile(ctx, added.ID, ref.Season, ref.Episode, v.Path, v.Size) == nil {
+				if set(ref, v) {
 					marked++
 				}
 			}
 		}
 	}
-	s.AddEvent(ctx, added.ID, "imported", fmt.Sprintf("Found during library scan: %d episode files", marked))
-	s.log.Info("series scan: imported", "title", added.Title, "episodes", marked)
-	return nil
+	return marked
 }
 
 // ImportFolderAs catalogs a specific library folder as the chosen TMDB series —
-// the manual pick for a folder the scan couldn't confidently identify.
+// the manual pick for a folder the scan couldn't confidently identify. The pick is
+// remembered, so later scans leave the folder alone. For a show already in the library its
+// files fill the episodes that have none (attachSeriesFolder), or it's ErrFolderNotAttached,
+// saying why; the pick still holds.
 func (s *Service) ImportFolderAs(ctx context.Context, rootOverride, folder string, tmdbID int) error {
 	root := rootOverride
 	if root == "" {
@@ -2089,11 +2111,26 @@ func (s *Service) ImportFolderAs(ctx context.Context, rootOverride, folder strin
 	if len(videos) == 0 {
 		return fmt.Errorf("no episode files found in %q", folder)
 	}
-	if err := s.importSeriesFolder(ctx, filepath.Join(root, folder), videos, tmdbID); err != nil {
+	dir := filepath.Join(root, folder)
+	var result error
+	sr, err := s.repo.GetByTMDB(ctx, tmdbID)
+	switch {
+	case err == nil:
+		if result = s.attachSeriesFolder(ctx, sr, dir, videos); result != nil && !errors.Is(result, ErrFolderNotAttached) {
+			return result
+		}
+	case errors.Is(err, ErrNotFound):
+		if err := s.importSeriesFolder(ctx, dir, videos, tmdbID); err != nil {
+			return err
+		}
+	default:
 		return err
 	}
+	if err := s.repo.setFolderPick(ctx, root, folder, tmdbID); err != nil {
+		s.log.Warn("series: couldn't remember the show picked for a folder", "folder", dir, "err", err)
+	}
 	s.dropUnmatched(root, folder)
-	return nil
+	return result
 }
 
 func topSeries(results []metadata.SeriesResult, n int) []metadata.SeriesResult {
