@@ -67,23 +67,30 @@ func (s *Service) PrimaryKeys(ctx context.Context) (PrimaryKeys, error) {
 // long). An alternative that is ANOTHER library movie's own title is left out, so a
 // release by that name stays that film's: with "Dune" (2021) in the library, a film whose
 // alternative title is also "Dune" never takes its releases. A nil taken guards nothing.
+// Each title with an ä, ö or ü also counts with it written ae, oe or ue
+// (parser.GermanSpelling), under the same guard.
 //
 // Search and import share these keys (both normalise with parser.TitleKey), so a release
 // a search accepted under an alternative title is matched to the same movie on import.
 func TitleKeys(m Movie, taken PrimaryKeys) []string {
 	primary := normalizeTitle(m.Title)
 	keys := []string{primary}
-	if m.Extra == nil {
-		return keys
-	}
 	seen := map[string]bool{primary: true}
-	add := func(title string) {
+	addOne := func(title string) {
 		k := normalizeTitle(title)
 		if len(k) < minAltKeyLen || seen[k] || !parser.IsLatin(title) || taken.claimedByOther(k, m.ID) {
 			return
 		}
 		seen[k] = true
 		keys = append(keys, k)
+	}
+	add := func(title string) {
+		addOne(title)
+		addOne(parser.GermanSpelling(title))
+	}
+	add(m.Title)
+	if m.Extra == nil {
+		return keys
 	}
 	add(m.Extra.OriginalTitle)
 	for _, a := range m.Extra.AltTitles {

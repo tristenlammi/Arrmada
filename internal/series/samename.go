@@ -58,8 +58,8 @@ func SameNameIndex(all []Series) func(s Series) []Series {
 	byKey := map[string][]int{}
 	for i, o := range all {
 		seen := map[string]bool{}
-		for _, t := range o.ownTitles() {
-			if k := parser.TitleKey(t); k != "" && !seen[k] {
+		for _, k := range titleKeysOf(o.ownTitles()...) {
+			if !seen[k] {
 				seen[k] = true
 				byKey[k] = append(byKey[k], i)
 			}
@@ -68,11 +68,7 @@ func SameNameIndex(all []Series) func(s Series) []Series {
 	return func(s Series) []Series {
 		var out []Series
 		taken := map[int]bool{}
-		for _, t := range s.ownTitles() {
-			k := parser.TitleKey(t)
-			if k == "" {
-				continue
-			}
+		for _, k := range titleKeysOf(s.ownTitles()...) {
 			for _, i := range byKey[k] {
 				if all[i].ID != s.ID && !taken[i] {
 					taken[i] = true

@@ -10,6 +10,8 @@ import (
 	"errors"
 	"strings"
 	"unicode"
+
+	"github.com/tristenlammi/arrmada/internal/parser"
 )
 
 // ErrNotConfigured means the provider is missing required config (e.g. API key).
@@ -40,15 +42,19 @@ func TitleYearMatch[T any](results []T, title string, year int, titleOf func(T) 
 	if want == "" {
 		return zero, false
 	}
+	// A folder may write the title's ä, ö and ü as ae, oe and ue.
+	same := func(t string) bool {
+		return NormalizeTitle(t) == want || NormalizeTitle(parser.GermanSpelling(t)) == want
+	}
 	if year > 0 {
 		for _, r := range results {
-			if NormalizeTitle(titleOf(r)) == want && absYear(yearOf(r)-year) <= 1 {
+			if same(titleOf(r)) && absYear(yearOf(r)-year) <= 1 {
 				return r, true
 			}
 		}
 	}
 	for _, r := range results {
-		if NormalizeTitle(titleOf(r)) == want {
+		if same(titleOf(r)) {
 			return r, true
 		}
 	}

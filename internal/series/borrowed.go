@@ -125,7 +125,7 @@ func namesShow(rel parser.Release, sr Series) bool {
 	}
 	key := parser.TitleKey(rel.Title)
 	for _, t := range []string{sr.DisplayTitle, sr.TitleOverride} {
-		if t != "" && parser.TitleKey(t) == key {
+		if parser.TitleIs(t, key) {
 			return true
 		}
 	}

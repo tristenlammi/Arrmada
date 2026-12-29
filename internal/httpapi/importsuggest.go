@@ -66,6 +66,9 @@ func seriesMatcher(title string, year int, aliases []string) suggestMatcher {
 		if k := parser.TitleKey(t); k != "" {
 			keys[k] = true
 		}
+		if k := parser.TitleKey(parser.GermanSpelling(t)); k != "" {
+			keys[k] = true
+		}
 	}
 	return func(name string) int {
 		rel := parser.Parse(name)

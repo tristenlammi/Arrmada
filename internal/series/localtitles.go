@@ -69,6 +69,20 @@ func releaseKeys(p parser.Release) (key, baseKey, cc string) {
 	return key, baseKey, cc
 }
 
+// titleKeysOf are the keys a release of these library titles may carry: each title's own,
+// and its German spelling's (parser.GermanSpelling). Empty keys are left out.
+func titleKeysOf(titles ...string) []string {
+	var out []string
+	for _, t := range titles {
+		for _, k := range []string{parser.TitleKey(t), parser.TitleKey(parser.GermanSpelling(t))} {
+			if k != "" {
+				out = append(out, k)
+			}
+		}
+	}
+	return out
+}
+
 // otherNames is names minus the ones too short to stand for a show and the ones in skip
 // (keyed by parser.TitleKey).
 func otherNames(names []string, skip map[string]bool) []string {
@@ -86,7 +100,9 @@ func otherNames(names []string, skip map[string]bool) []string {
 func (s Series) ownKeys() map[string]bool {
 	keys := map[string]bool{}
 	for _, t := range s.ownTitles() {
-		keys[parser.TitleKey(t)] = true
+		for _, k := range titleKeysOf(t) {
+			keys[k] = true
+		}
 	}
 	for _, a := range s.Aliases {
 		keys[a.Key()] = true

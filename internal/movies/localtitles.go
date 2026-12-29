@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/tristenlammi/arrmada/internal/metadata"
+	"github.com/tristenlammi/arrmada/internal/parser"
 )
 
 // Films are released, and folders named, in the household's language: a German tracker
@@ -63,7 +64,7 @@ func (s *Service) KnownAs(ctx context.Context, m Movie, title string, year int) 
 	}
 	if m.Extra != nil {
 		for _, lt := range m.Extra.LocalTitles {
-			if normalizeTitle(lt.Title) == key {
+			if parser.TitleIs(lt.Title, key) {
 				return true, nil // stored already: no TMDB call
 			}
 		}
@@ -76,7 +77,7 @@ func (s *Service) KnownAs(ctx context.Context, m Movie, title string, year int) 
 		return false, err
 	}
 	for _, name := range t.All() {
-		if normalizeTitle(name) == key {
+		if parser.TitleIs(name, key) {
 			return true, nil
 		}
 	}
@@ -161,12 +162,14 @@ func indexLocalKeys(all []Movie, own, alt map[string][]Movie, langs []string) ma
 		}
 		seen := map[string]bool{}
 		for _, lt := range m.Extra.LocalTitles {
-			k := normalizeTitle(lt.Title)
-			if !want[lt.Lang] || len(k) < minAltKeyLen || seen[k] || len(own[k]) > 0 || len(alt[k]) > 0 {
-				continue
+			for _, t := range []string{lt.Title, parser.GermanSpelling(lt.Title)} {
+				k := normalizeTitle(t)
+				if !want[lt.Lang] || len(k) < minAltKeyLen || seen[k] || len(own[k]) > 0 || len(alt[k]) > 0 {
+					continue
+				}
+				seen[k] = true
+				local[k] = append(local[k], m)
 			}
-			seen[k] = true
-			local[k] = append(local[k], m)
 		}
 	}
 	return local

@@ -1,6 +1,9 @@
 package series
 
-import "github.com/tristenlammi/arrmada/internal/metadata"
+import (
+	"github.com/tristenlammi/arrmada/internal/metadata"
+	"github.com/tristenlammi/arrmada/internal/parser"
+)
 
 // ambiguousYearless reports whether a scanned folder named title, with no year, matches
 // more than one show's title exactly — so only the user can say which show it is. A folder
@@ -19,7 +22,7 @@ func ambiguousYearless(results []metadata.SeriesResult, title string, year int) 
 	}
 	ids := map[int]bool{}
 	for _, r := range results {
-		if metadata.NormalizeTitle(r.Title) == want {
+		if metadata.NormalizeTitle(r.Title) == want || metadata.NormalizeTitle(parser.GermanSpelling(r.Title)) == want {
 			ids[r.TMDBID] = true
 		}
 	}

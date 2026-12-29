@@ -422,7 +422,7 @@ func fitsShow(rel parser.Release, sr Series) bool {
 	}
 	key := parser.TitleKey(rel.Title)
 	for _, t := range []string{sr.DisplayTitle, sr.TitleOverride} {
-		if t == "" || parser.TitleKey(t) != key {
+		if t == "" || !parser.TitleIs(t, key) {
 			continue
 		}
 		alt := sr
@@ -548,7 +548,7 @@ func (s *Service) dbJudge(ctx context.Context, seriesID int64) *folderJudge {
 		sr.Aliases = s.repo.Aliases(ctx, seriesID)
 		show = &sr
 		for _, t := range []string{sr.Title, sr.DisplayTitle, sr.TitleOverride} {
-			if k := parser.TitleKey(t); k != "" {
+			for _, k := range titleKeysOf(t) {
 				titles[k] = true
 			}
 		}
@@ -695,7 +695,7 @@ func (j *folderJudge) conflicts(rel parser.Release) bool {
 		return false
 	}
 	for _, o := range j.otherShows() {
-		if parser.TitleKey(o.Title) != key {
+		if !parser.TitleIs(o.Title, key) {
 			continue
 		}
 		if !j.titles[key] {

@@ -306,6 +306,12 @@ func seriesScopeQueries(s series.Series, season, episode, abs int, aliasTerms []
 		seen[text] = true
 		out = append(out, indexer.SearchQuery{Text: text, MediaType: indexer.MediaSeries, Limit: 400})
 	}
+	if g := germanQuery(s); g != "" {
+		seen[g] = true
+		q := indexer.SearchQuery{Text: g, MediaType: indexer.MediaSeries, Limit: 400}
+		q.Season, q.Episode = main.Season, main.Episode
+		out = append(out, q)
+	}
 	for _, t := range aliasTerms {
 		add(indexerQuery(t))
 	}

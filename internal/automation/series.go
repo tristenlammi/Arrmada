@@ -779,6 +779,10 @@ func indexerQuery(title string) string {
 	return strings.Join(strings.Fields(b.String()), " ")
 }
 
+// germanQuery is the query for a show's title with its umlauts written out
+// (parser.GermanSpelling), "" for a title without any.
+func germanQuery(s series.Series) string { return indexerQuery(parser.GermanSpelling(s.Title)) }
+
 // seriesQuery is a series search for text (the cleaned title): a tvsearch that also names
 // the show by its TVDB id, and its IMDb id, so an indexer whose caps take one is asked by
 // id instead (see indexer.TorznabSearcher.Search). Anime never is: its releases are numbered
@@ -880,6 +884,21 @@ func (c *Coordinator) searchSeriesReleasesExcept(ctx context.Context, s series.S
 		delete(need, sn)
 	}
 	seasons := sortedSeasons(need)
+
+	// One more by the title with ä, ö and ü written ae, oe and ue, as German releases
+	// have it (#157): the query's own fold asks for "Madchen", never "Maedchen". For the
+	// one season still missing something when it's one.
+	if gq := germanQuery(s); gq != "" {
+		q := indexer.SearchQuery{Text: gq, MediaType: indexer.MediaSeries, Limit: 100}
+		if len(seasons) == 1 && !s.IsAnime() {
+			q.Season = seasons[0]
+		}
+		if gres, gerr := c.search(ctx, q); gerr != nil {
+			c.log.Warn("series: search by the German spelling failed", "series", s.Title, "query", gq, "err", gerr)
+		} else {
+			all = append(all, gres.Releases...)
+		}
+	}
 	if len(seasons) == 0 {
 		return all, nil
 	}

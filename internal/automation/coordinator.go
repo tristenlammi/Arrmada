@@ -1258,20 +1258,42 @@ func (c *Coordinator) searchMovie(ctx context.Context, m movies.Movie, keys []st
 	if err != nil {
 		return res, err
 	}
-	text := originalTitleQuery(m, keys)
-	if text == "" || len(matchingMovieReleases(m, keys, res.Releases)) > 0 {
-		return res, nil
+	for _, text := range otherTitleQueries(m, keys) {
+		if len(matchingMovieReleases(m, keys, res.Releases)) > 0 {
+			return res, nil
+		}
+		// Text only: where an indexer takes ids, the id search already ran as the primary.
+		more, err := c.search(ctx, indexer.SearchQuery{Text: text, MediaType: indexer.MediaMovie, Limit: 100})
+		if err != nil {
+			// The primary search answered; this one only adds to it.
+			c.log.Info("automation: other-title search failed", "movie", m.Title, "query", text, "err", err)
+			continue
+		}
+		c.log.Info("automation: searched by another title", "movie", m.Title, "query", text, "returned", len(more.Releases))
+		res.Releases = append(res.Releases, more.Releases...)
 	}
-	// Text only: where an indexer takes ids, the id search already ran as the primary.
-	more, err := c.search(ctx, indexer.SearchQuery{Text: text, MediaType: indexer.MediaMovie, Limit: 100})
-	if err != nil {
-		// The primary search answered; this one only adds to it.
-		c.log.Info("automation: original-title search failed", "movie", m.Title, "query", text, "err", err)
-		return res, nil
-	}
-	c.log.Info("automation: searched by original title", "movie", m.Title, "query", text, "returned", len(more.Releases))
-	res.Releases = append(res.Releases, more.Releases...)
 	return res, nil
+}
+
+// otherTitleQueries are the texts searchMovie asks by when the movie's own title found
+// nothing: the title with ä, ö and ü written ae, oe and ue (an indexer's text search finds
+// "Maedchen" only when asked for it), then the original title, and its German spelling
+// when the title itself has none. Two at most.
+func otherTitleQueries(m movies.Movie, keys []string) []string {
+	var out []string
+	if g := parser.GermanSpelling(m.Title); g != "" {
+		if m.Year > 0 {
+			g += " " + strconv.Itoa(m.Year)
+		}
+		out = append(out, g)
+	}
+	if orig := originalTitleQuery(m, keys); orig != "" {
+		out = append(out, orig)
+		if g := parser.GermanSpelling(orig); g != "" && len(out) < 2 {
+			out = append(out, g)
+		}
+	}
+	return out
 }
 
 // originalTitleQuery is the text of the original-title search (searchMovie): the original

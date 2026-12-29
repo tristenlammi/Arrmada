@@ -44,7 +44,8 @@ var reTitleYear = regexp.MustCompile(`\b(?:19|20)\d{2}\b`)
 // and import routing — so they can't disagree about which show a release is.
 //
 // Three things must hold:
-//   - the title key matches the show's title, its Latin-script original title (anime) or
+//   - the title key matches the show's title (ä, ö and ü also written ae, oe and ue: see
+//     parser.TitleIs), its Latin-script original title (anime) or
 //     an automatic alias exactly, or one of the owner's aliases as a whole-word prefix;
 //   - the release's title year (parser.Release.TitleYear) is absent, or the show's year is
 //     unknown, or the two are within a year of each other, or the show's title itself has a
@@ -89,15 +90,11 @@ func FitRelease(p parser.Release, s Series) ReleaseFit {
 func (s Series) fitTitles(p parser.Release, key, baseKey, cc string, titles []string) (ReleaseFit, bool) {
 	matched, exact := "", false
 	for _, t := range titles {
-		k := parser.TitleKey(t)
-		if k == "" {
-			continue
-		}
-		if k == key {
+		if parser.TitleIs(t, key) {
 			matched, exact = t, true
 			break
 		}
-		if baseKey != "" && k == baseKey && matched == "" {
+		if baseKey != "" && matched == "" && parser.TitleIs(t, baseKey) {
 			matched = t
 		}
 	}
@@ -182,7 +179,10 @@ func (s Series) countryFits(cc, matched string) (fits, known bool) {
 // "Bleachers". Only the owner's aliases get this; automatic ones match exactly.
 func (s Series) userAliasMatches(title string) bool {
 	for _, a := range s.Aliases {
-		if !a.Auto() && parser.TitleHasPrefix(title, a.Title) {
+		if a.Auto() {
+			continue
+		}
+		if g := parser.GermanSpelling(a.Title); parser.TitleHasPrefix(title, a.Title) || parser.TitleHasPrefix(title, g) {
 			return true
 		}
 	}

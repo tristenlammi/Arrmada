@@ -218,13 +218,13 @@ func translatedName(p parser.Release, titles []metadata.TranslatedTitle) (metada
 		return metadata.TranslatedTitle{}, false
 	}
 	for _, t := range titles {
-		if parser.TitleKey(t.Title) == key {
+		if parser.TitleIs(t.Title, key) {
 			return t, true
 		}
 	}
 	if baseKey != "" {
 		for _, t := range titles {
-			if parser.TitleKey(t.Title) == baseKey {
+			if parser.TitleIs(t.Title, baseKey) {
 				return t, true
 			}
 		}
@@ -283,7 +283,7 @@ func sharedTranslation(all []Series, id int64, key, baseKey string, langs []stri
 			continue
 		}
 		for _, t := range otherNames(titlesOf(o.Extra.LocalTitles, langs), nil) {
-			if k := parser.TitleKey(t); k == key || (baseKey != "" && k == baseKey) {
+			if parser.TitleIs(t, key) || parser.TitleIs(t, baseKey) {
 				return true
 			}
 		}
