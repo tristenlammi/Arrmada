@@ -1088,7 +1088,7 @@ func (a *api) handleAddMissingInSeries(w http.ResponseWriter, r *http.Request) {
 		QualityProfile string `json:"quality_profile"`
 	}
 	// The body is optional, and one that isn't JSON is ignored.
-	if _, ok := a.decodeOptionalJSON(w, r, &req); !ok {
+	if _, ok := a.decodeOptionalBody(w, r, &req); !ok {
 		return
 	}
 	if req.QualityProfile == "" {

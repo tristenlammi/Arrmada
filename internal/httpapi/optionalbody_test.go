@@ -15,10 +15,10 @@ import (
 // isn't JSON, stays as it was.
 func TestOptionalBodiesAreCapped(t *testing.T) {
 	s := requestsServer(t)
-	kidID, _ := s.user(t, "kid@example.com", auth.RoleRequester)
+	kid, _ := s.user(t, "kid@example.com", auth.RoleRequester)
 	_, mgr := s.user(t, "mgr@example.com", auth.RoleManager)
 	pending := func(tmdb int) string {
-		id := addRequest(t, s, tmdb, "Heat", requests.StatusPending, kidID, "kid")
+		id := addRequest(t, s, tmdb, "Heat", requests.StatusPending, kid.ID, "kid")
 		return "/api/v1/requests/" + strconv.FormatInt(id, 10)
 	}
 	reqPath := pending(11)

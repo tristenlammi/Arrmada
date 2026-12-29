@@ -433,7 +433,7 @@ func (a *api) handleApproveRequest(w http.ResponseWriter, r *http.Request) {
 	}
 	// The body is optional (profile override, season trim, folder), and one that isn't JSON
 	// is ignored.
-	if _, ok := a.decodeOptionalJSON(w, r, &req); !ok {
+	if _, ok := a.decodeOptionalBody(w, r, &req); !ok {
 		return
 	}
 	if req.GrabPreview && req.PreviewCheckedAt <= 0 {
@@ -492,7 +492,7 @@ func (a *api) handleRequestPreview(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		QualityProfile string `json:"quality_profile"`
 	}
-	if malformed, ok := a.decodeOptionalJSON(w, r, &body); !ok {
+	if malformed, ok := a.decodeOptionalBody(w, r, &body); !ok {
 		return
 	} else if malformed {
 		a.writeError(w, http.StatusBadRequest, "invalid JSON body")
@@ -559,7 +559,7 @@ func (a *api) handleDeclineRequest(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Reason string `json:"reason"`
 	}
-	if malformed, ok := a.decodeOptionalJSON(w, r, &body); !ok {
+	if malformed, ok := a.decodeOptionalBody(w, r, &body); !ok {
 		return
 	} else if malformed {
 		a.writeError(w, http.StatusBadRequest, "invalid JSON body")

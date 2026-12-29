@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -429,14 +430,14 @@ func (a *api) decodeJSONLimit(w http.ResponseWriter, r *http.Request, dst any, l
 	return true
 }
 
-// optionalBodyMax caps the small optional JSON bodies decodeOptionalJSON reads: a
+// optionalBodyMax caps the small optional JSON bodies decodeOptionalBody reads: a
 // profile, a few season numbers, a reason.
 const optionalBodyMax = 64 << 10
 
-// decodeOptionalJSON reads a small JSON body that may be left out. One over the cap is
+// decodeOptionalBody reads a small JSON body that may be left out. One over the cap is
 // answered 413 here and ok is false. Anything else that isn't JSON is only reported as
 // malformed, since some callers refuse that and some carry on without the body.
-func (a *api) decodeOptionalJSON(w http.ResponseWriter, r *http.Request, dst any) (malformed, ok bool) {
+func (a *api) decodeOptionalBody(w http.ResponseWriter, r *http.Request, dst any) (malformed, ok bool) {
 	if r.Body == nil {
 		return false, true
 	}
