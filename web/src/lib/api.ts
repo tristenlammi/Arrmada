@@ -1299,6 +1299,8 @@ export interface AppSettings {
   request_quota_books: number;
   /** Discovery region for TMDB lists (ISO 3166-1 alpha-2, e.g. "AU"); "" = global. */
   tmdb_region: string;
+  /** Requests a day Arrmada may send Hardcover (its free plan allows 5,000). Admin only. */
+  hardcover_daily_budget: number;
   // Recycle bin guard rails.
   recycle_max_gb: string;
   recycle_retention_days: string;

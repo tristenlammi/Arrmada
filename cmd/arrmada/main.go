@@ -376,6 +376,9 @@ func main() {
 	olProvider := metadata.NewOpenLibrary()
 	hardcover := metadata.NewHardcoverFunc(keyStore.Func("hardcover"), olProvider)
 	hardcover.SetDiskCache(diskCache)
+	hardcover.SetDailyBudget(func() int {
+		return metadata.ParseHardcoverBudget(settingsSvc.Get(context.Background(), metadata.KeyHardcoverBudget, ""))
+	})
 	openlib := metadata.NewBookSources(hardcover, metadata.NewBooksWithFallback(olProvider, metadata.NewGoogleBooks()))
 	qualitySvc := quality.NewServiceWith(st.DB(), settingsSvc)
 	// Ranking v2's shadow-mode disagreements are logged as well as recorded.

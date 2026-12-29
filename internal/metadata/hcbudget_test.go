@@ -48,7 +48,7 @@ func TestBudgetIsATokenBucket(t *testing.T) {
 		t.Errorf("after idling, a fresh burst waited: %v", waited)
 	}
 	used, budget := b.usage()
-	if used != 22 || budget != hcDailyBudget {
+	if used != 22 || budget != DefaultHardcoverBudget {
 		t.Errorf("usage = %d/%d", used, budget)
 	}
 }

@@ -3,6 +3,8 @@ package metadata
 import (
 	"context"
 	"errors"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -13,9 +15,17 @@ import (
 // library scan hitting the same book. So every read is cached for a while, and a
 // daily budget stops the module short of the cap so the last few hundred requests of
 // the day are there for what the user is doing right now; past it, the list queries
-// fall back to Open Library rather than fail.
+// fall back to Open Library rather than fail. A paid plan allows more, so the budget is
+// a setting (KeyHardcoverBudget); the per-minute pace is the same for every plan.
 const (
-	hcDailyBudget  = 4500 // leave headroom under the 5,000 cap
+	// KeyHardcoverBudget is the setting holding the daily budget, in requests.
+	KeyHardcoverBudget = "hardcover_daily_budget"
+	// DefaultHardcoverBudget leaves headroom under the free plan's 5,000.
+	DefaultHardcoverBudget = 4500
+	// MinHardcoverBudget and MaxHardcoverBudget bound the setting.
+	MinHardcoverBudget = 100
+	MaxHardcoverBudget = 1_000_000
+
 	hcCacheEntries = 4000 // total entries before the cache is cleared wholesale
 
 	// Hardcover's per-minute limiter is a token bucket: 60 a minute with a burst of
@@ -42,9 +52,28 @@ type hcBudget struct {
 	day    string
 	used   int
 	tokens float64
+	limit  func() int          // the daily budget; nil = DefaultHardcoverBudget
 	refill time.Time           // when tokens was last brought up to date
 	now    func() time.Time    // swappable in tests
 	sleep  func(time.Duration) // swappable in tests
+}
+
+// ParseHardcoverBudget reads the stored daily budget: the default when it's unset or out
+// of bounds.
+func ParseHardcoverBudget(v string) int {
+	n, err := strconv.Atoi(strings.TrimSpace(v))
+	if err != nil || n < MinHardcoverBudget || n > MaxHardcoverBudget {
+		return DefaultHardcoverBudget
+	}
+	return n
+}
+
+// daily is the budget in effect now.
+func (b *hcBudget) daily() int {
+	if b.limit == nil {
+		return DefaultHardcoverBudget
+	}
+	return b.limit()
 }
 
 func newHCBudget() *hcBudget {
@@ -54,13 +83,14 @@ func newHCBudget() *hcBudget {
 // take reserves one request, waiting for a token when the burst is spent; false when
 // the day's budget is gone.
 func (b *hcBudget) take() bool {
+	limit := b.daily() // before the lock: it reads the settings
 	b.mu.Lock()
 	now := b.now()
 	today := now.UTC().Format("2006-01-02")
 	if b.day != today {
 		b.day, b.used = today, 0
 	}
-	if b.used >= hcDailyBudget {
+	if b.used >= limit {
 		b.mu.Unlock()
 		return false
 	}
@@ -88,12 +118,13 @@ func (b *hcBudget) take() bool {
 
 // usage reports today's count and the budget.
 func (b *hcBudget) usage() (used, budget int) {
+	budget = b.daily()
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.day != b.now().UTC().Format("2006-01-02") {
-		return 0, hcDailyBudget
+		return 0, budget
 	}
-	return b.used, hcDailyBudget
+	return b.used, budget
 }
 
 // hcCache is a small TTL cache keyed by query kind + argument, in front of the disk

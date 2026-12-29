@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	"github.com/tristenlammi/arrmada/internal/kepub"
 	"github.com/tristenlammi/arrmada/internal/langs"
 	"github.com/tristenlammi/arrmada/internal/library"
+	"github.com/tristenlammi/arrmada/internal/metadata"
 	"github.com/tristenlammi/arrmada/internal/quality"
 	"github.com/tristenlammi/arrmada/internal/recyclebin"
 	"github.com/tristenlammi/arrmada/internal/requests"
@@ -81,7 +83,9 @@ func (a *api) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		"plex_login_enabled":             a.deps.Settings.GetBool(ctx, "plex_login_enabled", false),
 		"plex_signin_staff":              a.deps.Settings.GetBool(ctx, keyPlexSignInStaff, false),
 		"tmdb_region":                    a.deps.Settings.Get(ctx, "tmdb_region", ""),
-		"plex_login_auto_approve":        a.plexAutoApproval(ctx).All(),
+		// How many requests a day Hardcover may be sent (its free plan allows 5,000).
+		"hardcover_daily_budget":  metadata.ParseHardcoverBudget(a.deps.Settings.Get(ctx, metadata.KeyHardcoverBudget, "")),
+		"plex_login_auto_approve": a.plexAutoApproval(ctx).All(),
 		// Which media types a new Plex sign-in auto-approves ("movie,series,book").
 		"plex_login_auto_approve_types": a.plexAutoApproval(ctx).String(),
 		// Sign in with Jellyfin (off until the owner turns it on), its Quick Connect (on with
@@ -228,6 +232,7 @@ type settingsUpdate struct {
 	PlexLoginEnabled       *bool   `json:"plex_login_enabled"`
 	PlexSignInStaff        *bool   `json:"plex_signin_staff"`
 	TMDBRegion             *string `json:"tmdb_region"`
+	HardcoverBudget        *int    `json:"hardcover_daily_budget"`
 	PlexLoginAutoApprove   *bool   `json:"plex_login_auto_approve"` // legacy: every type or none
 	// PlexLoginAutoApproveTypes wins over the legacy bool when both are sent.
 	PlexLoginAutoApproveTypes *string   `json:"plex_login_auto_approve_types"`
@@ -299,6 +304,8 @@ func (a *api) adminSettingChange(ctx context.Context, req *settingsUpdate) strin
 		return "auto-approval of Jellyfin sign-ins' requests"
 	case req.TMDBRegion != nil && !strings.EqualFold(strings.TrimSpace(*req.TMDBRegion), strings.TrimSpace(st.Get(ctx, "tmdb_region", ""))):
 		return "the Discovery region"
+	case req.HardcoverBudget != nil && *req.HardcoverBudget != metadata.ParseHardcoverBudget(st.Get(ctx, metadata.KeyHardcoverBudget, "")):
+		return "Hardcover's daily request limit"
 	case strChanged(req.RecycleMaxGB, st.Get(ctx, "recycle_max_gb", recyclebin.DefaultMaxGB)):
 		return "the recycle bin size limit"
 	case strChanged(req.RecycleRetentionDays, st.Get(ctx, "recycle_retention_days", recyclebin.DefaultRetentionDays)):
@@ -423,6 +430,10 @@ func (a *api) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.UpgradeBudget != nil && (*req.UpgradeBudget < 0 || *req.UpgradeBudget > maxUpgradeBudget) {
 		a.writeError(w, http.StatusBadRequest, "upgrades per sweep must be between 0 (no limit) and "+strconv.Itoa(maxUpgradeBudget))
+		return
+	}
+	if n := req.HardcoverBudget; n != nil && (*n < metadata.MinHardcoverBudget || *n > metadata.MaxHardcoverBudget) {
+		a.writeError(w, http.StatusBadRequest, fmt.Sprintf("Hardcover's daily request limit must be between %d and %d", metadata.MinHardcoverBudget, metadata.MaxHardcoverBudget))
 		return
 	}
 	// Blank isn't "unlimited": the bin reads anything unparseable as 0, so an emptied field
@@ -570,6 +581,9 @@ func (a *api) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.TMDBRegion != nil && !save(a.deps.Settings.Set(ctx, "tmdb_region", region)) {
+		return
+	}
+	if req.HardcoverBudget != nil && !save(a.deps.Settings.Set(ctx, metadata.KeyHardcoverBudget, strconv.Itoa(*req.HardcoverBudget))) {
 		return
 	}
 	if types, ok := plexAutoApproveUpdate(&req); ok && !save(a.deps.Settings.Set(ctx, keyPlexAutoApproveTypes, types)) {

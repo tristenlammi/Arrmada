@@ -338,6 +338,7 @@ func TestUpdateSettingsSingleKey(t *testing.T) {
 		"naming_music_compilation":          `"{Track:00}. {Track Artist} - {Track Title}"`,
 		"music_extras":                      `".jpg .pdf .lrc"`,
 		"tmdb_region":                       `"AU"`,
+		"hardcover_daily_budget":            `45000`,
 		"plex_login_auto_approve":           `true`,
 		"plex_login_auto_approve_types":     `"movie,series"`,
 		"jellyfin_login_auto_approve_types": `"series,book"`,

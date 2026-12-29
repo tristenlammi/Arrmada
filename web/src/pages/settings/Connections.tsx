@@ -7,7 +7,7 @@ import { IndexerEditor, indexerBody } from "../../components/connections/Indexer
 import { MediaServerCard } from "../../components/connections/MediaServerCard";
 import { MusicBrainzCard } from "../../components/connections/MusicBrainzCard";
 import { DebridCard } from "../../components/connections/DebridCard";
-import { DiscoveryRegion, KeyEditor, keyRowsFor, useAPIKeys } from "../../components/connections/KeyEditor";
+import { DiscoveryRegion, HardcoverLimit, KeyEditor, keyRowsFor, useAPIKeys } from "../../components/connections/KeyEditor";
 import { ProwlarrPanel } from "../../components/connections/ProwlarrPanel";
 import { type DownloadClient, type Indexer } from "../../lib/api";
 import { downloadClientApi } from "../../lib/downloadClientApi";
@@ -254,7 +254,7 @@ export function ConnectionsSettings() {
       case "prowlarr":
         return <ProwlarrPanel onSynced={() => void refreshAll()} />;
       case "apikey":
-        return admin ? <KeyEditor ids={keyRowsFor(it.ref)} ctl={keys} /> : undefined;
+        return admin ? <><KeyEditor ids={keyRowsFor(it.ref)} ctl={keys} />{it.ref === "hardcover" && <HardcoverLimit />}</> : undefined;
       case "flaresolverr":
         return admin ? <KeyEditor ids={["flaresolverr"]} ctl={keys} /> : undefined;
       // A media server connection is the admin's (PUT /plex and /jellyfin are admin-only):

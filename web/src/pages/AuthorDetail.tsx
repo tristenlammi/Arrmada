@@ -30,6 +30,8 @@ export function AuthorDetail() {
   const [library, setLibrary] = useState<Book[] | null>(null);
   const [detail, setDetail] = useState<BookAuthor | null>(null); // photo + bio, when the catalogue has them
   const [works, setWorks] = useState<BookDiscoverCard[] | null>(null);
+  const [worksFailed, setWorksFailed] = useState(false); // the catalogue couldn't answer: says nothing about what's missing
+  const [worksTry, setWorksTry] = useState(0);
   const [repick, setRepick] = useState(false);
   const [profiles, setProfiles] = useState<{ key: string; name: string; isDefault: boolean }[]>([]);
   const [saving, setSaving] = useState(false);
@@ -50,10 +52,15 @@ export function AuthorDetail() {
   // The catalogue answers for the stored author only.
   const key = author?.catalogue_key ?? "";
   useEffect(() => {
+    let live = true;
     setWorks(null);
-    setDetail(null);
+    setWorksFailed(false);
     if (!key) return;
-    api.bookAuthorWorks(key).then(setWorks).catch(() => setWorks([]));
+    api.bookAuthorWorks(key).then((w) => { if (live) setWorks(w); }).catch(() => { if (live) setWorksFailed(true); });
+    return () => { live = false; };
+  }, [key, worksTry]);
+  useEffect(() => {
+    setDetail(null);
     if (key.startsWith("hc:a:")) api.bookAuthorDetail(key).then(setDetail).catch(() => setDetail(null));
   }, [key]);
 
@@ -186,7 +193,12 @@ export function AuthorDetail() {
         {key && (
           <>
             <SectionTitle count={works === null ? undefined : missing.length}>More by {name}</SectionTitle>
-            {works === null ? (
+            {worksFailed ? (
+              <Empty>
+                {`Couldn't load this author's books from ${catalogueName} right now.${key.startsWith("hc:") ? " Today's Hardcover request limit may be used up (Settings → Connections)." : ""}`}
+                <button onClick={() => setWorksTry((n) => n + 1)} className="ml-1.5 font-semibold" style={{ color: "var(--accent-text)" }}>Try again</button>
+              </Empty>
+            ) : works === null ? (
               <Grid>{Array.from({ length: 8 }).map((_, i) => <div key={i} className="rounded-xl" style={{ aspectRatio: "2/3", background: "var(--panel-2)" }} />)}</Grid>
             ) : missing.length === 0 ? (
               <Empty>{owned.length > 0 ? "You have this author's whole catalogue. 🎉" : `Couldn't find more books for this author on ${catalogueName}.`}</Empty>

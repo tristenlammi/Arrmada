@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
-import { SavedTick } from "../settings/auto";
+import { AutoNumber, SavedTick, wholeNumber } from "../settings/auto";
 import { api, type APIKeyStatus } from "../../lib/api";
 import { useMe } from "../../lib/me";
+import { useAutoSave } from "../../lib/useAutoSave";
 import { useUnsavedGuard } from "../../lib/useUnsavedGuard";
 import { ago } from "../../lib/taskTime";
 import { useLoadedSettings, useSetting } from "../../lib/useSettings";
@@ -235,6 +236,22 @@ function KeyRow({ k, ctl }: { k: APIKeyStatus; ctl: KeyControl }) {
       <p className="m-0 text-xs text-ink-faint">
         {k.steps} {k.help_url && <a href={k.help_url} target="_blank" rel="noreferrer" style={{ color: "var(--accent-text)" }}>Get one →</a>}
       </p>
+    </div>
+  );
+}
+
+// HardcoverLimit is how many requests a day Arrmada may send Hardcover. The default fits
+// the free plan; a paid plan allows more, and running out leaves author pages empty (#164).
+export function HardcoverLimit() {
+  const { s, commit } = useLoadedSettings();
+  const limit = useAutoSave(String(s.hardcover_daily_budget ?? 4500), (v) => commit({ hardcover_daily_budget: Number(v) }), {
+    validate: wholeNumber(100, 1_000_000, "The daily request limit"),
+  });
+  return (
+    <div className="mt-2.5 rounded-lg p-3" style={{ border: "1px solid var(--line)", background: "var(--panel-2)" }}>
+      <AutoNumber label="Requests per day" save={limit} min={100} max={1_000_000} placeholder="4500" className="w-28 rounded-lg px-3 py-1.5 font-mono text-sm">
+        <span className="text-xs text-ink-faint">4,500 suits Hardcover's free plan, which allows 5,000 a day. Raise it if your plan allows more. When it runs out, author pages can't load their books until midnight UTC.</span>
+      </AutoNumber>
     </div>
   );
 }

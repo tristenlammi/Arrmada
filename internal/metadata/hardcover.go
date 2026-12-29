@@ -60,10 +60,14 @@ func NewHardcoverFunc(key func() string, extraCovers *OpenLibrary) *Hardcover {
 // SetDiskCache keeps answers across restarts (see DiskCache).
 func (h *Hardcover) SetDiskCache(c *DiskCache) { h.cache.disk = c }
 
+// SetDailyBudget installs where the daily request budget is read from, on every request,
+// so a change needs no restart. Call it at startup.
+func (h *Hardcover) SetDailyBudget(fn func() int) { h.budget.limit = fn }
+
 // Usage reports today's request count against the daily budget.
 func (h *Hardcover) Usage() (used, budget int) {
 	if h == nil || h.budget == nil {
-		return 0, hcDailyBudget
+		return 0, DefaultHardcoverBudget
 	}
 	return h.budget.usage()
 }

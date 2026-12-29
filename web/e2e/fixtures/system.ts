@@ -209,7 +209,7 @@ export function myAudio(p: PersonaInfo): MyAudio {
 export const myListening: AudioListening = { days: 30, since: "2026-09-09", daily: [], totals: [], sessions: [] };
 
 export const settings: AppSettings = {
-  search_on_add: true,
+  search_on_add: true, hardcover_daily_budget: 4500,
   indexer_default_categories: true,
   series_monitor_default: "all",
   naming_movie_folder: "{Title} ({Year})",
