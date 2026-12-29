@@ -2,10 +2,8 @@ package httpapi
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -433,8 +431,10 @@ func (a *api) handleApproveRequest(w http.ResponseWriter, r *http.Request) {
 		GrabPreview      bool  `json:"grab_preview"`
 		PreviewCheckedAt int64 `json:"preview_checked_at"`
 	}
-	if r.Body != nil {
-		_ = json.NewDecoder(r.Body).Decode(&req) // body is optional (profile override, season trim, folder)
+	// The body is optional (profile override, season trim, folder), and one that isn't JSON
+	// is ignored.
+	if _, ok := a.decodeOptionalJSON(w, r, &req); !ok {
+		return
 	}
 	if req.GrabPreview && req.PreviewCheckedAt <= 0 {
 		// Approve & grab names the preview the approver saw, so a newer one is never
@@ -492,11 +492,11 @@ func (a *api) handleRequestPreview(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		QualityProfile string `json:"quality_profile"`
 	}
-	if r.Body != nil && r.ContentLength != 0 {
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
-			a.writeError(w, http.StatusBadRequest, "invalid JSON body")
-			return
-		}
+	if malformed, ok := a.decodeOptionalJSON(w, r, &body); !ok {
+		return
+	} else if malformed {
+		a.writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
 	}
 	req, err := a.deps.Requests.Get(r.Context(), id)
 	if errors.Is(err, requests.ErrNotFound) {
@@ -559,11 +559,11 @@ func (a *api) handleDeclineRequest(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Reason string `json:"reason"`
 	}
-	if r.Body != nil && r.ContentLength != 0 {
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
-			a.writeError(w, http.StatusBadRequest, "invalid JSON body")
-			return
-		}
+	if malformed, ok := a.decodeOptionalJSON(w, r, &body); !ok {
+		return
+	} else if malformed {
+		a.writeError(w, http.StatusBadRequest, "invalid JSON body")
+		return
 	}
 	reason, ok := declineReason(w, a, body.Reason)
 	if !ok {

@@ -429,6 +429,28 @@ func (a *api) decodeJSONLimit(w http.ResponseWriter, r *http.Request, dst any, l
 	return true
 }
 
+// optionalBodyMax caps the small optional JSON bodies decodeOptionalJSON reads: a
+// profile, a few season numbers, a reason.
+const optionalBodyMax = 64 << 10
+
+// decodeOptionalJSON reads a small JSON body that may be left out. One over the cap is
+// answered 413 here and ok is false. Anything else that isn't JSON is only reported as
+// malformed, since some callers refuse that and some carry on without the body.
+func (a *api) decodeOptionalJSON(w http.ResponseWriter, r *http.Request, dst any) (malformed, ok bool) {
+	if r.Body == nil {
+		return false, true
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, optionalBodyMax)
+	err := json.NewDecoder(r.Body).Decode(dst)
+	var tooBig *http.MaxBytesError
+	if errors.As(err, &tooBig) {
+		a.writeError(w, http.StatusRequestEntityTooLarge,
+			fmt.Sprintf("request body is too large (over %d KB)", optionalBodyMax>>10))
+		return false, false
+	}
+	return err != nil && !errors.Is(err, io.EOF), true
+}
+
 // writeAuthError maps auth sentinel errors to HTTP status codes.
 func (a *api) writeAuthError(w http.ResponseWriter, err error) {
 	switch {

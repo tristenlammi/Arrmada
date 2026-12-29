@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -1088,7 +1087,10 @@ func (a *api) handleAddMissingInSeries(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		QualityProfile string `json:"quality_profile"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req) // body is optional
+	// The body is optional, and one that isn't JSON is ignored.
+	if _, ok := a.decodeOptionalJSON(w, r, &req); !ok {
+		return
+	}
 	if req.QualityProfile == "" {
 		req.QualityProfile = a.deps.Quality.DefaultProfile(r.Context(), "book")
 	}
