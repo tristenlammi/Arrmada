@@ -113,6 +113,9 @@ func (s *Service) Attention(ctx context.Context) (AttentionBoard, error) {
 		b := byReason[reason]
 		if b == nil {
 			b = &AttentionBucket{Reason: reason, Fix: fixFor(reason)}
+			if b.Fix == FixTryAI && !s.AIEnabled() {
+				b.Fix = FixRetry
+			}
 			byReason[reason] = b
 		}
 		b.Count++

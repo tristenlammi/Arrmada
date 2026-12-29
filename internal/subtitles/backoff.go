@@ -21,7 +21,7 @@ import (
 // Events that clear a backoff early, for Backoff.ClearOn and ClearBackoff.
 const (
 	EventCreds = "creds" // the OpenSubtitles credentials changed
-	EventModel = "model" // a whisper model finished downloading
+	EventModel = "model" // a whisper model finished downloading, or the local AI was switched
 	EventLangs = "langs" // the kept languages changed
 )
 
@@ -82,6 +82,7 @@ var reasonRank = map[Result]int{
 	ResultImpossible:    10,
 	ResultNoAudio:       11,
 	ResultOCRNeeded:     12,
+	ResultAIOff:         13, // the owner's choice: whatever else was tried is the reason
 }
 
 // step picks the wait for the nth run in a row (1-based) from a ladder of waits.
@@ -119,7 +120,7 @@ func retryFor(r Result, count int, now, quotaReset time.Time) (time.Time, string
 		return now.Add(step(count, day, 7*day)), ""
 	case ResultAuthFailed:
 		return time.Time{}, EventCreds
-	case ResultModelMissing:
+	case ResultModelMissing, ResultAIOff:
 		return time.Time{}, EventModel
 	case ResultImpossible:
 		return time.Time{}, EventLangs

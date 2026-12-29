@@ -48,7 +48,8 @@ type Service struct {
 	ffprobe  string
 	cache    *probeCache
 	whisper  *whisperGen
-	ledger   *Ledger // provenance, attempts and the blocklist (ledger.go); nil-safe
+	aiSwitch atomic.Int32 // the stored "Use local AI" setting, read once (aiswitch.go)
+	ledger   *Ledger      // provenance, attempts and the blocklist (ledger.go); nil-safe
 	log      *slog.Logger
 	bin      library.Bin // where replaced/removed sidecars go (retireSidecar); nil = refuse
 	// libraryChanged hears about the folder of each sidecar change (Plex's scanner; events.go).
@@ -163,7 +164,8 @@ type Settings struct {
 	KeepLanguages []string `json:"keep_languages"`
 	ProviderReady bool     `json:"provider_ready"` // can search
 	CanDownload   bool     `json:"can_download"`   // can actually grab (needs account)
-	AIReady       bool     `json:"ai_ready"`       // local whisper.cpp binary + a model present
+	AIReady       bool     `json:"ai_ready"`       // switched on, with a local whisper.cpp binary + a model present
+	AIEnabled     bool     `json:"ai_enabled"`     // the owner's switch (aiswitch.go)
 	AIBackend     string   `json:"ai_backend"`     // "sycl" | "vulkan" | "cpu" | "" until the first run
 	AINote        string   `json:"ai_note"`        // why the oneAPI build isn't in use, when it was bundled but set aside
 	AICPUOnly     bool     `json:"ai_cpu_only"`    // the bundled whisper has no GPU backend (the ARM image)
@@ -200,7 +202,8 @@ func (s *Service) GetSettings(ctx context.Context) Settings {
 		KeepLanguages:  s.keepLanguages(ctx),
 		ProviderReady:  s.provider.Available(),
 		CanDownload:    s.provider.CanDownload(),
-		AIReady:        s.whisper.available(),
+		AIReady:        s.AIEnabled() && s.whisper.available(),
+		AIEnabled:      s.AIEnabled(),
 		AIBackend:      s.whisper.Backend(),
 		AINote:         s.whisper.SyclNote(),
 		AICPUOnly:      s.whisper.CPUOnly(),

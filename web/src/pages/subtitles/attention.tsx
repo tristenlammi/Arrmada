@@ -25,7 +25,7 @@ const boardApi = {
 const HEADLINE: Record<string, string> = {
   auth_failed: "OpenSubtitles login failed", quota: "Daily OpenSubtitles quota used", rate_limited: "OpenSubtitles is rate-limiting",
   provider_error: "OpenSubtitles errors", no_match: "No OpenSubtitles match", below_score: "Only poor matches on OpenSubtitles",
-  out_of_sync: "Only out-of-sync downloads", model_missing: "Waiting for a whisper model", ai_failed: "AI generation failed",
+  out_of_sync: "Only out-of-sync downloads", model_missing: "Waiting for a whisper model", ai_off: "Local AI is off", ai_failed: "AI generation failed",
   impossible: "Whisper can't make these from the audio", no_audio: "No audio to transcribe", ocr_needed: "Only image subtitles",
   orphaned: "Covered only by an orphaned subtitle",
 };

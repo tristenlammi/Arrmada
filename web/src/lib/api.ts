@@ -2675,6 +2675,7 @@ export interface SubtitleSettings {
   provider_ready: boolean;
   can_download: boolean;
   ai_ready: boolean;
+  ai_enabled?: boolean; // the owner's switch for the local AI (absent on an older server = on)
   ai_backend: string; // "sycl" | "vulkan" | "cpu" | "" until the first run
   ai_note: string; // why the Intel oneAPI build was set aside, when it was ("" otherwise)
   ai_cpu_only?: boolean; // the bundled whisper has no GPU backend (the ARM image)
@@ -2744,7 +2745,7 @@ export interface SubtitleJob {
 export type SubtitleRung = "extract" | "opensubtitles" | "ai" | "upgrade" | "repair";
 export type SubtitleResult =
   | "ok" | "empty" | "extract_failed" | "no_match" | "quota" | "rate_limited" | "auth_failed" | "provider_error"
-  | "below_score" | "out_of_sync" | "model_missing" | "ai_failed" | "no_audio" | "impossible" | "ocr_needed" | "cancelled";
+  | "below_score" | "out_of_sync" | "model_missing" | "ai_failed" | "no_audio" | "impossible" | "ocr_needed" | "cancelled" | "ai_off";
 export interface SubtitleOutcome { lang: string; variant?: string; rung: SubtitleRung; result: SubtitleResult; detail?: string; score?: number; reasons?: string[] }
 // A row of GET /api/v1/subtitles/history (newest first; page with ?before=next_before).
 export interface SubtitleAttempt {
@@ -3709,7 +3710,7 @@ export const api = {
 
   // Subtitles
   subtitleSettings: () => req<SubtitleSettings>("/api/v1/subtitles/settings"),
-  updateSubtitleSettings: (body: { movies_auto?: boolean; series_auto?: boolean; languages?: string[]; min_score?: number; identify_audio?: boolean }) =>
+  updateSubtitleSettings: (body: { movies_auto?: boolean; series_auto?: boolean; languages?: string[]; min_score?: number; identify_audio?: boolean; ai_enabled?: boolean }) =>
     req<SubtitleSettings>("/api/v1/subtitles/settings", { method: "PUT", body: JSON.stringify(body) }),
   subtitleLibrary: () => req<{ items: SubFileEntry[]; scanning?: boolean; stale?: boolean }>("/api/v1/subtitles/library"),
   subtitleCoverage: () => req<SubtitleCoverage>("/api/v1/subtitles/coverage"),

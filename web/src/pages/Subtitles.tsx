@@ -29,7 +29,7 @@ const TAB_KEYS: readonly Tab[] = ["overview", "queue", "library", "logs"];
 const SOURCE_LABEL: Record<string, string> = { extract: "extract", ocr: "OCR", download: "download", ai: "AI" };
 // Why a missing language is backing off, and what brings it back early.
 const REASON_LABEL: Record<string, string> = {
-  auth_failed: "OpenSubtitles login rejected", model_missing: "no whisper model for it", quota: "OpenSubtitles quota spent",
+  auth_failed: "OpenSubtitles login rejected", model_missing: "no whisper model for it", ai_off: "local AI is off", quota: "OpenSubtitles quota spent",
   rate_limited: "OpenSubtitles rate limit", provider_error: "OpenSubtitles error", ai_failed: "AI failed",
   out_of_sync: "only out-of-sync matches", below_score: "only poor matches", no_match: "no OpenSubtitles match",
   impossible: "whisper can't make this language from the audio", no_audio: "no audio", ocr_needed: "needs OCR",
@@ -185,7 +185,7 @@ function Overview({ jobs, backlog, settings, flash, onSettings, onLibrary, onQue
           <div className="mt-2 flex flex-col gap-1.5 text-sm text-ink-dim">
             <Row2 label="Embedded extract" state="on" />
             <Row2 label="OpenSubtitles download" state={providerRow(settings?.provider_state)} onClick={onSettings} />
-            <Row2 label={`AI transcription${settings?.ai_ready && settings.ai_backend ? ` (${settings.ai_backend === "cpu" ? "CPU" : "GPU"})` : ""}`} state={settings?.ai_ready ? "on" : "model"} onClick={onSettings} />
+            <Row2 label={`AI transcription${settings?.ai_ready && settings.ai_backend ? ` (${settings.ai_backend === "cpu" ? "CPU" : "GPU"})` : ""}`} state={settings?.ai_ready ? "on" : settings?.ai_enabled === false ? "off" : "model"} onClick={onSettings} />
             <Row2 label="Image-sub OCR" state="unsupported" />
           </div>
           <div className="mt-2.5 border-t pt-2.5 text-sm text-ink-faint" style={{ borderColor: "var(--line-soft)" }}>
@@ -217,7 +217,7 @@ function Overview({ jobs, backlog, settings, flash, onSettings, onLibrary, onQue
 }
 // Row2 is one source's real state. Something that needs setting up is a button to its
 // settings; image-sub OCR isn't something Arrmada does, so it says so rather than "soon".
-const ROW_LABEL = { on: "on", setup: "set up", model: "needs a model", unsupported: "not supported", rejected: "login rejected", paused: "paused", unchecked: "not checked" } as const;
+const ROW_LABEL = { on: "on", setup: "set up", model: "needs a model", off: "off", unsupported: "not supported", rejected: "login rejected", paused: "paused", unchecked: "not checked" } as const;
 // providerRow is OpenSubtitles' row: on only once a login has worked.
 function providerRow(ps?: SubtitleProviderState): keyof typeof ROW_LABEL {
   switch (ps) {

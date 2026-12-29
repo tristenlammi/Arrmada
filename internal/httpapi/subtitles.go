@@ -221,6 +221,8 @@ func (a *api) handleUpdateSubtitleSettings(w http.ResponseWriter, r *http.Reques
 		MinScore   *int      `json:"min_score"`
 		// IdentifyAudio switches the background identification of untagged audio.
 		IdentifyAudio *bool `json:"identify_audio"`
+		// AIEnabled switches the local AI as a whole (#155).
+		AIEnabled *bool `json:"ai_enabled"`
 	}
 	if !a.decodeJSON(w, r, &req) {
 		return
@@ -260,6 +262,12 @@ func (a *api) handleUpdateSubtitleSettings(w http.ResponseWriter, r *http.Reques
 	}
 	if req.IdentifyAudio != nil {
 		if err := a.deps.Subtitles.SetIdentifyAudio(r.Context(), *req.IdentifyAudio); err != nil {
+			a.writeError(w, http.StatusInternalServerError, "could not save subtitle settings")
+			return
+		}
+	}
+	if req.AIEnabled != nil {
+		if err := a.deps.Subtitles.SetAIEnabled(r.Context(), *req.AIEnabled); err != nil {
 			a.writeError(w, http.StatusInternalServerError, "could not save subtitle settings")
 			return
 		}

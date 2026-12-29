@@ -57,6 +57,20 @@ describe("Subtitles settings · Identify untagged audio", () => {
   });
 });
 
+// #155: the switch for all local AI work.
+describe("Subtitles settings · Use local AI", () => {
+  it("is on by default, and says off once switched off", async () => {
+    vi.spyOn(api, "subtitleSettings").mockResolvedValue(settings());
+    const update = vi.spyOn(api, "updateSubtitleSettings").mockResolvedValue(settings({ ai_enabled: false }));
+    page();
+    const sw = await screen.findByRole("switch", { name: "Use local AI" });
+    expect(sw.getAttribute("aria-checked")).toBe("true");
+    await act(async () => { fireEvent.click(sw); });
+    expect(update).toHaveBeenCalledWith({ ai_enabled: false });
+    expect(screen.getByText("off")).toBeTruthy();
+  });
+});
+
 describe("Subtitles settings · OpenSubtitles", () => {
   it("says a rejected login plainly, and a new password re-tests and refreshes the state", async () => {
     const get = vi.spyOn(api, "subtitleSettings")

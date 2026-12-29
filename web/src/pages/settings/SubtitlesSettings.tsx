@@ -36,7 +36,7 @@ export function SubtitlesSettings() {
 const sameLangs = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
 
 function SubtitlesForm({ settings, onSaved }: { settings: SubtitleSettings; onSaved: (s: SubtitleSettings) => void }) {
-  const save = (body: { movies_auto?: boolean; series_auto?: boolean; languages?: string[]; min_score?: number; identify_audio?: boolean }) => api.updateSubtitleSettings(body).then(onSaved);
+  const save = (body: { movies_auto?: boolean; series_auto?: boolean; languages?: string[]; min_score?: number; identify_audio?: boolean; ai_enabled?: boolean }) => api.updateSubtitleSettings(body).then(onSaved);
   const langs = useAutoSave(settings.languages, (v) => save({ languages: v }), {
     equal: sameLangs,
     keepOnError: false,
@@ -45,6 +45,7 @@ function SubtitlesForm({ settings, onSaved }: { settings: SubtitleSettings; onSa
   const movies = useAutoSave(settings.movies_auto, (v) => save({ movies_auto: v }));
   const series = useAutoSave(settings.series_auto, (v) => save({ series_auto: v }));
   const identify = useAutoSave(settings.identify_audio ?? true, (v) => save({ identify_audio: v }));
+  const ai = useAutoSave(settings.ai_enabled ?? true, (v) => save({ ai_enabled: v }));
   const minScore = useAutoSave(String(settings.min_score ?? 60), (v) => save({ min_score: Number(v) }), {
     validate: wholeNumber(0, 100, "The minimum match score"),
   });
@@ -77,7 +78,7 @@ function SubtitlesForm({ settings, onSaved }: { settings: SubtitleSettings; onSa
         </div>
       </div>
 
-      <LocalAI backend={settings.ai_backend} note={settings.ai_note} cpuOnly={settings.ai_cpu_only}>
+      <LocalAI use={ai} backend={settings.ai_backend} note={settings.ai_note} cpuOnly={settings.ai_cpu_only}>
         {/* Background identification of untagged audio tracks: what it hears is kept in
             Arrmada's database (the file isn't touched) and read by the language rules. */}
         <div className="mt-3 border-t pt-3" style={{ borderColor: "var(--line)" }}>
@@ -150,7 +151,7 @@ function OpenSubtitlesCard({ settings, onChanged, children }: { settings: Subtit
   );
 }
 
-function LocalAI({ backend, note, cpuOnly, children }: { backend?: string; note?: string; cpuOnly?: boolean; children?: ReactNode }) {
+function LocalAI({ use, backend, note, cpuOnly, children }: { use: AutoSave<boolean>; backend?: string; note?: string; cpuOnly?: boolean; children?: ReactNode }) {
   const toast = useToast();
   const [status, setStatus] = useState<WhisperStatus | null>(null);
   const load = useCallback(() => api.subtitleModels().then(setStatus).catch(() => setStatus(null)), []);
@@ -160,18 +161,24 @@ function LocalAI({ backend, note, cpuOnly, children }: { backend?: string; note?
     catch (e) { toast((e as Error).message, { tone: "error" }); }
   };
   const st = status;
+  const on = use.value;
+  const ready = on && st?.ready;
   return (
     <div className={card} style={cardStyle}>
       <div className="flex items-center justify-between">
         <div className="text-md font-bold">Local AI (whisper)</div>
-        <span className="rounded-full px-2 py-0.5 font-mono text-2xs font-bold uppercase" style={{ background: st?.ready ? "var(--good-soft, rgba(127,176,105,.16))" : "var(--panel-2)", color: st?.ready ? "var(--good-text)" : "var(--ink-faint)" }}>
-          {st?.ready ? "ready" : st?.binary_ready ? "needs a model" : "not installed"}
+        <span className="rounded-full px-2 py-0.5 font-mono text-2xs font-bold uppercase" style={{ background: ready ? "var(--good-soft, rgba(127,176,105,.16))" : "var(--panel-2)", color: ready ? "var(--good-text)" : "var(--ink-faint)" }}>
+          {!on ? "off" : st?.ready ? "ready" : st?.binary_ready ? "needs a model" : "not installed"}
         </span>
       </div>
       <div className="mt-0.5 text-sm text-ink-faint">Generates subtitles from a file's audio when no better source exists — 100% local, no key. Download a model to enable it (large files, runs in the background).</div>
+      <div className="mt-3">
+        <ToggleRow label="Use local AI" save={use} />
+        <div className="mt-0.5 text-sm text-ink-faint">Off stops all AI work: the job running now, everything waiting in the AI queue, and identifying untagged audio. Embedded subtitles and OpenSubtitles carry on, and downloaded models are kept.</div>
+      </div>
       {/* Which compute backend the last run used. A Vulkan build with no visible device runs
           on the CPU without complaint, so "ready" alone can hide a GPU that isn't being used. */}
-      {st?.ready && (
+      {ready && (
         <div className="mt-1.5 text-sm" style={{ color: backend === "vulkan" || backend === "sycl" ? "var(--good-text)" : "var(--ink-dim)" }}>
           {backend === "sycl"
             ? "Running on the GPU (Intel oneAPI)."
@@ -186,7 +193,7 @@ function LocalAI({ backend, note, cpuOnly, children }: { backend?: string; note?
       )}
       {/* The Intel oneAPI build is tried first; when it's set aside, say why rather than
           quietly running slower. */}
-      {st?.ready && note && (
+      {ready && note && (
         <div className="mt-1 text-sm" style={{ color: "var(--avoid-text)" }}>Intel oneAPI build not in use — {note}</div>
       )}
       {st && !st.binary_ready && <div className="mt-2 text-sm" style={{ color: "var(--avoid-text)" }}>whisper-cli isn't in this build yet — update to a build that bundles it.</div>}

@@ -49,6 +49,7 @@ const (
 	ResultBelowScore    Result = "below_score"    // candidates exist, none matches the file well enough
 	ResultOutOfSync     Result = "out_of_sync"    // the best candidate failed the sync check
 	ResultModelMissing  Result = "model_missing"  // whisper has no model for this task
+	ResultAIOff         Result = "ai_off"         // the local AI is switched off (aiswitch.go)
 	ResultAIFailed      Result = "ai_failed"      // whisper ran and failed
 	ResultNoAudio       Result = "no_audio"       // nothing to transcribe
 	ResultImpossible    Result = "impossible"     // whisper can't make this language from this audio

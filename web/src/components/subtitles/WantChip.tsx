@@ -6,7 +6,7 @@ import type { SubSidecar } from "../../lib/subtitleFileApi";
 
 // Why a missing language is backing off, and what brings it back early.
 export const REASON_LABEL: Record<string, string> = {
-  auth_failed: "OpenSubtitles login rejected", model_missing: "no whisper model for it", quota: "OpenSubtitles quota spent",
+  auth_failed: "OpenSubtitles login rejected", model_missing: "no whisper model for it", ai_off: "local AI is off", quota: "OpenSubtitles quota spent",
   rate_limited: "OpenSubtitles rate limit", provider_error: "OpenSubtitles error", ai_failed: "AI failed",
   out_of_sync: "only out-of-sync matches", below_score: "only poor matches", no_match: "no OpenSubtitles match",
   impossible: "whisper can't make this language from the audio", no_audio: "no audio", ocr_needed: "needs OCR",

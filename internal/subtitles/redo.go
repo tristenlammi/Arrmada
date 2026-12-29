@@ -88,6 +88,9 @@ func (s *Service) QueueRedo(ctx context.Context, m MediaRef, r RedoRequest) (*Jo
 	if (r.Mode == ModeRedoPick) != (r.FileID != "") {
 		return nil, ErrRedoPickID
 	}
+	if r.Mode == ModeRedoAI && !s.AIEnabled() {
+		return nil, ErrAIOff
+	}
 	job := m.job()
 	var path string
 	switch m.Kind {

@@ -103,6 +103,9 @@ func (s *Service) runExtract(ctx context.Context, path string, picks []extractPi
 }
 
 func (s *Service) aiGen() aiRunner {
+	if !s.AIEnabled() {
+		return aiOff{}
+	}
 	if s.ai != nil {
 		return s.ai
 	}
@@ -644,6 +647,13 @@ func (s *Service) rungAI(ctx context.Context, job *Job, ref fileRef, mi *mediaIn
 		return nil
 	}
 	ai := s.aiGen()
+	if _, off := ai.(aiOff); off {
+		var outs []Outcome
+		for _, l := range langs {
+			outs = append(outs, mkOutcome(l, RungAI, ResultAIOff, "local AI is switched off"))
+		}
+		return outs
+	}
 	// What the audio is in: the tracks' tags, plus what detection hears on untagged ones.
 	mi = s.heardAudio(ctx, job, ref, mi, ai, langs)
 	var audioLangs []string
