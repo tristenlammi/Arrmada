@@ -65,6 +65,7 @@ Arrmada is pre-1.0 (v0.x), so a minor version can change behaviour. The format f
   - **If you use the TorBox mounts, update your mount script:** add `--timeout 60s --contimeout 15s --low-level-retries 3` to the `rclone mount` line, then run the unmount and mount scripts once (or restart the array). A stalled read through the mount then fails within a few minutes instead of hanging. See [docs/debrid.md](docs/debrid.md) (step 3, and Troubleshooting for what to do when an update or a stop hangs).
 - **Menus show where the keyboard is.** Moving through a menu with the arrow keys now outlines the item you're on, like every other control. Before, only its background changed slightly.
 - **Approving, previewing or declining a request, and adding the missing books of a series, no longer read a request of any size.** Anything over 64 KB is refused; what Arrmada and other apps send is far smaller.
+- **The audiobook server sends the same basic security headers as the rest of Arrmada:** browsers don't guess file types, other sites can't show it in a frame, and its addresses aren't passed on to other sites. Listening apps work as before.
 
 ## [0.6.0] - 2026-11-23
 

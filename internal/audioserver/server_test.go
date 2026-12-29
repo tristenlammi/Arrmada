@@ -719,3 +719,46 @@ func TestLenientOfflineUpload(t *testing.T) {
 	need(t, "library.settings", obj1(t, lib["settings"]), "metadataPrecedence", "coverAspectRatio")
 	need(t, "library.folders[0]", obj1(t, list1(t, lib["folders"])[0]), "addedAt", "fullPath")
 }
+
+// Every answer carries the basic security headers, errors and preflights included, and web
+// clients on another origin are still let in. Nosniff makes the type sent the one that
+// counts, so audio has to be sent as audio.
+func TestSecurityHeaders(t *testing.T) {
+	h := newHarness(t)
+	h.signIn()
+	item := "/api/items/" + itemKeyFor(h.book.ID, 0)
+	for _, c := range []struct {
+		method, path string
+		code         int
+		contentType  string
+	}{
+		{"GET", "/ping", 200, "application/json; charset=utf-8"},
+		{"GET", item + "/file/" + inoFor("Part 1.mp3"), 200, "audio/mpeg"},
+		{"GET", item + "/download", 200, "application/zip"},
+		{"GET", item + "/cover", 404, "text/plain; charset=utf-8"},
+		{"GET", "/no/such/route", 404, ""},
+		{"OPTIONS", item, 204, ""},
+	} {
+		req, _ := http.NewRequest(c.method, h.http.URL+c.path, nil)
+		req.Header.Set("Authorization", "Bearer "+h.token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != c.code {
+			t.Errorf("%s %s: HTTP %d, want %d", c.method, c.path, resp.StatusCode, c.code)
+		}
+		if got := resp.Header.Get("Content-Type"); c.contentType != "" && got != c.contentType {
+			t.Errorf("%s %s: Content-Type %q, want %q", c.method, c.path, got, c.contentType)
+		}
+		for name, want := range map[string]string{
+			"X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
+			"Access-Control-Allow-Origin": "*",
+		} {
+			if got := resp.Header.Get(name); got != want {
+				t.Errorf("%s %s: %s = %q, want %q", c.method, c.path, name, got, want)
+			}
+		}
+	}
+}
