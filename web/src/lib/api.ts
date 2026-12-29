@@ -2232,6 +2232,8 @@ export interface MediaDetail {
   trailer_url?: string; // YouTube (or similar) trailer link
   similar?: DiscoverCard[]; // "more like this" — same shape as a Discover card
   seasons?: SeasonSummary[]; // series: regular seasons, specials left out
+  episode_runtime?: number; // series: the usual episode length, in minutes
+  next_episode?: { season: number; episode: number; air_date: string }; // series: the next one announced
   /** The title as a Discover card with this viewer's badge state, for a sheet opened cold from its address. */
   card?: DiscoverCard;
   plex_url?: string; // app.plex.tv page for the title, when the owner's Plex has it

@@ -19,6 +19,7 @@ Arrmada is pre-1.0 (v0.x), so a minor version can change behaviour. The format f
 
 ### Added
 
+- **Discover: seasons, episode counts and episode length for shows** ([#159](https://github.com/tristenlammi/Arrmada/issues/159)). A show's page lists its seasons with the episodes and year of each, the usual episode length, and the next episode when one is announced.
 - **Subtitles: turn local AI off** ([#155](https://github.com/tristenlammi/Arrmada/issues/155)). Settings → Subtitles → **Use local AI**. Off stops the AI job that's running, everything waiting for it and the identifying of untagged audio; embedded subtitles and OpenSubtitles carry on. It's on unless you change it.
 - **Books: set Hardcover's daily limit** ([#164](https://github.com/tristenlammi/Arrmada/issues/164)). Under the Hardcover key in Settings → Connections, for admins. It was fixed at 4,500 requests a day, which stays the default.
 - **Manual search: an AV1 filter.** The release search has an **AV1** button beside x265 / HEVC when any result is AV1. Picking both shows either.

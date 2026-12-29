@@ -28,7 +28,7 @@ wired up.
 
 ## Requests and people
 
-- **Discover and requests** — browse and request movies, TV and books, Overseerr-style. Auto-approve per user, and import your existing Overseerr requests.
+- **Discover and requests** — browse and request movies, TV and books, Overseerr-style. Auto-approve per user, and import your existing Overseerr requests. A show's page gives its seasons, episode counts, episode length and next episode.
 - **Quality profile per request** — admins and managers request a movie or show on any of its quality profiles from the title's split Request button ("＋ Request · HD 1080p", the chevron lists the profiles, the default pre-picked); for a show the pick sits on the season picker's button. Auto-approved, the title is added on that profile; still waiting, the approve sheet starts on it. Requesters see the plain Request button, and a profile sent by a requester is ignored.
 - **Users** — admin, manager, requester and read-only roles, with optional Plex or Jellyfin sign-in. Requesters get Discover, Requests, Calendar, Books and Audiobooks; from outside your network, everything but Calendar.
 - **Two-factor sign-in** — anyone who signs in with a password can add a code from an authenticator app (Aegis, 1Password, Google Authenticator…) on their Me page, with ten one-time recovery codes and an optional "trust this device for 30 days". An admin can require it for admins and reset it for someone who lost their phone. It covers Arrmada's own password, and an admin or manager signing in with Plex or Jellyfin asks for the code too (requesters' Plex and Jellyfin sign-in is checked by those servers). API keys are separate, and audiobook and e-reader apps sign in with the password alone (they can't ask for a code).

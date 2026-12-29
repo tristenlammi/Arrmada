@@ -67,6 +67,9 @@ function RatingBadge({ label, value, bg, fg }: { label: string; value: string; b
   );
 }
 
+const countOf = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
+const pad2 = (n: number) => String(n).padStart(2, "0");
+
 function crewByJob(crew: MediaDetail["crew"], job: string): CrewMember[] {
   return (crew ?? []).filter((c) => c.job === job);
 }
@@ -265,6 +268,8 @@ function RequestDetailModal({ card, ctx, pick, onClose }: { card: DiscoverCard; 
             <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-faint">
               {d?.certification && <span className="rounded border px-1.5 py-px font-mono text-xs" style={{ borderColor: "var(--line)", color: "var(--ink-dim)" }}>{d.certification}</span>}
               {runtime && <span>{runtime}</span>}
+              {isShow && !!d?.seasons?.length && <span>{countOf(d.seasons.length, "season")} · {countOf(d.seasons.reduce((n, s) => n + s.episode_count, 0), "episode")}</span>}
+              {isShow && !!d?.episode_runtime && <span>{d.episode_runtime} min episodes</span>}
               {d?.network && <span>{d.network}</span>}
               {d?.status && <span>{d.status}</span>}
             </div>
@@ -412,6 +417,23 @@ function RequestDetailModal({ card, ctx, pick, onClose }: { card: DiscoverCard; 
                 </div>
               ))}
             </dl>
+          )}
+
+          {/* A show's seasons at a glance; asking for some of them is the picker above. */}
+          {isShow && !picking && !!d?.seasons?.length && (
+            <section className="mt-4" aria-label="Seasons">
+              {d.next_episode && (
+                <p className="mb-2 mt-0 text-sm text-ink-dim">Next episode: S{pad2(d.next_episode.season)}E{pad2(d.next_episode.episode)}, {formatReleaseDay(d.next_episode.air_date)}</p>
+              )}
+              <ul className="thin-scroll m-0 max-h-[220px] list-none overflow-y-auto rounded-lg p-0 text-sm" style={{ border: "1px solid var(--line)" }}>
+                {d.seasons.map((s, i) => (
+                  <li key={s.number} className="flex items-baseline justify-between gap-3 px-3 py-1.5" style={{ borderTop: i > 0 ? "1px solid var(--line-soft)" : undefined }}>
+                    <span className="min-w-0 truncate">{s.name || `Season ${s.number}`}</span>
+                    <span className="flex-none font-mono text-xs text-ink-faint">{countOf(s.episode_count, "episode")}{s.air_date ? ` · ${s.air_date.slice(0, 4)}` : ""}</span>
+                  </li>
+                ))}
+              </ul>
+            </section>
           )}
 
           {/* Crew */}

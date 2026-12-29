@@ -433,7 +433,17 @@ type tmdbSeries struct {
 		Results []tmdbContentRating `json:"results"`
 	} `json:"content_ratings"`
 	CreatedBy []tmdbCast `json:"created_by"`
-	Credits   struct {
+	// EpisodeRunTime is often empty for newer shows; the last episode's own runtime isn't.
+	EpisodeRunTime []int `json:"episode_run_time"`
+	LastEpisode    *struct {
+		Runtime int `json:"runtime"`
+	} `json:"last_episode_to_air"`
+	NextEpisode *struct {
+		SeasonNumber  int    `json:"season_number"`
+		EpisodeNumber int    `json:"episode_number"`
+		AirDate       string `json:"air_date"`
+	} `json:"next_episode_to_air"`
+	Credits struct {
 		Cast []tmdbCast `json:"cast"`
 		Crew []tmdbCrew `json:"crew"`
 	} `json:"credits"`

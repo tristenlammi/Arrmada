@@ -97,6 +97,10 @@ type MediaDetail struct {
 	// payload as the rest: what the season picker and the per-season request states are
 	// built on. Empty for movies.
 	Seasons []SeasonSummary `json:"seasons,omitempty"`
+	// EpisodeRuntime is a show's usual episode length in minutes; 0 when TMDB doesn't say.
+	EpisodeRuntime int `json:"episode_runtime,omitempty"`
+	// NextEpisode is a show's next announced episode. Nil when there is none.
+	NextEpisode *EpisodeDate `json:"next_episode,omitempty"`
 	// Collection is the franchise a movie belongs to (TMDB's belongs_to_collection), for
 	// the sheet's "Part of the … collection" link. Nil for series and standalone films.
 	Collection *CollectionRef `json:"collection,omitempty"`
@@ -112,6 +116,13 @@ type MediaDetail struct {
 	// household's language without asking TMDB again. Serialised for the disk cache only:
 	// the detail endpoint picks the one it shows and drops the rest before answering.
 	Overviews []TranslatedOverview `json:"overviews,omitempty"`
+}
+
+// EpisodeDate is one episode and the day it airs (YYYY-MM-DD).
+type EpisodeDate struct {
+	Season  int    `json:"season"`
+	Episode int    `json:"episode"`
+	AirDate string `json:"air_date"`
 }
 
 // CollectionRef names a movie's collection.
@@ -258,6 +269,15 @@ func (t *TMDB) seriesDetail(ctx context.Context, tmdbID int) (*MediaDetail, erro
 	d.TrailerURL = bestTrailerURL(s.Videos.Results)
 	d.Similar = recommendedItems(s.Recommendations.Results, "tv")
 	d.Seasons = seasonSummaries(s)
+	if len(s.EpisodeRunTime) > 0 {
+		d.EpisodeRuntime = s.EpisodeRunTime[0]
+	}
+	if d.EpisodeRuntime <= 0 && s.LastEpisode != nil {
+		d.EpisodeRuntime = s.LastEpisode.Runtime
+	}
+	if n := s.NextEpisode; n != nil && n.AirDate != "" {
+		d.NextEpisode = &EpisodeDate{Season: n.SeasonNumber, Episode: n.EpisodeNumber, AirDate: n.AirDate}
+	}
 	d.Overviews = s.Translations.overviews(anyLang)
 	return d, nil
 }
