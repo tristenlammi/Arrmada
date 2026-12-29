@@ -3484,11 +3484,13 @@ export const api = {
   // Monitors or unmonitors several of a show's episodes at once; their seasons follow.
   setEpisodesMonitored: (id: number, episode_ids: number[], monitored: boolean) =>
     req<{ updated: number; monitored: boolean }>(`/api/v1/series/${id}/monitor/episodes`, { method: "PUT", body: JSON.stringify({ episode_ids, monitored }) }),
-  seriesReleases: (id: number, season?: number, episode?: number) => {
+  // query asks the indexers for those words in place of the title's own searches.
+  seriesReleases: (id: number, season?: number, episode?: number, query?: string) => {
     const q = new URLSearchParams();
     // Season 0 is Specials, not "no season" — send it whenever it's given.
     if (season !== undefined) q.set("season", String(season));
     if (episode !== undefined) q.set("episode", String(episode));
+    if (query) q.set("q", query);
     const qs = q.toString();
     return req<ReleaseList>(`/api/v1/series/${id}/releases${qs ? `?${qs}` : ""}`);
   },
@@ -3747,8 +3749,13 @@ export const api = {
     req<{ events: MovieEvent[] }>(`/api/v1/series/${id}/history`).then((r) => r.events),
   // versionId ranks for one track (0 = the default track): its profile and edition, with
   // the releases it can't take marked ineligible. Without it the movie is ranked as a whole.
-  movieReleases: (id: number, versionId?: number) =>
-    req<ReleaseList>(`/api/v1/movies/${id}/releases${versionId === undefined ? "" : `?version=${versionId}`}`),
+  movieReleases: (id: number, versionId?: number, query?: string) => {
+    const q = new URLSearchParams();
+    if (versionId !== undefined) q.set("version", String(versionId));
+    if (query) q.set("q", query);
+    const qs = q.toString();
+    return req<ReleaseList>(`/api/v1/movies/${id}/releases${qs ? `?${qs}` : ""}`);
+  },
   /** "Find a smaller release" for one of the movie's files (versionId 0 = the default file). */
   movieSmallerReleases: (id: number, versionId = 0) =>
     req<SmallerList>(`/api/v1/movies/${id}/smaller-releases?version=${versionId}`),
@@ -4196,6 +4203,8 @@ export interface ReleaseList {
   profile: string;
   why?: string[];
   releases: RankedRelease[];
+  /** Found, but not recognised as this title or episode; reject_reason says why. Movies and shows only. */
+  others?: RankedRelease[];
   /** The runner-up and what the recommended release beat it on. */
   chosen_over?: string;
   indexer_issues?: IndexerIssue[];

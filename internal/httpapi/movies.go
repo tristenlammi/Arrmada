@@ -937,8 +937,13 @@ func (a *api) handleMovieReleases(w http.ResponseWriter, r *http.Request) {
 		}
 		versionID = n
 	}
+	q, ok := a.typedSearch(w, r)
+	if !ok {
+		return
+	}
 	ctx, cancel := context.WithTimeout(indexer.WithInteractive(r.Context()), 90*time.Second)
 	defer cancel()
+	ctx = automation.WithReleaseQuery(ctx, q)
 	var list automation.ReleaseList
 	var err error
 	if versionID >= 0 {

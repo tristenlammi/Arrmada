@@ -49,7 +49,14 @@ func (c *Coordinator) RankSeriesReleasesWith(ctx context.Context, seriesID int64
 	if ctx, err = c.withSameNameJudge(ctx, s); err != nil { // #81, before any indexer is asked
 		return ReleaseList{}, err
 	}
-	releases, _, err := c.searchSeriesScope(ctx, s, season, episode)
+	var releases []indexer.Release
+	if q, ok := typedQuery(ctx, indexer.MediaSeries, 400); ok {
+		var res indexer.SearchResult
+		res, err = c.search(ctx, q)
+		releases = res.Releases
+	} else {
+		releases, _, err = c.searchSeriesScope(ctx, s, season, episode)
+	}
 	if allIndexersFailed(err) {
 		return ReleaseList{Profile: c.effectiveProfile(ctx, s.QualityProfile, quality.MediaSeries)}.withIssues(notes), nil
 	}
@@ -63,6 +70,13 @@ func (c *Coordinator) RankSeriesReleasesWith(ctx context.Context, seriesID int64
 	if err != nil {
 		return ReleaseList{}, err
 	}
+	// Flag blocklisted releases like the movie path does, so the UI can warn before the
+	// user re-grabs a release that just stalled or imported as junk.
+	blocked, err := c.blockedSetSeries(ctx, s.ID)
+	if err != nil {
+		return ReleaseList{}, err
+	}
+	var unrecognised otherReleases
 	sameWhy := map[string]string{}
 	byName := make(map[string]indexer.Release, len(releases))
 	cands := make([]quality.Candidate, 0, len(releases))
@@ -83,6 +97,7 @@ func (c *Coordinator) RankSeriesReleasesWith(ctx context.Context, seriesID int64
 			n := specialByTitle(p, rel.Title, s, 0)
 			if n > 0 && episode > 0 && n != episode {
 				droppedScope++ // another special
+				unrecognised.add(rel, p, "Another special: "+specialLabel(n), summarizeSeries(p), blocked, nets)
 				continue
 			}
 			if n > 0 {
@@ -99,6 +114,7 @@ func (c *Coordinator) RankSeriesReleasesWith(ctx context.Context, seriesID int64
 		}
 		if ok, why := searchIdentity(fit, p, s); !ok {
 			droppedTitle++
+			unrecognised.add(rel, p, notNamed(p, s.Title, why), summarizeSeries(p), blocked, nets)
 			if len(sampleDropped) < 8 {
 				label := rel.Title + " → " + p.Title
 				if why != "" {
@@ -110,6 +126,7 @@ func (c *Coordinator) RankSeriesReleasesWith(ctx context.Context, seriesID int64
 		}
 		if !c.releaseMatchesScope(ctx, s, p, season, episode) {
 			droppedScope++
+			unrecognised.add(rel, p, c.outOfScopeWhy(ctx, s, p), summarizeSeries(p), blocked, nets)
 			// What a right-show release DID resolve to is the answer to "there are
 			// torrents for this episode, why won't it take them?" — usually that they
 			// are other episodes entirely, which no amount of title matching fixes.
@@ -150,12 +167,6 @@ func (c *Coordinator) RankSeriesReleasesWith(ctx context.Context, seriesID int64
 	winnerName := ""
 	if decision.Winner != nil {
 		winnerName = decision.Winner.Candidate.Name
-	}
-	// Flag blocklisted releases like the movie path does, so the UI can warn before the
-	// user re-grabs a release that just stalled or imported as junk.
-	blocked, err := c.blockedSetSeries(ctx, s.ID)
-	if err != nil {
-		return ReleaseList{}, err
 	}
 	out := make([]RankedRelease, 0, len(cands))
 	// Each candidate carries the runtime it covers — summed across a pack's episodes — so
@@ -202,7 +213,18 @@ func (c *Coordinator) RankSeriesReleasesWith(ctx context.Context, seriesID int64
 			appendEval(ev, false)
 		}
 	}
-	return ReleaseList{Profile: profile, Why: decision.Why, ChosenOver: decision.ChosenOver, Releases: out}.withIssues(notes), nil
+	return ReleaseList{Profile: profile, Why: decision.Why, ChosenOver: decision.ChosenOver, Releases: out, Others: unrecognised.rows}.withIssues(notes), nil
+}
+
+// outOfScopeWhy says what a release of the right show is instead of what was asked for.
+func (c *Coordinator) outOfScopeWhy(ctx context.Context, s series.Series, p parser.Release) string {
+	if l := c.resolvesLabel(ctx, s, p); l != "" {
+		return "Not what you searched for: this is " + l
+	}
+	if p.Season > 0 || len(p.Seasons) > 0 {
+		return "Not what you searched for: this is another season or episode"
+	}
+	return "Couldn't tell which episode this is"
 }
 
 // searchSeriesScope runs the indexer queries for a season/episode scope (a negative season

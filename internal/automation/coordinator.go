@@ -862,6 +862,9 @@ type ReleaseList struct {
 	Profile  string          `json:"profile"`
 	Why      []string        `json:"why,omitempty"` // why the recommended release won
 	Releases []RankedRelease `json:"releases"`
+	// Others are releases the indexers returned that weren't recognised as this title or as
+	// the episodes asked for, each saying why (otherreleases.go). Movies and shows only.
+	Others []RankedRelease `json:"others,omitempty"`
 	// ChosenOver names the runner-up and what the recommended release beat it on.
 	ChosenOver string `json:"chosen_over,omitempty"`
 	// IndexerIssues names the indexers that couldn't answer, so an empty list can say
@@ -992,7 +995,12 @@ func (c *Coordinator) rankReleases(ctx context.Context, id, versionID int64, spe
 	}
 	ctx, notes := withSearchNotes(ctx)
 	keys := c.movieKeys(ctx, m)
-	result, err := c.searchMovie(ctx, m, keys)
+	var result indexer.SearchResult
+	if q, ok := typedQuery(ctx, indexer.MediaMovie, 100); ok {
+		result, err = c.search(ctx, q)
+	} else {
+		result, err = c.searchMovie(ctx, m, keys)
+	}
 	if allIndexersFailed(err) {
 		// Nobody could answer: an empty list naming each failure, not an error that
 		// reads like the search itself broke.
@@ -1012,6 +1020,17 @@ func (c *Coordinator) rankReleases(ctx context.Context, id, versionID int64, spe
 	// their own.
 	nets := c.networks(ctx)
 	usable, unusable := nets.split(matchingMovieReleases(m, keys, result.Releases))
+	var unrecognised otherReleases
+	for _, rel := range result.Releases {
+		if !movieReleaseMatches(rel, m, keys) {
+			p := parser.Parse(rel.Title)
+			why := ""
+			if movies.TitleMatches(keys, m, p.Title, 0) && p.Year > 0 {
+				why = fmt.Sprintf("the release is the %d film", p.Year)
+			}
+			unrecognised.add(rel, p, notNamed(p, m.Title, why), summarize(p), blocked, nets)
+		}
+	}
 	byName := make(map[string]indexer.Release, len(usable)+len(unusable))
 	var pool, side, offTrack []quality.Candidate
 	// offReason is why a release can't go to this track (its edition filter), by title.
@@ -1070,7 +1089,7 @@ func (c *Coordinator) rankReleases(ctx context.Context, id, versionID int64, spe
 			appendEval(ev, false)
 		}
 	}
-	return ReleaseList{Profile: profile, Why: decision.Why, ChosenOver: decision.ChosenOver, Releases: out}.withIssues(notes), nil
+	return ReleaseList{Profile: profile, Why: decision.Why, ChosenOver: decision.ChosenOver, Releases: out, Others: unrecognised.rows}.withIssues(notes), nil
 }
 
 // Why an interactive list can't grab a release: no download client of its network is set

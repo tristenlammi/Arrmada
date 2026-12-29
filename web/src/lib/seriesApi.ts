@@ -29,8 +29,9 @@ export interface MonitorReply { monitored: boolean; monitor_new_seasons: boolean
 // deletes). They live here rather than in api.ts so they only download with the staff
 // pages that use them, not with a requester's first load.
 export const seriesApi = {
-  seriesManualImport: (id: number, path: string) =>
-    req<{ status: string; background?: boolean } & JobRef>(`/api/v1/series/${id}/manualimport`, { method: "POST", body: JSON.stringify({ path }) }),
+  // as says which episode(s) one file is, and its quality, when its name doesn't.
+  seriesManualImport: (id: number, path: string, as?: { season: number; episodes: number[]; quality?: string }) =>
+    req<{ status: string; background?: boolean } & JobRef>(`/api/v1/series/${id}/manualimport`, { method: "POST", body: JSON.stringify({ path, ...as }) }),
   seriesRenamePreview: (id: number) =>
     req<{ items: SeriesRenameItem[]; matches: boolean }>(`/api/v1/series/${id}/rename`),
   // Applies only the previewed items: anything that changed since the preview is skipped

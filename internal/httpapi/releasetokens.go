@@ -17,8 +17,13 @@ func (a *api) tokenize(r *http.Request, list *automation.ReleaseList, scope auto
 		return
 	}
 	scope.UserID = requestUserID(r)
-	for i := range list.Releases {
-		rel := &list.Releases[i]
+	a.tokenizeRows(list.Releases, scope)
+	a.tokenizeRows(list.Others, scope)
+}
+
+func (a *api) tokenizeRows(rows []automation.RankedRelease, scope automation.ReleaseRef) {
+	for i := range rows {
+		rel := &rows[i]
 		if rel.DownloadURL == "" {
 			continue
 		}
@@ -34,6 +39,17 @@ func (a *api) tokenize(r *http.Request, list *automation.ReleaseList, scope auto
 		}
 		rel.Token = a.deps.Automation.IssueReleaseToken(ref)
 	}
+}
+
+// typedSearch reads ?q=, the search a person typed in the release search in place of the
+// title's own. It has answered when ok is false.
+func (a *api) typedSearch(w http.ResponseWriter, r *http.Request) (q string, ok bool) {
+	q = strings.TrimSpace(r.URL.Query().Get("q"))
+	if len(q) > 200 {
+		a.writeError(w, http.StatusBadRequest, "that search is too long")
+		return "", false
+	}
+	return q, true
 }
 
 // resolveRelease turns a grab body's token back into the release it stands for, checking

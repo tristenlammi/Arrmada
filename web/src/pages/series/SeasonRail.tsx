@@ -315,7 +315,8 @@ export function SeasonPanel({ series, season, fits, onChange, flash }: { series:
         <ReleaseSearchModal
           title={`${series.title} — ${name}`}
           subtitle={season.season_number === 0 ? "Releases tagged S00, or named by a special's title, for this show." : "Season packs and episodes for this season."}
-          fetchReleases={() => api.seriesReleases(series.id, season.season_number)}
+          typedSearch
+          fetchReleases={(q) => api.seriesReleases(series.id, season.season_number, undefined, q)}
           onGrab={async (rel) => { await api.grabSeries(series.id, { token: rel.token ?? "" }); onChange(); }}
           torbox={season.season_number > 0 ? { kind: "series", id: series.id, onPicked: onChange } : undefined}
           onClose={() => setChoose(false)}
@@ -425,7 +426,8 @@ function EpisodeDialogs({ series, dialog, onClose, onChange, flash }: { series: 
       <ReleaseSearchModal
         title={`${series.title} — ${label}`}
         subtitle={ep.title || undefined}
-        fetchReleases={() => api.seriesReleases(series.id, ep.season_number, ep.episode_number)}
+        typedSearch
+        fetchReleases={(q) => api.seriesReleases(series.id, ep.season_number, ep.episode_number, q)}
         onGrab={async (rel) => { await api.grabSeries(series.id, { token: rel.token ?? "" }); onChange(); }}
         onClose={done}
       />

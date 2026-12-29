@@ -4,6 +4,7 @@ import { formatReleaseAge } from "../lib/format";
 import { Button, IconButton, Modal, StatusChip } from "../ui";
 import { IndexerIssues, emptyReleasesMessage } from "./IndexerIssues";
 import { ReleaseExplain } from "./ReleaseExplain";
+import { ReleaseFilter, matchesWords } from "./ReleaseFilter";
 import { UsenetChip } from "./UsenetChip";
 import { isUsenetRelease, noClientFor } from "../lib/network";
 import { isAdmin, useMe } from "../lib/me";
@@ -79,7 +80,10 @@ export function ReleaseSearchModal({
   rowExtra,
   emptyMessage,
   torbox,
+  typedSearch,
 }: {
+  // typedSearch: offer a search by the person's own words; fetchReleases then gets them.
+  typedSearch?: boolean;
   // torbox: the title this search is for, a film's track, a season or a whole show; with
   // it, an admin sees the TorBox section (the releases TorBox has cached) while TorBox is
   // on (paused: read only). onPicked runs when a pick from it finishes.
@@ -100,7 +104,7 @@ export function ReleaseSearchModal({
   tabs?: { key: string; label: string }[];
   tab?: string;
   onTab?: (key: string) => void;
-  fetchReleases: () => Promise<ReleaseList>;
+  fetchReleases: (query?: string) => Promise<ReleaseList>;
   onGrab: (rel: RankedRelease) => Promise<void>;
   onBlock?: (rel: RankedRelease) => Promise<void>;
   onClose: () => void;
@@ -113,6 +117,10 @@ export function ReleaseSearchModal({
   const [sort, setSort] = useState<SortKey>("best");
   const [resFilter, setResFilter] = useState<Set<string>>(new Set());
   const [featFilter, setFeatFilter] = useState<Set<string>>(new Set());
+  const [words, setWords] = useState("");
+  const [typed, setTyped] = useState<string | null>(null); // the search box's text; null while it's closed
+  const [asked, setAsked] = useState(""); // what the list on show was searched by, "" for the title's own
+  const [showOthers, setShowOthers] = useState(false);
   const titleId = useId();
   const { debrid, user } = useMe();
   const showTorBox = !!torbox && isAdmin(user) && debridActive(debrid);
@@ -128,7 +136,8 @@ export function ReleaseSearchModal({
     const rows = decorated.filter(
       (d) =>
         (resFilter.size === 0 || resFilter.has(d.res)) &&
-        hasFeats(d.feats, featFilter),
+        hasFeats(d.feats, featFilter) &&
+        matchesWords(d.rel, words),
     );
     const cmp: Record<SortKey, (a: typeof rows[number], b: typeof rows[number]) => number> = {
       best: (a, b) => a.i - b.i,
@@ -139,15 +148,22 @@ export function ReleaseSearchModal({
       newest: (a, b) => (published(b.rel) === published(a.rel) ? a.i - b.i : published(b.rel) > published(a.rel) ? 1 : -1),
     };
     return [...rows].sort(cmp[sort]);
-  }, [decorated, resFilter, featFilter, sort]);
+  }, [decorated, resFilter, featFilter, sort, words]);
+  // Under the same filters, so a group's name also finds its release here.
+  const others = useMemo(
+    () => (list?.others ?? []).filter((rel) => (resFilter.size === 0 || resFilter.has(resOf(rel))) && hasFeats(featsOf(rel), featFilter) && matchesWords(rel, words)),
+    [list, resFilter, featFilter, words],
+  );
+  const filtering = resFilter.size > 0 || featFilter.size > 0 || words.trim() !== "";
   const toggle = (set: React.Dispatch<React.SetStateAction<Set<string>>>, key: string) =>
     set((cur) => { const n = new Set(cur); n.has(key) ? n.delete(key) : n.add(key); return n; });
 
-  const run = async () => {
+  const run = async (query = asked) => {
     setLoading(true);
     setError(null);
+    setAsked(query);
     try {
-      setList(await fetchReleases());
+      setList(await fetchReleases(query || undefined));
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -194,7 +210,7 @@ export function ReleaseSearchModal({
             {subtitle && <p className="m-0 mt-0.5 text-sm text-ink-dim">{subtitle}</p>}
           </div>
           <div className="flex flex-none items-center gap-2">
-            <Button size="sm" onClick={run} busy={loading} busyLabel="Searching…">Search again</Button>
+            <Button size="sm" onClick={() => run()} busy={loading} busyLabel="Searching…">Search again</Button>
             <IconButton label="Close" onClick={onClose} className="h-7 w-7 rounded-md text-ink-faint hover:text-[var(--ink)]">✕</IconButton>
           </div>
         </div>
@@ -210,6 +226,22 @@ export function ReleaseSearchModal({
             })}
           </div>
         )}
+        {typedSearch && (typed === null ? (
+          <button onClick={() => setTyped("")} className="mb-3 min-h-[32px] text-sm font-semibold" style={{ color: "var(--accent-text)" }}>Search with your own words</button>
+        ) : (
+          <form
+            className="mb-3 flex flex-wrap items-center gap-2"
+            onSubmit={(e) => { e.preventDefault(); if (typed.trim() && !loading) void run(typed.trim()); }}
+          >
+            <input
+              value={typed} onChange={(e) => setTyped(e.target.value)} maxLength={200}
+              aria-label="Search the indexers for" placeholder="Exactly what to ask the indexers for"
+              className="min-w-0 flex-1 rounded-lg px-3 py-1.5 text-base" style={{ background: "var(--panel-2)", border: "1px solid var(--line)", color: "var(--ink)" }}
+            />
+            <Button size="sm" type="submit" disabled={loading || !typed.trim()}>Search</Button>
+            <Button size="sm" variant="ghost" type="button" disabled={loading} onClick={() => { setTyped(null); if (asked) void run(""); }}>{asked ? "Back to the usual search" : "Cancel"}</Button>
+          </form>
+        ))}
         {error && <div className="mb-3 rounded-lg p-2.5 text-sm" style={{ border: "1px solid var(--reject)", color: "var(--reject-text)" }}>{error}</div>}
         {!loading && <IndexerIssues list={list} />}
         {!loading && list && header?.(list)}
@@ -217,6 +249,9 @@ export function ReleaseSearchModal({
           <Suspense fallback={null}>
             <TorBoxSection kind={torbox!.kind} id={torbox!.id} releases={list.releases} onPicked={torbox!.onPicked} />
           </Suspense>
+        )}
+        {!loading && list && list.releases.length + (list.others?.length ?? 0) > 0 && (
+          <div className="mb-3"><ReleaseFilter value={words} onChange={setWords} /></div>
         )}
         {!loading && list && list.releases.length > 0 && (
           <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2 border-b pb-3" style={{ borderColor: "var(--line)" }}>
@@ -250,7 +285,7 @@ export function ReleaseSearchModal({
           ) : view.length === 0 ? (
             <div className="p-8 text-center text-base text-ink-dim">
               No releases match these filters.
-              <button onClick={() => { setResFilter(new Set()); setFeatFilter(new Set()); }} className="ml-1.5 font-semibold" style={{ color: "var(--accent-text)" }}>Clear filters</button>
+              <button onClick={() => { setResFilter(new Set()); setFeatFilter(new Set()); setWords(""); }} className="ml-1.5 font-semibold" style={{ color: "var(--accent-text)" }}>Clear filters</button>
             </div>
           ) : (
             <div className="flex flex-col gap-2">
@@ -269,6 +304,25 @@ export function ReleaseSearchModal({
                   extra={rowExtra?.(rel)}
                 />
               ))}
+            </div>
+          )}
+          {!loading && others.length > 0 && (
+            <div className="mt-3">
+              <button onClick={() => setShowOthers((v) => !v)} aria-expanded={showOthers} className="min-h-[36px] text-left text-sm font-semibold" style={{ color: "var(--accent-text)" }}>
+                {showOthers ? "Hide" : "Show"} {others.length} {filtering ? "matching " : ""}{others.length === 1 ? "release" : "releases"} not recognised as this title
+              </button>
+              {showOthers && (
+                <>
+                  <p className="mb-2 mt-1 text-sm text-ink-dim">
+                    Your indexers returned these, but they look like another title or episode. If you grab one Arrmada can’t match, it waits in Needs you for you to say what it is.
+                  </p>
+                  <div className="flex flex-col gap-2">
+                    {others.map((rel) => (
+                      <ReleaseRow key={rel.title} rel={rel} busy={busy === rel.title} grabbed={grabbed.has(rel.title)} disabled={busy !== null} onGrab={() => grab(rel)} audio={audio} />
+                    ))}
+                  </div>
+                </>
+              )}
             </div>
           )}
         </div>
@@ -331,7 +385,7 @@ function ReleaseRow({ rel, why, chosenOver, busy, grabbed, disabled, onGrab, onB
               </span>
             )}
           </div>
-          <div className="mt-1 truncate font-mono text-xs text-ink-faint" title={rel.title}>{rel.title}</div>
+          <div className="mt-1 break-all font-mono text-xs text-ink-faint" title={rel.title}>{rel.title}</div>
           <div className="mt-1.5 flex flex-wrap items-center gap-3 font-mono text-xs text-ink-dim">
             <span>{audio && rel.size_gb < 1 ? `${Math.round(rel.size_gb * 1024)} MB` : `${rel.size_gb.toFixed(1)} GB`}</span>
             {rel.bitrate_mbps ? <span title="Average bitrate (size ÷ runtime)" style={{ color: "var(--accent-text)" }}>{rel.bitrate_mbps.toFixed(1)} Mb/s</span> : null}

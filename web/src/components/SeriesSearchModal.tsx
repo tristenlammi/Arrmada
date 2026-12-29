@@ -32,7 +32,8 @@ export function SeriesSearchModal({ id, title, onClose, onGrabbed }: { id: numbe
       tabs={tabs}
       tab={tab}
       onTab={setTab}
-      fetchReleases={() => api.seriesReleases(id, season)}
+      typedSearch
+      fetchReleases={(q) => api.seriesReleases(id, season, undefined, q)}
       onGrab={async (rel) => { await api.grabSeries(id, { token: rel.token ?? "" }); onGrabbed?.(); }}
       onClose={onClose}
     />

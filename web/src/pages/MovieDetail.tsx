@@ -441,7 +441,8 @@ function VersionCard({ movie, version, onChange, onCleared, flash, profileName }
         <ReleaseSearchModal
           title={`Search indexers — ${movie.title} · ${version.label}`}
           subtitle={`Ranked for this version's profile${version.edition ? ` and the ${version.edition} edition` : ""}. A grab lands in this version.`}
-          fetchReleases={() => api.movieReleases(movieId, version.id)}
+          typedSearch
+          fetchReleases={(q) => api.movieReleases(movieId, version.id, q)}
           onGrab={async (rel) => { await api.grab({ token: rel.token ?? "", movie_id: movieId, version_id: version.id }); onChange(); }}
           onBlock={async (rel) => { await api.blockRelease(movieId, { token: rel.token ?? "", search_again: true }); flash(`Blocklisted "${rel.summary}" — searching for an alternate.`); onChange(); }}
           torbox={{ kind: "movie", id: movieId, onPicked: onChange }}
@@ -1346,7 +1347,8 @@ function Toolbar({ movie, onChange, flash }: { movie: Movie; onChange: () => voi
         <ReleaseSearchModal
           title={`Search indexers — ${name}`}
           subtitle="Pick a release to grab, or blocklist one to search for an alternate."
-          fetchReleases={() => api.movieReleases(movie.id)}
+          typedSearch
+          fetchReleases={(q) => api.movieReleases(movie.id, undefined, q)}
           onGrab={async (rel) => { await api.grab({ token: rel.token ?? "", movie_id: movie.id }); onChange(); }}
           onBlock={async (rel) => { await api.blockRelease(movie.id, { token: rel.token ?? "", search_again: true }); flash(`Blocklisted "${rel.summary}" — searching for an alternate.`); onChange(); }}
           torbox={{ kind: "movie", id: movie.id, onPicked: onChange }}

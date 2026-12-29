@@ -188,7 +188,8 @@ export function HeroActions({ series, onChange, flash, extraItems = [] }: { seri
         <ReleaseSearchModal
           title={`Choose a release — ${name}`}
           subtitle="Whole-series search. Pick any pack or episode to grab."
-          fetchReleases={() => api.seriesReleases(series.id)}
+          typedSearch
+          fetchReleases={(q) => api.seriesReleases(series.id, undefined, undefined, q)}
           onGrab={async (rel) => { await api.grabSeries(series.id, { token: rel.token ?? "" }); onChange(); }}
           torbox={{ kind: "series", id: series.id, onPicked: onChange }}
           onClose={close}

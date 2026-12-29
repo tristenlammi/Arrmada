@@ -1414,13 +1414,18 @@ func (im *Importer) ImportEpisodeIntoWith(seriesFolder, seriesTitle string, year
 // "<Series> - SxxEyy" scheme (quality tag parsed from the source name).
 func (im *Importer) ImportEpisodeAs(seriesFolder, seriesTitle string, year, season, episode int, videoPath string) (*EpisodeImport, bool, error) {
 	// Season 0 is valid: specials place into the "Specials" folder.
+	return im.ImportEpisodeAsRelease(seriesFolder, seriesTitle, year, season, episode, videoPath, parser.Parse(filepath.Base(videoPath)))
+}
+
+// ImportEpisodeAsRelease is ImportEpisodeAs with the quality tag taken from rel rather than
+// the file's own name.
+func (im *Importer) ImportEpisodeAsRelease(seriesFolder, seriesTitle string, year, season, episode int, videoPath string, rel parser.Release) (*EpisodeImport, bool, error) {
 	if season < 0 || episode <= 0 {
 		return nil, false, nil
 	}
 	if fi, err := os.Stat(videoPath); err == nil && fi.Size() == 0 {
 		return nil, false, nil // refuse 0-byte files (see ImportEpisodeInto)
 	}
-	rel := parser.Parse(filepath.Base(videoPath)) // for the quality tag only
 	ext := filepath.Ext(videoPath)
 	if err := im.checkRoot(im.tvDir()); err != nil {
 		return nil, false, err

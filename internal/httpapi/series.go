@@ -810,8 +810,13 @@ func (a *api) handleSeriesReleases(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	season, episode := releasesScope(r.URL.Query().Get("season"), r.URL.Query().Get("episode"))
+	q, ok := a.typedSearch(w, r)
+	if !ok {
+		return
+	}
 	ctx, cancel := context.WithTimeout(indexer.WithInteractive(r.Context()), 90*time.Second)
 	defer cancel()
+	ctx = automation.WithReleaseQuery(ctx, q)
 	list, err := a.deps.Automation.RankSeriesReleases(ctx, id, season, episode)
 	if err != nil {
 		a.writeError(w, http.StatusBadGateway, err.Error())
@@ -1090,16 +1095,44 @@ func (a *api) handleSeriesManualImport(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// Episodes, with Season, says which episode(s) one file is, and Quality what it is, for a
+	// file whose name doesn't; without them the name decides.
 	var req struct {
-		Path string `json:"path"`
+		Path     string `json:"path"`
+		Season   *int   `json:"season"`
+		Episodes []int  `json:"episodes"`
+		Quality  string `json:"quality"`
 	}
-	if !a.decodeJSON(w, r, &req) || req.Path == "" {
+	if !a.decodeJSON(w, r, &req) {
+		return
+	}
+	if req.Path == "" {
 		a.writeError(w, http.StatusBadRequest, "path is required")
 		return
 	}
 	src, err := a.checkImportPath(r.Context(), req.Path)
 	if err != nil {
 		a.writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.Season != nil || len(req.Episodes) > 0 || req.Quality != "" {
+		if req.Season == nil || len(req.Episodes) == 0 {
+			a.writeError(w, http.StatusBadRequest, "choose a season and at least one episode")
+			return
+		}
+		err := a.deps.Automation.ManualImportSeriesAs(r.Context(), id, src, automation.EpisodeChoice{Season: *req.Season, Episodes: req.Episodes, Quality: req.Quality})
+		switch {
+		case errors.Is(err, automation.ErrBadMapping):
+			a.writeError(w, http.StatusBadRequest, err.Error())
+		case errors.Is(err, series.ErrNotFound):
+			a.writeError(w, http.StatusNotFound, "series not found")
+		case errors.Is(err, series.ErrNoShowFolder):
+			a.writeError(w, http.StatusConflict, err.Error())
+		case err != nil:
+			a.writeError(w, http.StatusBadGateway, err.Error())
+		default:
+			a.writeJSON(w, http.StatusOK, map[string]any{"status": "imported"})
+		}
 		return
 	}
 	// A whole-folder import is long work — a 122-file season pack took 14 minutes — so it

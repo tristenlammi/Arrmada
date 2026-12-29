@@ -3,6 +3,7 @@ import { releaseErrorMessage, type RankedRelease, type ReleaseList } from "../li
 import { formatReleaseAge } from "../lib/format";
 import { isUsenetRelease, noClientFor } from "../lib/network";
 import { IndexerIssues, emptyReleasesMessage } from "./IndexerIssues";
+import { ReleaseFilter, matchesWords } from "./ReleaseFilter";
 import { UsenetChip } from "./UsenetChip";
 import { Button, IconButton, Modal } from "../ui";
 
@@ -38,6 +39,7 @@ export function BookReleaseModal({
   const [grabbed, setGrabbed] = useState<Set<string>>(new Set());
   const [tab, setTab] = useState<"audiobook" | "ebook">("audiobook");
   const titleId = useId();
+  const [words, setWords] = useState("");
 
   const run = async () => {
     setLoading(true);
@@ -63,7 +65,8 @@ export function BookReleaseModal({
     if (!audioOnly && !loading && audiobooks.length === 0 && ebooks.length > 0) setTab("ebook");
   }, [audioOnly, loading, audiobooks.length, ebooks.length]);
 
-  const rows = tab === "ebook" ? ebooks : audiobooks;
+  const all = tab === "ebook" ? ebooks : audiobooks;
+  const rows = all.filter((r) => matchesWords(r, words));
 
   const grab = async (rel: RankedRelease, versionId: number) => {
     // Releases are keyed by their token: two editions can share a display title, and the
@@ -111,9 +114,12 @@ export function BookReleaseModal({
             {!audioOnly && <TabBtn k="ebook" label="Ebooks" count={ebooks.length} />}
           </div>
         )}
+        {!loading && all.length > 0 && <div className="mb-3"><ReleaseFilter value={words} onChange={setWords} placeholder="Filter these results: a group, narrator, format…" /></div>}
         <div className="thin-scroll max-h-[58vh] overflow-y-auto">
           {loading ? (
             <div className="p-8 text-center text-base text-ink-dim">Searching your indexers…</div>
+          ) : all.length > 0 && rows.length === 0 ? (
+            <div className="p-8 text-center text-base text-ink-dim">No releases match “{words.trim()}”.</div>
           ) : rows.length === 0 ? (
             <div className="p-8 text-center text-base text-ink-dim">{emptyReleasesMessage(list, tab === "ebook" ? "ebook releases" : "audiobook releases")}</div>
           ) : (

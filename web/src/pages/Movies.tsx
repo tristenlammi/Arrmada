@@ -180,7 +180,8 @@ export function Movies() {
         <ReleaseSearchModal
           title={`Search indexers — ${shownTitle(searchFor)}`}
           subtitle="Pick a release to grab, or blocklist one to search for an alternate."
-          fetchReleases={() => api.movieReleases(searchFor.id)}
+          typedSearch
+          fetchReleases={(q) => api.movieReleases(searchFor.id, undefined, q)}
           onGrab={async (rel) => { await api.grab({ token: rel.token ?? "", movie_id: searchFor.id }); toast(`Grabbed "${rel.summary}" for ${shownTitle(searchFor)}.`); refresh(); }}
           onBlock={async (rel) => { await api.blockRelease(searchFor.id, { token: rel.token ?? "", search_again: true }); toast(`Blocklisted "${rel.summary}" — searching for an alternate.`); refresh(); }}
           onClose={() => setSearchFor(null)}
