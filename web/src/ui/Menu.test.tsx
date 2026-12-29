@@ -35,6 +35,14 @@ describe("Menu", () => {
     expect(document.activeElement?.textContent).toBe("Profile");
   });
 
+  it("leaves the keyboard focus outline on its items", () => {
+    // index.css outlines whatever has keyboard focus; an outline-none here would hide it,
+    // leaving only a faint background to show where the arrow keys are.
+    const { trigger } = setup();
+    fireEvent.click(trigger);
+    for (const item of screen.getAllByRole("menuitem")) expect(item.className).not.toMatch(/outline-(none|hidden|0)/);
+  });
+
   it("moves with the arrow keys and Home/End, skipping disabled items and wrapping", () => {
     const { trigger } = setup();
     fireEvent.click(trigger);
