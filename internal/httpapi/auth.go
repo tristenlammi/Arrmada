@@ -387,8 +387,16 @@ func requestIsHTTPS(r *http.Request) bool {
 	if r.TLS != nil {
 		return true
 	}
-	if p := r.Header.Get("X-Forwarded-Proto"); p != "" {
-		return strings.EqualFold(strings.TrimSpace(strings.Split(p, ",")[0]), "https")
+	// Forwarding headers mean nothing from an internet peer: only a local reverse
+	// proxy (cloudflared, nginx, Caddy, Traefik) on a loopback/private address may
+	// stamp X-Forwarded-Proto / Forwarded for us. Otherwise a visitor on plain
+	// HTTP could forge X-Forwarded-Proto: https and strip the session cookie's
+	// Secure flag exactly where it matters most.
+	if !netutil.FromLocalProxy(r) {
+		return false
+	}
+	if pr := r.Header.Get("X-Forwarded-Proto"); pr != "" {
+		return strings.EqualFold(strings.TrimSpace(strings.Split(pr, ",")[0]), "https")
 	}
 	if f := r.Header.Get("Forwarded"); strings.Contains(strings.ToLower(f), "proto=https") {
 		return true

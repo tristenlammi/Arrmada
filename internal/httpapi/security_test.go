@@ -50,6 +50,7 @@ func TestLoginLimiter(t *testing.T) {
 func TestRequestIsHTTPS(t *testing.T) {
 	mk := func(h map[string]string) *http.Request {
 		r, _ := http.NewRequest("GET", "http://x/", nil)
+		r.RemoteAddr = "127.0.0.1:5000"
 		for k, v := range h {
 			r.Header.Set(k, v)
 		}
